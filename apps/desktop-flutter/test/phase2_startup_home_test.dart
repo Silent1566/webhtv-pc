@@ -40,6 +40,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 
 import 'support/widget_settle.dart';
@@ -88,7 +89,10 @@ Future<void> _mountShell(WidgetTester tester, AppState state) async {
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
-    MaterialApp(home: AppShell(state: state, startup: const StartupArguments())),
+    MaterialApp(
+      theme: buildAppTheme(Brightness.light),
+      home: AppShell(state: state, startup: const StartupArguments()),
+    ),
   );
   // 有界收敛改走共享助手：判据是「没有帧在排队」，慢 runner 上不会泵不到位。
   await settle(tester);
@@ -153,8 +157,10 @@ void main() {
       httpClient: warmClient,
     );
     await warmState.bootstrap();
-    final warmImported =
-        await warmState.importConfig(_configJson, displayName: '暖');
+    final warmImported = await warmState.importConfig(
+      _configJson,
+      displayName: '暖',
+    );
     expect(warmImported, isTrue, reason: warmState.lastError?.logLine);
   });
 
@@ -176,14 +182,11 @@ void main() {
     expect(
       coldState.homeResult,
       isNull,
-      reason: 'bootstrap **不得**自己拉首页——这正是缺陷起点；'
+      reason:
+          'bootstrap **不得**自己拉首页——这正是缺陷起点；'
           '若这里变成非 null，说明加载改到了 bootstrap，本用例需同步调整',
     );
-    expect(
-      coldClient.requests,
-      isEmpty,
-      reason: 'bootstrap 阶段不应有任何站点请求',
-    );
+    expect(coldClient.requests, isEmpty, reason: 'bootstrap 阶段不应有任何站点请求');
 
     await _mountShell(tester, coldState);
 
@@ -192,11 +195,7 @@ void main() {
       isNotEmpty,
       reason: '冷启动挂载壳层后必须发出首页请求（否则用户停在空页）',
     );
-    expect(
-      coldState.homeResult,
-      isNotNull,
-      reason: '首页结果必须已就绪，用户才能直接看到内容',
-    );
+    expect(coldState.homeResult, isNotNull, reason: '首页结果必须已就绪，用户才能直接看到内容');
     expect(
       coldState.homeResult!.list.map((v) => v.vodName),
       contains('冷启动影片'),

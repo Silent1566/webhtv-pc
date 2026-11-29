@@ -20,6 +20,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -412,6 +413,25 @@ Widget _hostApp({
       home: host,
     ),
   );
+}
+
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
 }
 
 void main() {
@@ -858,7 +878,13 @@ void main() {
         '设置': find.byKey(const ValueKey('settings-category-preferences')),
       };
       for (final MapEntry(:key, :value) in fixedControls.entries) {
-        await tester.tap(find.text(key).hitTestable().first);
+        await _tapDock(
+          tester,
+          find
+              .descendant(of: find.byType(ShellDock), matching: find.text(key))
+              .hitTestable()
+              .first,
+        );
         await settle(tester);
         final rootTop = tester.getTopLeft(find.byType(AppShellTransition)).dy;
         expect(rootTop, 0);
@@ -906,7 +932,7 @@ void main() {
     expect(darkSections, hasLength(8));
     for (final (index, label) in darkSections.indexed) {
       final target = find.descendant(of: dock, matching: find.text(label));
-      await tester.tap(target.hitTestable());
+      await _tapDock(tester, target.hitTestable());
       await settle(tester);
       expect(tester.widget<ShellDock>(dock).selectedIndex, index);
       expect(glassBars, findsOneWidget, reason: label);

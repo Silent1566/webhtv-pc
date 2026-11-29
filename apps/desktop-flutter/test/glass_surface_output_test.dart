@@ -73,13 +73,17 @@ void main() {
               ..sort();
         expect(after, before, reason: 'reject before any mkdir or write');
         final safe = p.join(temp.path, 'safe-output');
+        final canonicalSafe = p.join(
+          temp.resolveSymbolicLinksSync(),
+          'safe-output',
+        );
         final safeAlias = Link(p.join(temp.path, 'safe-alias'))
           ..createSync(temp.path);
         expect(
           legacy
               .resolveGlassSurfaceEvidenceRoot(safe, historicalRoot: history)
               .path,
-          p.normalize(p.absolute(safe)),
+          canonicalSafe,
         );
         expect(
           legacy
@@ -88,7 +92,7 @@ void main() {
                 historicalRoot: history,
               )
               .path,
-          p.normalize(p.absolute(safe)),
+          canonicalSafe,
         );
         expect(
           Directory(safe).existsSync(),
