@@ -183,7 +183,31 @@ void main() {
       sourceKey: state.activeSourceKey,
     );
     await pumpFrames(tester);
-    expect(find.text('继续播放 · 换源第2集'), findsOneWidget);
+    final hero = find.byKey(const ValueKey('detail-hero-play'));
+    expect(
+      find.descendant(of: hero, matching: find.text('继续播放 · 第2集')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Tooltip>(
+            find.byKey(const ValueKey('detail-hero-play-tooltip')),
+          )
+          .message,
+      '继续播放 · 换源第2集',
+    );
+    expect(
+      state.resumePositionFor(
+        siteKey: 'ui-swap',
+        vodId: 'swap-1',
+        flag: 'ext',
+        episodeId: 'http://127.0.0.1:1/media/e2.mp4',
+        episodeName: '第2集',
+        sourceKey: state.activeSourceKey,
+      ),
+      const Duration(seconds: 40),
+      reason: '文案精简不能改写换源后的真实目标或最新进度',
+    );
   });
 
   testWidgets('并入线路的新记录只显示一次，不同时充当本次进度和其他源候选', (tester) async {

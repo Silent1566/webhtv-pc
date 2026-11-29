@@ -187,8 +187,8 @@ int _indexOfUrl(VodPlayLine line, String url) {
 
 /// 详情页首屏按钮的文案（`docs/phase6/design/02` §3.1）。
 ///
-/// 对齐上游 `TmdbDetailActivity#updatePlayLabel`：命中当前集**且**有进度
-/// 才叫"继续播放"，否则是"播放第一集"。
+/// 命中历史集时始终显示实际播放集名，有续播位置才叫"继续播放"；
+/// 没有命中或集名为空时才使用兜底文案。
 ///
 /// 为什么用 `resumePosition` 而不是自己判断 `completed` 与位置阈值：
 /// [AppState.resumePositionFor] 已经把这两件事一起处理了，两处判断会漂移。
@@ -198,9 +198,9 @@ String historyPlayLabel({
   String fallback = '播放第一集',
 }) {
   if (!target.matched) return fallback;
-  if (resumePosition == null) return fallback;
   if (target.episodeName.isEmpty) return fallback;
-  return '继续播放 · ${target.episodeName}';
+  final action = resumePosition == null ? '播放' : '继续播放';
+  return '$action · ${target.episodeName}';
 }
 
 /// 跨源 / 跨站点续播的**进度种子**：原记录的进度 + 原记录的集身份。

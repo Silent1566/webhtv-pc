@@ -202,6 +202,8 @@ class EpisodeGroup {
 }
 
 abstract final class EpisodeAggregation {
+  static String contentPart(String sourceName) => _contentPart(sourceName);
+
   static List<EpisodeGroup> build(
     List<VodEpisode> episodes, {
     String scope = '',
