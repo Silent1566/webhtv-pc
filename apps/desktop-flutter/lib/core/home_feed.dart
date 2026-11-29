@@ -24,12 +24,42 @@ import 'tmdb_title.dart' show sourceEpisodeNumber, sourceSeasonNumber;
 /// 本机轨道后面（见 `core/home_hot.dart`）。
 enum HomeItemKind { resume, following, recommend, hot }
 
-/// 轨道的类别。推荐拆成两条（TMDB / 豆瓣），因为它们本来就是两行；
+/// 推荐轨道标题的统一口径：`类型 · 来源`（中间留一个空格）。
+///
+/// AI 行的标题是默认参数，必须是编译期常量，所以单独具名；
+/// 其余行在各自的 `HomeRail` 上按同一口径书写。
+const String aiRecommendationSourceLabel = 'AI';
+
+/// 已连接账户且有可用内容时的推荐行标题。
+const String accountRecommendationRailTitle = '我的推荐 · TMDB';
+const String aiRecommendationRailTitle = '个性推荐 · AI';
+
+/// 首页轨道从上到下的唯一顺序。
+///
+/// 热门与趋势按类目交错：同一类目先站源榜（360影视），再 TMDB 榜。
+/// AI 是虚拟槽位（渲染的是组件而不是数据行），所以它也在表里占一个位置。
+const List<HomeRailKind> homeRailDisplayOrder = [
+  HomeRailKind.resume,
+  HomeRailKind.following,
+  HomeRailKind.recommendAi,
+  HomeRailKind.recommendDouban,
+  HomeRailKind.recommendTmdb,
+  HomeRailKind.hotTv,
+  HomeRailKind.trendingTmdbTv,
+  HomeRailKind.hotMovie,
+  HomeRailKind.trendingTmdb,
+  HomeRailKind.hotVariety,
+];
+
+/// 轨道的类别。账户推荐行、趋势与豆瓣推荐各自独立；
 /// 热门按 360kan 的三个榜单拆成三条。
 enum HomeRailKind {
   resume,
   following,
   recommendTmdb,
+  recommendAi,
+  trendingTmdbTv,
+  trendingTmdb,
   recommendDouban,
   hotMovie,
   hotTv,
@@ -186,7 +216,11 @@ HomeFeed buildHomeFeed({
   required List<PlaybackHistory> history,
   required List<Following> followings,
   List<RecommendationEntry> tmdbRecommendations = const [],
+  bool tmdbAccountMode = true,
+  List<RecommendationEntry> tmdbTrending = const [],
+  List<RecommendationEntry> tmdbTrendingTv = const [],
   List<RecommendationEntry> doubanRecommendations = const [],
+
   /// 直播源名（`LiveSource.name`，与历史行的 `siteKey` 同一命名空间）。
   ///
   /// 直播没有可续播的时间轴：它的「继续观看 · 原画1080P30 · 剩 1 分钟」是一句
@@ -211,11 +245,22 @@ HomeFeed buildHomeFeed({
     max: doubanRecommendations.length,
   );
 
+  final tvTrendingRail = _claim(
+    _recommendationItems(tmdbTrendingTv),
+    claimed,
+    max: tmdbTrendingTv.length,
+  );
+  final trendingRail = _claim(
+    _recommendationItems(tmdbTrending),
+    claimed,
+    max: tmdbTrending.length,
+  );
+
   return HomeFeed(
     hero: _hero(
       following: followingRail,
       resume: resumeRail,
-      tmdb: tmdbRail,
+      tmdb: [...tmdbRail, ...tvTrendingRail, ...trendingRail],
       douban: doubanRail,
     ),
     rails: [
@@ -233,18 +278,32 @@ HomeFeed buildHomeFeed({
           items: followingRail,
           seeAll: HomeSeeAll.following,
         ),
-      // 推荐行没有 seeAll：推荐没有独立页，点了无处可去就不放这个入口（01 §4）。
-      if (tmdbRail.isNotEmpty)
-        HomeRail(
-          kind: HomeRailKind.recommendTmdb,
-          title: '个性推荐 · TMDB',
-          items: tmdbRail,
-        ),
       if (doubanRail.isNotEmpty)
         HomeRail(
           kind: HomeRailKind.recommendDouban,
           title: '个性推荐 · 豆瓣',
           items: doubanRail,
+        ),
+      // 推荐行没有 seeAll：推荐没有独立页，点了无处可去就不放这个入口（01 §4）。
+      if (tmdbRail.isNotEmpty)
+        HomeRail(
+          kind: HomeRailKind.recommendTmdb,
+          title: tmdbAccountMode
+              ? accountRecommendationRailTitle
+              : '个性推荐 · TMDB',
+          items: tmdbRail,
+        ),
+      if (tvTrendingRail.isNotEmpty)
+        HomeRail(
+          kind: HomeRailKind.trendingTmdbTv,
+          title: '热门剧集 · TMDB',
+          items: tvTrendingRail,
+        ),
+      if (trendingRail.isNotEmpty)
+        HomeRail(
+          kind: HomeRailKind.trendingTmdb,
+          title: '热门电影 · TMDB',
+          items: trendingRail,
         ),
     ],
   );
@@ -329,7 +388,10 @@ class HomeWorkClaimer {
 /// 收一遍（见 [HomeWorkClaimer]）。
 List<HomeItem> unifyHomeItems(Iterable<HomeItem> items) {
   final claimer = HomeWorkClaimer();
-  return [for (final item in items) if (claimer.claim(item)) item];
+  return [
+    for (final item in items)
+      if (claimer.claim(item)) item,
+  ];
 }
 
 /// 按 I4 的优先级认领条目，同时把这一刻的轨道容量（20）用完为止。
@@ -394,16 +456,17 @@ List<HomeItem> _resumeItems(
   List<PlaybackHistory> history,
   Set<String> liveSiteKeys,
 ) {
-  final rows = history
-      .where((row) => !liveSiteKeys.contains(row.siteKey))
-      .where(_isResumable)
-      .toList()
-    ..sort((a, b) {
-      final byTime = b.updatedAt.compareTo(a.updatedAt);
-      // updatedAt 撞车时用行 id 兜底：List.sort 不稳定，同一批输入必须得到
-      // 同一个顺序，否则「同一部剧有时在前有时在后」永远查不出来。
-      return byTime != 0 ? byTime : b.id.compareTo(a.id);
-    });
+  final rows =
+      history
+          .where((row) => !liveSiteKeys.contains(row.siteKey))
+          .where(_isResumable)
+          .toList()
+        ..sort((a, b) {
+          final byTime = b.updatedAt.compareTo(a.updatedAt);
+          // updatedAt 撞车时用行 id 兜底：List.sort 不稳定，同一批输入必须得到
+          // 同一个顺序，否则「同一部剧有时在前有时在后」永远查不出来。
+          return byTime != 0 ? byTime : b.id.compareTo(a.id);
+        });
   return [for (final row in rows) _resumeItem(row)];
 }
 
@@ -547,7 +610,8 @@ List<HomeItem> homeHeroCandidates(
     if (_isLatestAiredEpisode(row, followings, lastAiredEpisodeFor)) {
       latestEpisodes.add(row);
     } else if ((row.mediaType == 'movie' ||
-            (row.mediaType.isEmpty && _heroEpisodeNumber(row.episodeName) <= 0)) &&
+            (row.mediaType.isEmpty &&
+                _heroEpisodeNumber(row.episodeName) <= 0)) &&
         _isNearContentEnd(row, skipSegmentsFor)) {
       finishedMovies.add(row);
     }
@@ -556,9 +620,12 @@ List<HomeItem> homeHeroCandidates(
   bool isExcluded(HomeItem item) =>
       latestEpisodes.any((row) => _matchesHeroHistory(item, row)) ||
       finishedMovies.any((row) {
-        final isMovie = row.mediaType == 'movie' ||
+        final isMovie =
+            row.mediaType == 'movie' ||
             item.entry?.item.mediaType == TmdbMediaType.movie;
-        return item.following == null && isMovie && _matchesHeroHistory(item, row);
+        return item.following == null &&
+            isMovie &&
+            _matchesHeroHistory(item, row);
       });
 
   final claimer = HomeWorkClaimer();
@@ -578,8 +645,9 @@ bool _isNearContentEnd(
 ) {
   if (row.completed) return true;
   if (row.durationMs <= 0 || row.positionMs <= 0) return false;
-  final end = skipSegmentsFor?.call(row)
-      .normalizedFor(row.durationMs).outroStartMs ?? row.durationMs;
+  final end =
+      skipSegmentsFor?.call(row).normalizedFor(row.durationMs).outroStartMs ??
+      row.durationMs;
   final tolerance = end < 120000 ? end ~/ 2 : 60000;
   return row.positionMs >= end - tolerance;
 }
@@ -605,10 +673,13 @@ bool _isLatestAiredEpisode(
   if (row.mediaType == 'movie') return false;
   final episode = _heroEpisodeNumber(row.episodeName);
   final episodeSeason = sourceSeasonNumber(row.episodeName);
-  final season = episodeSeason > 0 ? episodeSeason : sourceSeasonNumber(row.vodName);
+  final season = episodeSeason > 0
+      ? episodeSeason
+      : sourceSeasonNumber(row.vodName);
   final identity = TmdbIdentity.from(row.mediaType, row.tmdbId);
   final aired = identity == null ? null : lastAiredEpisodeFor?.call(identity);
-  final sameAiredSeason = aired != null &&
+  final sameAiredSeason =
+      aired != null &&
       (season == aired.season || (season <= 0 && aired.season == 1));
   if (aired != null &&
       ((season > 0 && season < aired.season) ||
@@ -618,7 +689,8 @@ bool _isLatestAiredEpisode(
 
   var matchesFollowing = false;
   for (final following in followings) {
-    if (following.siteKey != row.siteKey || following.vodId != row.vodId ||
+    if (following.siteKey != row.siteKey ||
+        following.vodId != row.vodId ||
         following.latestReleasedEpisode <= 0) {
       continue;
     }
@@ -626,17 +698,21 @@ bool _isLatestAiredEpisode(
         ? following.latestReleasedSeason
         : sourceSeasonNumber(following.latestEpisodeName);
     if (latestSeason > 0 && season > 0 && season < latestSeason) return false;
-    final exactEpisode = row.episodeId.isNotEmpty &&
+    final exactEpisode =
+        row.episodeId.isNotEmpty &&
         row.episodeId == following.latestEpisodeTarget;
     if (!exactEpisode &&
         ((latestSeason > 1 && season != latestSeason) ||
             (latestSeason <= 0 && season > 0))) {
       continue;
     }
-    if (!exactEpisode && episode > 0 && episode < following.latestReleasedEpisode) {
+    if (!exactEpisode &&
+        episode > 0 &&
+        episode < following.latestReleasedEpisode) {
       return false;
     }
-    matchesFollowing |= exactEpisode || episode == following.latestReleasedEpisode;
+    matchesFollowing |=
+        exactEpisode || episode == following.latestReleasedEpisode;
   }
   return matchesFollowing || (sameAiredSeason && episode == aired.episode);
 }
@@ -646,10 +722,11 @@ bool _matchesHeroHistory(HomeItem item, PlaybackHistory row) {
     return following.siteKey == row.siteKey && following.vodId == row.vodId;
   }
   final current = item.history;
-  final candidateType = item.entry?.item.mediaType ??
-      TmdbMediaType.parse(current?.mediaType);
+  final candidateType =
+      item.entry?.item.mediaType ?? TmdbMediaType.parse(current?.mediaType);
   final historyType = TmdbMediaType.parse(row.mediaType);
-  if (candidateType != null && historyType != null &&
+  if (candidateType != null &&
+      historyType != null &&
       candidateType != historyType) {
     return false;
   }
@@ -661,7 +738,8 @@ bool _matchesHeroHistory(HomeItem item, PlaybackHistory row) {
     return true;
   }
   final title = homeWorkKey(item.title);
-  final year = item.entry?.item.year ?? int.tryParse(current?.vodYear.trim() ?? '') ?? 0;
+  final year =
+      item.entry?.item.year ?? int.tryParse(current?.vodYear.trim() ?? '') ?? 0;
   final historyYear = int.tryParse(row.vodYear.trim()) ?? 0;
   if (year > 0 && historyYear > 0 && year != historyYear) return false;
   return title.isNotEmpty && title == homeWorkKey(row.vodName);

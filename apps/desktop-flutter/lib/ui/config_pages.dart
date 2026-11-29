@@ -25,6 +25,7 @@ import 'common.dart';
 import 'config_source_status_view.dart';
 import 'settings_layout.dart';
 import 'shell_unpack_dialogs.dart';
+import 'tmdb_account_section.dart';
 import 'toast.dart';
 import 'tokens.dart';
 
@@ -1050,7 +1051,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                           _commit(_draft.copyWith(accessToken: value.trim())),
                       obscureText: !_showAccessToken,
                       decoration: const InputDecoration(
-                        labelText: 'Access Token（v4）',
+                        labelText: 'API Read Access Token（应用）',
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -1099,6 +1100,10 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                 style: theme.textTheme.bodySmall,
               ),
             ],
+          ),
+          TmdbAccountSection(
+            account: widget.state.tmdbAccount,
+            credentialChanges: widget.state,
           ),
           SettingsSection(
             title: '服务',

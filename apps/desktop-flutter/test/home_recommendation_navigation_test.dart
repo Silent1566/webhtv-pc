@@ -1,3 +1,4 @@
+import 'support/tmdb_home_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -88,6 +89,8 @@ class _HomeRecommendationState extends AppState with ExternalMetaOff {
           },
         ),
         log: MemoryOnlyLogService(),
+        tmdbAccount: fixtureTmdbAccount(dir),
+        tmdbHomeRecommendations: FixtureTmdbHomeProvider(recommendations),
       );
 
   final TmdbService metadata;
@@ -114,6 +117,8 @@ class _HomeRecommendationState extends AppState with ExternalMetaOff {
 
   @override
   TmdbService get tmdbService => metadata;
+  @override
+  TmdbConfig get tmdbConfig => metadata.config;
 
   @override
   TmdbState get tmdb => fakeTmdb;
@@ -424,7 +429,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump();
     await tester.pumpAndSettle();
-    if (!hotOnly) {
+    if (!hotOnly && tmdbEnabled) {
       expect(find.text('查看详情'), findsOneWidget);
       expect(find.text('去找片源'), findsOneWidget);
     }

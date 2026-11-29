@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../core/ai_content/recommendation_feedback.dart';
+import '../core/home_feed.dart';
 import '../core/tmdb_identity.dart';
 import '../core/watched_recommendation.dart';
 import 'ai_content/user_data_store.dart';
@@ -69,7 +70,7 @@ class RecommendationFeedbackManager {
             id: 'ai:${entry.key}',
             title: entry.title,
             subtitle: [
-              'AI 推荐',
+              aiRecommendationSourceLabel,
               if (entry.year != null) entry.year.toString(),
               if (entry.mediaType != null) entry.mediaType!.label,
             ].join(' · '),

@@ -608,7 +608,7 @@ void main() {
       expect(find.byType(DetailRecommendations), findsOneWidget);
       expect(find.text('非AI推荐作品'), findsWidgets);
       expect(find.byType(DetailRatingsSection), findsOneWidget);
-      expect(find.text('AI 推荐'), findsWidgets);
+      expect(find.text('个性推荐 · AI'), findsWidgets);
       expect(find.text('阅读简介'), findsNothing);
     },
   );

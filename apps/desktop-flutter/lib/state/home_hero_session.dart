@@ -43,6 +43,8 @@ import '../services/storage.dart';
 import '../ui/home_hero_image_probe.dart';
 import '../ui/home_hero_startup_image.dart';
 import 'app_state.dart';
+import 'tmdb_home_recommendation_state.dart';
+import '../core/tmdb_home_recommendation.dart';
 import 'detail_recommendation_state.dart';
 import '../ui/following_air_data.dart';
 
@@ -95,6 +97,22 @@ class HomeHeroSession extends ChangeNotifier {
   final DateTime Function() _clock;
 
   final AppState _state;
+  TmdbHomeRecommendationState? _homeTmdb;
+  TmdbHomeRecommendationState get tmdbHome => _homeTmdb ??=
+      TmdbHomeRecommendationState(
+        provider: _state.tmdbHomeRecommendations,
+        account: _state.tmdbAccount,
+        config: () => _state.tmdbConfig,
+        blockedTitles: () => _recommendationFeedback.blockedTitles,
+        isWatched: (entry) => watched.contains(RecommendationWork.fromEntry(entry)),
+        clock: _clock,
+        history: () => _state.homeTmdbRecommendationSeeds,
+        diagnostic: (message) => _state.log.info(message, scope: 'home-tmdb'),
+      )..setActive(_attached)..addListener(_onHomeTmdbChanged);
+
+  void _onHomeTmdbChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   AppState get state => _state;
 
@@ -204,6 +222,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 页面挂上来了：可以花钱解码、可以写盘。
   void attach() {
     _attached = true;
+    _homeTmdb?.setActive(true);
     _entered = true;
     // 已有资格图说明这是「返回首页」，可以直接吃磁盘副本。
     _preferLocalArt = _heroAcceptedOrder.isNotEmpty;
@@ -212,6 +231,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 页面解绑不取消取数/资格检查，返回时继续订阅同一批次。
   void detach() {
     _attached = false;
+    _homeTmdb?.setActive(false);
     _preferLocalArt = false;
     // 页面走了就没人等这两件事：编码与在途检查的超时定时器必须撤销。
     // 没跑完的检查**不标记为已检查**，返回时重新排一次（结果本来也没人收到）。
@@ -229,6 +249,8 @@ class HomeHeroSession extends ChangeNotifier {
       _recommendationFinishedAt = null;
       _recommendationsStarted = false;
     }
+    _releaseRecommendation?.call();
+    _releaseRecommendation = null;
   }
 
   bool get scanRunning => _heroScanRunning;
@@ -259,6 +281,7 @@ class HomeHeroSession extends ChangeNotifier {
       _observedWatched = watched.works;
       watched.addListener(_onWatchedChanged);
     }
+    unawaited(tmdbHome.refresh());
     unawaited(_loadRecommendations());
     unawaited(_loadHot());
     unawaited(_loadAir());
@@ -266,11 +289,13 @@ class HomeHeroSession extends ChangeNotifier {
 
   void _onFeedbackChanged() {
     if (_disposed) return;
+    _homeTmdb?.filtersChanged();
     notifyListeners();
   }
 
   void _onWatchedChanged() {
     if (_disposed) return;
+    _homeTmdb?.filtersChanged();
     final marks = watched.works;
     for (final row in _recommendationOffsets.keys) {
       final candidates = _recommendations[row] ?? const <RecommendationEntry>[];
@@ -327,11 +352,22 @@ class HomeHeroSession extends ChangeNotifier {
   String get recommendationPagingKey => _recommendationRequestKey;
   bool get recommendationLoading => _recommendationsStarted;
   bool recommendationHasMore(RecommendationRow row) =>
-      _recommendationOffsets.containsKey(row);
+      row == RecommendationRow.tmdb
+        ? tmdbHome.row(tmdbHome.recommendationKind).hasMore
+        : _recommendationOffsets.containsKey(row);
   Object? recommendationError(RecommendationRow row) =>
-      _recommendationErrors[row];
+      row == RecommendationRow.tmdb
+        ? tmdbHome.row(tmdbHome.recommendationKind).error
+        : _recommendationErrors[row];
 
   Future<void> loadMoreRecommendations(RecommendationRow row) async {
+    if (row == RecommendationRow.tmdb) {
+      if (_disposed || !_attached) {
+        return;
+      }
+      await tmdbHome.loadMore(tmdbHome.recommendationKind);
+      return;
+    }
     if (_disposed ||
         !_attached ||
         _recommendationsStarted ||
@@ -514,7 +550,7 @@ class HomeHeroSession extends ChangeNotifier {
     var failed = false;
     notifyListeners();
     try {
-      for (final row in [RecommendationRow.tmdb, RecommendationRow.douban]) {
+      for (final row in [RecommendationRow.douban]) {
         if (!current()) return;
         final loader = loaders[row];
         if (more != null && more != row) continue;
@@ -930,7 +966,11 @@ class HomeHeroSession extends ChangeNotifier {
 
   void _ensureRecommendationMeta() {
     final entries = {
-      for (final row in _recommendations.values)
+      for (final row in [
+        ..._recommendations.values,
+        if (_homeTmdb != null)
+          for (final kind in TmdbHomeRecommendationKind.values) _homeTmdb!.row(kind).items,
+      ])
         for (final entry in row.take(_heroRecommendBudgetForMeta))
           entry.key: entry,
     };
@@ -1726,7 +1766,10 @@ class HomeHeroSession extends ChangeNotifier {
             !watched.contains(RecommendationWork.fromEntry(entry)))
           entry,
     ];
-    final feed = _recommendations.isEmpty
+    final accountEntries = _homeTmdb?.row(_homeTmdb!.recommendationKind).items ?? const <RecommendationEntry>[];
+    final tvTrendEntries = _homeTmdb?.row(TmdbHomeRecommendationKind.trendingTv).items ?? const <RecommendationEntry>[];
+    final trendEntries = _homeTmdb?.row(TmdbHomeRecommendationKind.trending).items ?? const <RecommendationEntry>[];
+    final feed = _recommendations.isEmpty && accountEntries.isEmpty && trendEntries.isEmpty && tvTrendEntries.isEmpty
         ? local
         : _merge(
             local,
@@ -1734,7 +1777,10 @@ class HomeHeroSession extends ChangeNotifier {
               history: history,
               followings: followings,
               liveSiteKeys: liveSiteKeys,
-              tmdbRecommendations: recommended(RecommendationRow.tmdb),
+              tmdbRecommendations: accountEntries,
+              tmdbAccountMode: _homeTmdb!.recommendationKind == TmdbHomeRecommendationKind.account,
+              tmdbTrendingTv: tvTrendEntries,
+              tmdbTrending: trendEntries,
               doubanRecommendations: recommended(RecommendationRow.douban),
             ),
           );
@@ -1798,7 +1844,7 @@ class HomeHeroSession extends ChangeNotifier {
     // 热门接在本机轨道之后（用户 2026-11-19：用过也照样要给热门），并去掉 hero
     // 里已经有的条目。只过滤 hero：热门轨道也不因作品是否有高清宽图而增删。
     final hot = _hotRails(hero: const [], rails: rails);
-    for (final row in [RecommendationRow.tmdb, RecommendationRow.douban]) {
+    for (final row in [RecommendationRow.douban]) {
       final kind = row == RecommendationRow.tmdb ? HomeRailKind.recommendTmdb : HomeRailKind.recommendDouban;
       final candidateCount = _recommendations[row]?.length ?? 0;
       final visibleCount = rails.where((rail) => rail.kind == kind).fold<int>(0, (count, rail) => count + rail.items.length);
@@ -1845,6 +1891,8 @@ class HomeHeroSession extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _homeTmdb?.removeListener(_onHomeTmdbChanged);
+    _homeTmdb?.dispose();
     if (_listeningFeedback) {
       _listeningFeedback = false;
       _recommendationFeedback.removeListener(_onFeedbackChanged);

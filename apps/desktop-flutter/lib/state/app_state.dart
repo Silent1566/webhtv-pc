@@ -186,6 +186,9 @@ import '../services/tmdb_history.dart';
 import '../services/tmdb_identity_service.dart';
 import '../services/tmdb_season_service.dart';
 import '../services/tmdb_service.dart';
+import '../services/tmdb_account_service.dart';
+import '../services/tmdb_home_recommendation_service.dart';
+import '../core/tmdb_home_recommendation.dart';
 import '../services/tmdb_stores.dart';
 import 'local_site_sources.dart';
 import 'playback_source_context.dart';
@@ -454,6 +457,8 @@ class AppState extends ChangeNotifier
     AiContentCompletion? aiContentCompletion,
     AiCompletionClient? aiSeasonClient,
     TmdbService? tmdbService,
+    TmdbAccountService? tmdbAccount,
+    TmdbHomeRecommendationProvider? tmdbHomeRecommendations,
     this.warmAutoRoutes = true,
     ExternalMetaService? externalMetaService,
     PythonEnvironment? pythonEnvironment,
@@ -624,6 +629,12 @@ class AppState extends ChangeNotifier
           cache: _tmdbCache,
           routeSelector: _tmdbRoutes,
         );
+    _tmdbAccount = tmdbAccount ?? TmdbAccountService(
+      config: () => tmdbConfig,
+      sessionFile: File(p.join(this.paths.configDir, 'tmdb_account.json')),
+    );
+    _tmdbAccount.addListener(notifyListeners);
+    _tmdbHomeRecommendations = tmdbHomeRecommendations;
     // 图片位出错时由 `PosterImage` 回报到这里，判断「单张坏图还是整条线路坏了」。
     // 只装回调，不读配置：构造函数阶段 `settings.json` 还没加载。
     _imageHealthSink = reportTmdbImageFailure;
@@ -1059,7 +1070,9 @@ class AppState extends ChangeNotifier
   /// `late final`：在 `bootstrap` 里装配；未 bootstrap 时访问会抛
   /// `LateInitializationError`（单测走 `attachAiConfigStore`
   /// 或 `bootstrap`）。
-  late AiConfigStore _aiConfigStore;
+  late AiConfigStore _aiConfigStore = AiConfigStore(
+    path: paths.settingsPath, log: log,
+  );
 
   /// UI 偏好（最近使用的站点）。在 [bootstrap] 里装配。
   ///
@@ -1090,6 +1103,8 @@ class AppState extends ChangeNotifier
   static const int _updateProgressStepBytes = 256 * 1024;
   final List<ExternalPlayer> Function() _externalPlayerDetector;
   late final TmdbService _tmdbService;
+  late final TmdbAccountService _tmdbAccount;
+  TmdbHomeRecommendationProvider? _tmdbHomeRecommendations;
 
   /// TMDB 磁盘缓存（文件落在 `TmdbCache.directory` = `<cache>/tmdb`）。
   ///
@@ -2133,6 +2148,16 @@ class AppState extends ChangeNotifier
 
   /// TMDB 服务（纯 TMDB 详情页直接使用，`04` §6）。
   TmdbService get tmdbService => _tmdbService;
+  TmdbAccountService get tmdbAccount => _tmdbAccount;
+  List<RecommendationSeed> get homeTmdbRecommendationSeeds => [
+    for (final row in recentHistory(sourceKey: '').take(4)) recommendationSeedForHistory(row),
+  ].where((seed) => seed.title.trim().isNotEmpty && !seed.isAudio).toList();
+  TmdbHomeRecommendationProvider get tmdbHomeRecommendations =>
+      _tmdbHomeRecommendations ??= TmdbHomeRecommendationService(
+        service: tmdbService, account: tmdbAccount,
+        history: () => homeTmdbRecommendationSeeds,
+        cacheDirectory: Directory(paths.cacheDir),
+      );
 
   /// 详情页外部评分（豆瓣 + 可选 OMDb）。
   ///
@@ -4456,6 +4481,7 @@ class AppState extends ChangeNotifier
 
     // TMDB 设置（`03` §5.3）：读取失败不阻塞启动，退回默认配置。
     await _tmdbConfigStore.load();
+    await _tmdbAccount.load();
 
     // AI 配置（`docs/phase6/design/04` §4）：同样不阻塞启动。
     _aiConfigStore = AiConfigStore(path: paths.settingsPath, log: log);
@@ -12955,6 +12981,9 @@ class AppState extends ChangeNotifier
     _detailRatingService?.close();
     _externalMetaService?.close();
     _imdbRatingService?.close();
+    _tmdbHomeRecommendations?.close();
+    _tmdbAccount.removeListener(notifyListeners);
+    _tmdbAccount.dispose();
     _tmdbService.close();
     if (identical(TmdbImageHealth.onFailure, _imageHealthSink)) {
       TmdbImageHealth.onFailure = null;

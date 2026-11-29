@@ -1,4 +1,4 @@
-/// 首页（观测台）：全幅 hero + 三条续播/推荐轨道。
+/// 首页（观测台）：全幅 hero + 续播、追剧、推荐与趋势轨道。
 ///
 /// 分工（见 `docs/phase11/design/01-home-hero.md`）：
 /// - 取数交给 `AppState`，折成 hero/轨道交给 `buildHomeFeed`，画卡片交给
@@ -14,12 +14,12 @@ library;
 
 import 'dart:async';
 
-
 import 'package:flutter/material.dart';
 
 import '../core/detail_recommendation.dart';
 import '../core/protocol.dart' show HeaderRule;
 import '../core/home_feed.dart';
+import '../core/tmdb_home_recommendation.dart';
 import '../core/home_hot.dart';
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_title.dart';
@@ -41,7 +41,8 @@ import 'recommendation_detail_route.dart';
 import 'recommendation_info_dialog.dart';
 import 'search_page.dart';
 import 'tokens.dart';
-
+import 'common.dart' show SectionHeader;
+import 'ai_content/home_ai_recommendation_section.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -103,12 +104,13 @@ class _HomePageState extends State<HomePage> {
 
   /// 图片请求头来自当前配置；会话按它算快照 scope 与图片地址。
   List<HeaderRule> _headerRules() =>
-      ImageHeaderScope.maybeRules(context) ?? _state.effectiveConfig?.headers ?? const [];
+      ImageHeaderScope.maybeRules(context) ??
+      _state.effectiveConfig?.headers ??
+      const [];
 
   @override
   void dispose() {
-    // 会话归 AppState 所有：退出页面只解除订阅，**不取消在途任务**——否则切到
-    // 点播再回来又得从零等一遍，正是这次要修的那个等待。
+    // 会话归 AppState 所有；离页撤销页面的在途提交，返回时复用缓存。
     _session.removeListener(_onSessionChanged);
     _session.detach();
     super.dispose();
@@ -122,6 +124,31 @@ class _HomePageState extends State<HomePage> {
     final heroItems = p.heroItems;
     final candidates = p.candidates;
     final hasRails = p.hasRails;
+    final railsByKind = <HomeRailKind, HomeRail>{
+      for (final rail in [...rails, ...hot]) rail.kind: rail,
+    };
+    final allRails = [
+      for (final kind in homeRailDisplayOrder)
+        if (railsByKind[kind] != null) railsByKind[kind]!,
+    ];
+    final accountStatusIndex = allRails.indexWhere(
+      (rail) => rail.kind == HomeRailKind.recommendTmdb,
+    );
+    // AI 是虚拟槽位：插在它后面第一个真实轨道之前；后面没有轨道就落在末尾。
+    final aiAnchor = homeRailDisplayOrder
+        .skipWhile((kind) => kind != HomeRailKind.recommendAi)
+        .skip(1)
+        .where((kind) => railsByKind[kind] != null)
+        .firstOrNull;
+    final aiIndex = aiAnchor == null
+        ? -1
+        : allRails.indexWhere((rail) => rail.kind == aiAnchor);
+    final showAccountStatus =
+        _state.tmdbAccount.isConnected &&
+        _session.tmdbHome.recommendationKind ==
+            TmdbHomeRecommendationKind.account &&
+        _state.tmdbConfig.isReady &&
+        !rails.any((rail) => rail.kind == HomeRailKind.recommendTmdb);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -135,11 +162,11 @@ class _HomePageState extends State<HomePage> {
               child: IgnorePointer(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _session.heroIndex,
-                  builder: (context, index, _) =>
-                      HomeBackdrop(
-                         items: heroItems, index: index,
-                          onImageError: _session.onHeroImageError,
-                       ),
+                  builder: (context, index, _) => HomeBackdrop(
+                    items: heroItems,
+                    index: index,
+                    onImageError: _session.onHeroImageError,
+                  ),
                 ),
               ),
             ),
@@ -149,37 +176,56 @@ class _HomePageState extends State<HomePage> {
                 SliverToBoxAdapter(
                   child: heroItems.isEmpty
                       ? (p.reserveHeroSlot
-                          ? _HomeHeroStartupPlaceholder(
-                              height: heroHeight, loading: p.scanRunning,
-                              hasCandidates: candidates.isNotEmpty || hasRails,
-                              hasConfig: _state.hasConfig,
-                              onOpenBrowse: widget.onOpenBrowse,
-                              onImportConfig: widget.onImportConfig,
-                            )
-                          : _HomeEmptyHero(
-                              height: 220,
-                              hasConfig: _state.hasConfig,
-                              onImportConfig: widget.onImportConfig,
-                              onOpenBrowse: widget.onOpenBrowse,
-                            ))
+                            ? _HomeHeroStartupPlaceholder(
+                                height: heroHeight,
+                                loading: p.scanRunning,
+                                hasCandidates:
+                                    candidates.isNotEmpty || hasRails,
+                                hasConfig: _state.hasConfig,
+                                onOpenBrowse: widget.onOpenBrowse,
+                                onImportConfig: widget.onImportConfig,
+                              )
+                            : _HomeEmptyHero(
+                                height: 220,
+                                hasConfig: _state.hasConfig,
+                                onImportConfig: widget.onImportConfig,
+                                onOpenBrowse: widget.onOpenBrowse,
+                              ))
                       : HomeHero(
                           items: heroItems,
                           height: heroHeight,
                           paintImage: false,
                           initialIndex: _session.heroIndex.value,
-                          onIndexChanged: (index) => _session.heroIndex.value = index,
+                          onIndexChanged: (index) =>
+                              _session.heroIndex.value = index,
                           onPrimary: (item) =>
                               _activate(context, item, primary: true),
                           onSecondary: (item) =>
                               _activate(context, item, primary: false),
                         ),
                 ),
-                for (final rail in [...rails, ...hot])
+                for (final rail in allRails) ...[
+                  if (showAccountStatus &&
+                      accountStatusIndex >= 0 &&
+                      identical(rail, allRails[accountStatusIndex]))
+                    SliverToBoxAdapter(
+                      key: const ValueKey('home-account-status-sliver'),
+                      child: _accountRecommendationStatus(),
+                    ),
+                  if (aiIndex >= 0 && identical(rail, allRails[aiIndex]))
+                    SliverToBoxAdapter(
+                      key: const ValueKey('home-ai-sliver'),
+                      child: _homeAiRecommendations(),
+                    ),
                   SliverToBoxAdapter(
+                    key: ValueKey('home-rail-sliver-${rail.kind.name}'),
                     child: HomeRailView(
                       key: ValueKey(
                         'home-rail-${rail.kind.name}-${switch (rail.kind) {
-                          HomeRailKind.recommendTmdb || HomeRailKind.recommendDouban => _session.recommendationPagingKey,
+                          HomeRailKind.recommendTmdb => _session.tmdbHome.pagingKey(_session.tmdbHome.recommendationKind),
+                          HomeRailKind.trendingTmdbTv => _session.tmdbHome.pagingKey(TmdbHomeRecommendationKind.trendingTv),
+                          HomeRailKind.trendingTmdb => _session.tmdbHome.pagingKey(TmdbHomeRecommendationKind.trending),
+                          HomeRailKind.recommendDouban => _session.recommendationPagingKey,
                           _ => '',
                         }}',
                       ),
@@ -189,6 +235,14 @@ class _HomePageState extends State<HomePage> {
                           () => _session.loadMoreRecommendations(
                             RecommendationRow.tmdb,
                           ),
+                        HomeRailKind.trendingTmdbTv =>
+                          () => _session.tmdbHome.loadMore(
+                            TmdbHomeRecommendationKind.trendingTv,
+                          ),
+                        HomeRailKind.trendingTmdb =>
+                          () => _session.tmdbHome.loadMore(
+                            TmdbHomeRecommendationKind.trending,
+                          ),
                         HomeRailKind.recommendDouban =>
                           () => _session.loadMoreRecommendations(
                             RecommendationRow.douban,
@@ -196,6 +250,14 @@ class _HomePageState extends State<HomePage> {
                         _ => null,
                       },
                       hasMore: switch (rail.kind) {
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .hasMore,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .hasMore,
                         HomeRailKind.recommendTmdb =>
                           _session.recommendationHasMore(
                             RecommendationRow.tmdb,
@@ -209,12 +271,31 @@ class _HomePageState extends State<HomePage> {
                       onPagination: (message) =>
                           _session.recordRailPagination(rail.kind, message),
                       isLoading: () => switch (rail.kind) {
-                        HomeRailKind.recommendTmdb ||
+                        HomeRailKind.recommendTmdb =>
+                          _session.tmdbHome
+                              .row(_session.tmdbHome.recommendationKind)
+                              .loading,
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .loading,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .loading,
                         HomeRailKind.recommendDouban =>
                           _session.recommendationLoading,
                         _ => false,
                       },
                       paginationError: switch (rail.kind) {
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .error,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .error,
                         HomeRailKind.recommendTmdb =>
                           _session.recommendationError(RecommendationRow.tmdb),
                         HomeRailKind.recommendDouban =>
@@ -233,6 +314,8 @@ class _HomePageState extends State<HomePage> {
                       ),
                       onLongPress: switch (rail.kind) {
                         HomeRailKind.recommendTmdb ||
+                        HomeRailKind.trendingTmdbTv ||
+                        HomeRailKind.trendingTmdb ||
                         HomeRailKind.recommendDouban => (item) => unawaited(
                           _showRecommendationInfo(item),
                         ),
@@ -250,6 +333,17 @@ class _HomePageState extends State<HomePage> {
                       },
                     ),
                   ),
+                ],
+                if (showAccountStatus && accountStatusIndex < 0)
+                  SliverToBoxAdapter(
+                    key: const ValueKey('home-account-status-sliver'),
+                    child: _accountRecommendationStatus(),
+                  ),
+                if (aiIndex < 0)
+                  SliverToBoxAdapter(
+                    key: const ValueKey('home-ai-sliver'),
+                    child: _homeAiRecommendations(),
+                  ),
                 const SliverToBoxAdapter(child: SizedBox(height: AppSpace.xxl)),
               ],
             ),
@@ -258,6 +352,58 @@ class _HomePageState extends State<HomePage> {
       },
     );
   }
+
+  Widget _homeAiRecommendations() => HomeAiRecommendationSection(
+    key: const ValueKey('home-ai-recommendations'),
+    state: _state,
+    onOpenItem: (item) => unawaited(_openHomeAiRecommendation(item)),
+    onSearchTitle: (title) => unawaited(_searchRecommendation(title)),
+  );
+
+  Future<void> _openHomeAiRecommendation(TmdbItem item) async {
+    if (item.identity == null) {
+      await _searchRecommendation(item.title);
+    } else {
+      await openRecommendationDetail(
+        context,
+        _state,
+        item,
+        site: _state.selectedSite,
+      );
+    }
+    if (mounted) _session.invalidateMetadata();
+  }
+
+  Widget _accountRecommendationStatus() {
+    final row = _session.tmdbHome.row(_session.tmdbHome.recommendationKind);
+    final message = row.loading
+        ? '正在加载我的推荐…'
+        : row.error != null
+        ? '我的推荐暂时无法加载，请稍后重试。'
+        : !row.hasLoaded
+        ? '等待加载我的推荐…'
+        : row.hasMore
+        ? '暂未找到可展示的推荐，可以继续加载。'
+        : 'TMDB 当前账户暂无可展示的电影或剧集推荐。';
+    return Padding(
+      key: const ValueKey('home-tmdb-account-empty'),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader(title: accountRecommendationRailTitle),
+          Text(message, style: Theme.of(context).textTheme.bodyMedium),
+          if (!row.loading && (row.hasMore || row.error != null))
+            TextButton(
+              onPressed: () =>
+                  unawaited(_session.tmdbHome.refresh(force: true)),
+              child: const Text('重新加载'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _activate(
     BuildContext context,
     HomeItem item, {
@@ -381,7 +527,8 @@ class _HomePageState extends State<HomePage> {
       HomeRailKind.hotVariety => HotRankCategory.variety,
       _ => throw ArgumentError.value(kind),
     };
-    final source = _session.hotRows(category)
+    final source = _session
+        .hotRows(category)
         ?.where(
           (row) => hotItem(row, categoryKey: category.name).key == item.key,
         )
@@ -618,8 +765,12 @@ class _HomeEmptyHero extends StatelessWidget {
 /// 首次无缓存也固定占好推荐位，加载/失败只替换内容，不移动下方轨道。
 class _HomeHeroStartupPlaceholder extends StatelessWidget {
   const _HomeHeroStartupPlaceholder({
-    required this.height, required this.loading, required this.hasCandidates,
-    required this.hasConfig, required this.onOpenBrowse, required this.onImportConfig,
+    required this.height,
+    required this.loading,
+    required this.hasCandidates,
+    required this.hasConfig,
+    required this.onOpenBrowse,
+    required this.onImportConfig,
   });
   final double height;
   final bool loading;
@@ -634,17 +785,29 @@ class _HomeHeroStartupPlaceholder extends StatelessWidget {
     height: height,
     width: double.infinity,
     child: Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpace.xl, AppSpace.xl, AppSpace.xl, 44),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.xl,
+        AppSpace.xl,
+        AppSpace.xl,
+        44,
+      ),
       child: Align(
         alignment: Alignment.bottomLeft,
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(!hasCandidates ? (hasConfig ? '还没有可续播的内容' : '还没有导入配置')
-                : (loading ? '正在准备精选推荐' : '暂无可用的高清推荐'),
-              style: Theme.of(context).textTheme.headlineSmall),
+            Text(
+              !hasCandidates
+                  ? (hasConfig ? '还没有可续播的内容' : '还没有导入配置')
+                  : (loading ? '正在准备精选推荐' : '暂无可用的高清推荐'),
+              style: Theme.of(context).textTheme.headlineSmall,
+            ),
             const SizedBox(height: AppSpace.sm),
-            Text(loading ? '优先恢复本地图片，后台检查新的高清宽图。' : '继续观看和追剧列表仍保留在下方。',
-              style: Theme.of(context).textTheme.bodyMedium),
+            Text(
+              loading ? '优先恢复本地图片，后台检查新的高清宽图。' : '继续观看和追剧列表仍保留在下方。',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
             if (!hasCandidates) ...[
               const SizedBox(height: AppSpace.lg),
               FilledButton(
