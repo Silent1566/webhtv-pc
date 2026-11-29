@@ -470,7 +470,7 @@ void main() {
           return state;
         },
       )) as _DelayedSettingsState;
-      tester.view.physicalSize = const Size(560, 1000);
+      tester.view.physicalSize = const Size(560, 2200);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
@@ -479,17 +479,12 @@ void main() {
           home: TmdbSettingsPage(state: state),
         ),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('tmdb-access-token')),
         _appToken,
       );
-      await tester.pump();
-      await tester.scrollUntilVisible(
-        find.byKey(_key('connect')),
-        150,
-        scrollable: find.byType(Scrollable).first,
-      );
+      await tester.pumpAndSettle();
       final section = tester.widget<TmdbAccountSection>(
         find.byType(TmdbAccountSection),
       );

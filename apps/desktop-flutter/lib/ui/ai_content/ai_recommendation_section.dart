@@ -12,6 +12,7 @@ import '../home_cards.dart';
 import '../poster_image.dart';
 import '../common.dart';
 import '../detail_recommendations.dart' show detailRecommendationRowHeight;
+import '../glass_widgets.dart';
 import '../recommendation_info_dialog.dart';
 import '../scroll_behavior.dart';
 import '../tokens.dart';
@@ -39,6 +40,7 @@ class AiRecommendationSection extends StatefulWidget {
     this.onSearchTitle,
     this.title = aiRecommendationRailTitle,
     this.layout = AiRecommendationLayout.detail,
+    this.framed = true,
   });
 
   final AppState state;
@@ -55,6 +57,9 @@ class AiRecommendationSection extends StatefulWidget {
   /// 区块标题。带来源前缀，避免和其它推荐行的「推荐」混淆。
   final String title;
   final AiRecommendationLayout layout;
+
+  /// 详情页沿用玻璃底衬；首页行直接复用首页卡片，不再包这一层。
+  final bool framed;
 
   @override
   State<AiRecommendationSection> createState() =>
@@ -349,7 +354,7 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
       return _buildHomeCards(context, cards);
     }
     final theme = Theme.of(context);
-    return Column(
+    final content = Column(
       key: const ValueKey('recommendation-section-ai'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -427,5 +432,9 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
           ),
       ],
     );
+    final framed = Material(type: MaterialType.transparency, child: content);
+    return widget.framed
+        ? GlassPane(blurBackdrop: false, child: framed)
+        : content;
   }
 }

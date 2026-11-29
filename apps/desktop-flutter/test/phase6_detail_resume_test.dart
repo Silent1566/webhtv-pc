@@ -276,11 +276,11 @@ void main() {
       );
     });
 
-    test('完整命中但无续播位置（已看完 / 位置过短）→ 播放第一集', () {
+    test('完整命中但无续播位置 → 显示实际播放集名', () {
       expect(
         historyPlayLabel(target: matched, resumePosition: null),
-        '播放第一集',
-        reason: 'resumePositionFor 已把 completed 与位置过短一起处理',
+        '播放 · 第2集',
+        reason: '没有可续播位置不代表点击目标变成第一集',
       );
     });
 
@@ -644,7 +644,7 @@ void main() {
       expect(find.byKey(const ValueKey('detail-hero-play')), findsOneWidget);
     });
 
-    testWidgets('已看完 → 回到「播放第一集」', (tester) async {
+    testWidgets('已看完 → 显示历史命中的集名而不声称续播', (tester) async {
       appState.database!.upsertHistory(
         siteKey: appState.selectedSite?.key ?? '',
         vodId: 'demo-1',
@@ -657,9 +657,58 @@ void main() {
         completed: true,
       );
       await pump(tester);
-      expect(find.text('播放第一集'), findsOneWidget);
+      expect(find.text('播放 · 第2集'), findsOneWidget);
       expect(find.textContaining('继续播放'), findsNothing);
     });
+
+    final ninthEpisodeVod = Vod(
+      vodId: 'demo-1',
+      vodName: '剧集甲',
+      vodPlayFrom: '线路一',
+      vodPlayUrl: [for (var i = 1; i <= 9; i++) '第$i集\$http://x/e$i'].join('#'),
+    );
+
+    for (final sample in [
+      (name: '零进度', positionMs: 0, completed: false, label: '播放 · 第9集'),
+      (name: '位置过短', positionMs: 1000, completed: false, label: '播放 · 第9集'),
+      (name: '已看完', positionMs: 100000, completed: true, label: '播放 · 第9集'),
+      (name: '有续播进度', positionMs: 30000, completed: false, label: '继续播放 · 第9集'),
+    ]) {
+      testWidgets('第9集历史${sample.name} → 按钮仍显示第9集', (tester) async {
+        appState.database!.upsertHistory(
+          siteKey: appState.selectedSite?.key ?? '',
+          vodId: 'demo-1',
+          vodName: '剧集甲',
+          flag: '线路一',
+          episodeName: '第9集',
+          episodeId: 'http://x/e9',
+          positionMs: sample.positionMs,
+          durationMs: 100000,
+          completed: sample.completed,
+        );
+        await pump(tester, target: ninthEpisodeVod);
+        final hero = find.byKey(const ValueKey('detail-hero-play'));
+        expect(
+          find.descendant(of: hero, matching: find.text(sample.label)),
+          findsOneWidget,
+        );
+        expect(find.text('播放第一集'), findsNothing);
+
+        if (sample.completed) {
+          await tester.tap(hero);
+          final dialog = find.byKey(const ValueKey('detail-playback-failed'));
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (dialog.evaluate().isNotEmpty) break;
+          }
+          expect(
+            find.descendant(of: dialog, matching: find.text('第9集')),
+            findsOneWidget,
+            reason: '没有续播位置时，按钮仍应播放文案指明的第9集',
+          );
+        }
+      });
+    }
 
     testWidgets('点击播历史命中那一集（design/02 §3.2）', (tester) async {
       // **这是「点击目标」的唯一钉子。**
@@ -757,8 +806,12 @@ void main() {
       );
       await pump(tester, target: bridged);
       expect(
-        find.text('继续播放 · 11(8.1 GB)'),
-        findsOneWidget,
+        tester
+            .widget<Tooltip>(
+              find.byKey(const ValueKey('detail-hero-play-tooltip')),
+            )
+            .message,
+        '继续播放 · 11(8.1 GB)',
         reason: '历史 flag 存的是源线路名（丫仙女），查询必须用 playbackFlag 而不是展示名（uc）',
       );
       expect(find.byKey(const ValueKey('detail-hero-play')), findsOneWidget);
@@ -1354,7 +1407,7 @@ void main() {
     testWidgets('本机没有这条历史 → 仍按原记录进度显示「继续播放」', (tester) async {
       // 关键前提：库里**一条历史都没有**（`resumePositionFor` 必然落空），
       // 进度只能来自 resumeSeed。若接线回退成「只查本机历史」，
-      // 文案会变回「播放第一集」，本用例立刻红。
+      // 文案会失去「继续播放」前缀，本用例立刻红。
       const seed = ResumeSeed(
         flag: '线路',
         episodeId: 'bridge-hash-e2',
@@ -1390,7 +1443,8 @@ void main() {
         completed: true,
       );
       await pump(tester, seed: seed);
-      expect(find.text('播放第一集'), findsOneWidget);
+      expect(find.text('播放 · 第2集'), findsOneWidget);
+      expect(find.textContaining('继续播放'), findsNothing);
     });
   });
 }

@@ -10,14 +10,18 @@ import 'android_pc_config_execution_fixtures.dart';
 
 void main() {
   late PcExecutionFixture f;
+  final fixtureRoots = <String>{};
   setUp(() async {
-    final root = Directory(
-      '../../.superpowers/sdd/2026-11-24-pc-config-android-execution/proxy-octet-hls/run2/state-fixture',
+    final root = await Directory.systemTemp.createTemp(
+      'webhtv-pc-android-execution-state-',
     );
-    if (root.existsSync()) root.deleteSync(recursive: true);
-    root.createSync(recursive: true);
     f = PcExecutionFixture(root);
     await f.boot();
+    expect(
+      fixtureRoots.add(f.root.path),
+      isTrue,
+      reason: '每个测试必须拥有独立夹具目录，不能删除其他用例的残留句柄所在目录',
+    );
   });
   tearDown(() => f.close());
 
