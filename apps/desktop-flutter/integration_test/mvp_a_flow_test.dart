@@ -22,6 +22,7 @@ import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/config_pages.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
@@ -58,6 +59,9 @@ Future<MvpFixtureEnvironment> _fixtureEnvironment(
   addTearDown(() => environment.dispose(tester));
   return environment;
 }
+
+Widget _testApp({required Widget home}) =>
+    MaterialApp(theme: buildAppTheme(Brightness.light), home: home);
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -105,7 +109,7 @@ void main() {
     final state = environment.state;
 
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: AppShell(state: state, startup: const StartupArguments()),
       ),
     );
@@ -203,7 +207,7 @@ void main() {
     final player = Player();
     final videoController = VideoController(player);
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: Video(controller: videoController)),
       ),
     );
@@ -300,7 +304,7 @@ void main() {
 
     // 真实 UI 路径：渲染详情页并点击第一集。
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: DetailPage(state: state, vod: vod),
       ),
     );
@@ -433,7 +437,7 @@ void main() {
     final state = environment.state;
 
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: AppShell(state: state, startup: const StartupArguments()),
       ),
     );
@@ -448,7 +452,7 @@ void main() {
       displayName: 'ui-test',
     );
     await _waitForHome(state);
-    await tester.pumpWidget(MaterialApp(home: ConfigPage(state: state)));
+    await tester.pumpWidget(_testApp(home: ConfigPage(state: state)));
     await tester.pumpAndSettle();
     expect(find.text('配置导入与管理'), findsOneWidget);
     // 已有配置时导入区默认收起（用户反馈 2026-11-05）：三个导入按钮不再直接
@@ -465,7 +469,7 @@ void main() {
     // 其余页面都是壳层 body 内容，必须放在 Scaffold 内，与产品真实结构一致。
     await state.selectSite(state.siteItems.first.site);
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: BrowsePage(state: state)),
       ),
     );
@@ -489,7 +493,7 @@ void main() {
     // 详情页（自带 Scaffold）：线路与剧集按钮。
     await state.loadDetail(state.homeResult!.list.first);
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: DetailPage(state: state, vod: state.homeResult!.list.first),
       ),
     );
@@ -535,7 +539,7 @@ void main() {
 
     // 历史 / 收藏 / 设置 / 日志页（壳层 body 内容）。
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: HistoryPage(state: state)),
       ),
     );
@@ -543,7 +547,7 @@ void main() {
     expect(find.text('清空历史'), findsOneWidget);
 
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: FavoritesPage(state: state)),
       ),
     );
@@ -551,7 +555,7 @@ void main() {
     expect(find.textContaining('收藏'), findsWidgets);
 
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: SettingsPage(state: state)),
       ),
     );
@@ -563,7 +567,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.pumpWidget(
-      MaterialApp(
+      _testApp(
         home: Scaffold(body: LogsPage(state: state)),
       ),
     );
