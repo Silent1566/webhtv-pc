@@ -1786,8 +1786,9 @@ class HomeHeroSession extends ChangeNotifier {
         }
         var visibleChange = false;
         for (final (item, url) in checked) {
-          if (_candidateSignatures[item.key] != batchSignatures[item.key])
+          if (_candidateSignatures[item.key] != batchSignatures[item.key]) {
             continue;
+          }
           _heroInspected.add(item.key);
           if (url == null || _heroAcceptedOrder.length >= heroMax) continue;
           final latest = candidatesByKey[item.key];
@@ -2032,8 +2033,9 @@ class HomeHeroSession extends ChangeNotifier {
   void _maybeRevalidate() {
     final now = _clock();
     if (_metaCheckedAt != null &&
-        now.difference(_metaCheckedAt!) < _revalidateAfter)
+        now.difference(_metaCheckedAt!) < _revalidateAfter) {
       return;
+    }
     _metaCheckedAt = now;
     _deferReadingText = true;
     _resumeMetaKey = '';
