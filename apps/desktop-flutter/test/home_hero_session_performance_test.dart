@@ -14,6 +14,7 @@ import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_home_recommendation.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/home_hero_startup_cache.dart';
@@ -80,6 +81,18 @@ class _State extends AppState {
   String get activeSourceKey => source;
   @override
   TmdbService get tmdbService => metadata;
+
+  /// 首页 TMDB 推荐现在由账户/个人推荐状态供数。
+  /// 这里给出与旧 loader 同一批候选，保持候选规模不变。
+  late final TmdbHomeRecommendationProvider homeRecommendations =
+      _HomeRecommendations(maximal ? 20 : 0, richRecommendations);
+  @override
+  TmdbHomeRecommendationProvider get tmdbHomeRecommendations =>
+      homeRecommendations;
+
+  @override
+  TmdbConfig get tmdbConfig =>
+      maximal ? const TmdbConfig(apiKey: 'fixture-home-key') : metadata.config;
   @override
   DetailRecommendationDependencies get recommendationDependencies =>
       dependencies;
@@ -591,4 +604,33 @@ void main() {
     session.detach();
     await tester.pumpWidget(const SizedBox.shrink());
   });
+}
+
+class _HomeRecommendations implements TmdbHomeRecommendationProvider {
+  _HomeRecommendations(this.count, this.rich);
+  final int count;
+  final bool rich;
+  @override
+  Future<RecommendationPage> load({
+    required TmdbHomeRecommendationKind kind,
+    int offset = 0,
+    int pageSize = 12,
+    Set<String> blockedTitles = const {},
+  }) async => RecommendationPage(
+    items: [
+      if (kind == TmdbHomeRecommendationKind.personal)
+        for (var n = 20; n < 20 + count; n++)
+          RecommendationEntry(
+            item: TmdbItem(
+              tmdbId: rich ? n + 1 : 0,
+              mediaType: TmdbMediaType.movie,
+              title: 'work$n',
+              backdropUrl: 'https://fixture.invalid/backdrop$n.png',
+            ),
+            source: RecommendationSource.tmdb,
+          ),
+    ],
+  );
+  @override
+  void close() {}
 }
