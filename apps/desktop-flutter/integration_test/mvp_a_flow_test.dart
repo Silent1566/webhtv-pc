@@ -92,10 +92,7 @@ void main() {
     expect(find.text('收藏'), findsWidgets);
     expect(find.text('设置'), findsWidgets);
     expect(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('日志'),
-      ),
+      find.descendant(of: find.byType(ShellDock), matching: find.text('日志')),
       findsNothing,
     );
 

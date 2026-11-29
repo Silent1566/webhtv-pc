@@ -430,7 +430,9 @@ void main() {
     }
 
     Future<void> openMenu(WidgetTester tester) async {
-      await tester.tap(find.text('追剧').first);
+      await tester.tap(
+        find.descendant(of: find.byType(ShellDock), matching: find.text('追剧')),
+      );
       await pumpFrames(tester);
       await tester.tap(
         find.byKey(ValueKey('following-menu-${item.identityKey}')),
@@ -445,19 +447,19 @@ void main() {
         metadataUpdatedAtMs: 1,
       ),
     );
-    Badge sidebarBadge(WidgetTester tester) => tester.widget<Badge>(
+    Badge dockBadge(WidgetTester tester) => tester.widget<Badge>(
       find.descendant(
-        of: find.byType(NavigationRail),
+        of: find.byKey(const ValueKey('shell-dock-item-6')),
         matching: find.byType(Badge),
       ),
     );
 
-    testWidgets('未读1→真实菜单标读后0，侧栏红点隐藏且卡片未看不变', (tester) async {
+    testWidgets('未读1→真实菜单标读后0，底部 Dock红点隐藏且卡片未看不变', (tester) async {
       update();
       await mount(tester);
       expect(state.followingUpdateCount, 1);
-      expect(sidebarBadge(tester).isLabelVisible, isTrue);
-      expect((sidebarBadge(tester).label! as Text).data, '1');
+      expect(dockBadge(tester).isLabelVisible, isTrue);
+      expect((dockBadge(tester).label! as Text).data, '1');
       await openMenu(tester);
       await tester.tap(find.text('标为已读（仅清除提示）'));
       await pumpFrames(tester);
@@ -465,7 +467,7 @@ void main() {
       expect(stored().watchedEpisode, 0);
       expect(stored().unwatchedCount, 2);
       expect(state.followingUpdateCount, 0);
-      expect(sidebarBadge(tester).isLabelVisible, isFalse);
+      expect(dockBadge(tester).isLabelVisible, isFalse);
       expect(find.text('2 集未看'), findsWidgets);
     });
 
@@ -484,7 +486,9 @@ void main() {
     testWidgets('最新入口为空时卡片退详情仍即时标读', (tester) async {
       update();
       await mount(tester);
-      await tester.tap(find.text('追剧').first);
+      await tester.tap(
+        find.descendant(of: find.byType(ShellDock), matching: find.text('追剧')),
+      );
       await pumpFrames(tester);
       await tester.tap(
         find.byKey(ValueKey('following-card-${item.identityKey}')),
@@ -508,7 +512,9 @@ void main() {
         ),
       );
       await mount(tester);
-      await tester.tap(find.text('追剧').first);
+      await tester.tap(
+        find.descendant(of: find.byType(ShellDock), matching: find.text('追剧')),
+      );
       await pumpFrames(tester);
       await tester.tap(
         find.byKey(ValueKey('following-card-${item.identityKey}')),

@@ -26,6 +26,7 @@ import '../core/player_buttons.dart';
 import '../core/skip_plan.dart';
 import '../core/skip_segment_colors.dart';
 import 'common.dart';
+import 'app_motion.dart';
 import 'player_controller.dart' show formatByteRate;
 import 'scroll_behavior.dart';
 import 'glass_widgets.dart';
@@ -80,7 +81,7 @@ Future<T?> showPlayerGlassSheet<T>({
 );
 
 /// An anchored Material menu with one non-sampling pane for the whole list.
-class PlayerGlassDropdown<T> extends StatelessWidget {
+class PlayerGlassDropdown<T> extends StatefulWidget {
   const PlayerGlassDropdown({
     super.key,
     required this.value,
@@ -95,44 +96,96 @@ class PlayerGlassDropdown<T> extends StatelessWidget {
   final InputDecoration? decoration;
 
   @override
+  State<PlayerGlassDropdown<T>> createState() => _PlayerGlassDropdownState<T>();
+}
+
+class _PlayerGlassDropdownState<T> extends State<PlayerGlassDropdown<T>> {
+  bool _menuOpen = false;
+  FocusNode? _triggerFocus;
+
+  void _watchMenuRoute(ModalRoute<Object?> route) {
+    final owner = ModalRoute.of(context);
+    unawaited(
+      route.completed.whenComplete(() {
+        if (!mounted) return;
+        setState(() => _menuOpen = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              widget.onChanged != null &&
+              (owner?.isCurrent ?? false)) {
+            _triggerFocus?.requestFocus();
+          }
+        });
+      }),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final value = widget.value;
+    final items = widget.items;
+    final onChanged = widget.onChanged;
+    final decoration = widget.decoration;
     final current = items.where((item) => item.value == value).first;
     final button = PopupMenuButton<T>(
-      enabled: onChanged != null,
+      enabled: onChanged != null && !_menuOpen,
+      onOpened: () => setState(() => _menuOpen = true),
       initialValue: value,
       onSelected: onChanged,
+      useRootNavigator: true,
+      popUpAnimationStyle: reducedMotionOf(context)
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: AppMotion.fast,
+              curve: AppMotion.ease,
+              reverseCurve: AppMotion.ease,
+            ),
       color: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
       elevation: 0,
       menuPadding: EdgeInsets.zero,
-      itemBuilder: (context) => [
-        _PlayerDropdownEntry(items: items, value: value),
-      ],
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: kMinInteractiveDimension),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(child: current.child),
-            const SizedBox(width: AppSpace.xs),
-            const Icon(Icons.arrow_drop_down),
-          ],
-        ),
+      itemBuilder: (context) => _menuOpen || widget.onChanged == null
+          ? []
+          : [
+              _PlayerDropdownEntry(
+                items: items,
+                value: value,
+                onRoute: _watchMenuRoute,
+              ),
+            ],
+      child: Builder(
+        builder: (context) {
+          _triggerFocus = Focus.of(context);
+          return ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: kMinInteractiveDimension,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(child: current.child),
+                const SizedBox(width: AppSpace.xs),
+                const Icon(Icons.arrow_drop_down),
+              ],
+            ),
+          );
+        },
       ),
     );
     return decoration == null
         ? button
-        : InputDecorator(
-            decoration: decoration!,
-            isEmpty: false,
-            child: button,
-          );
+        : InputDecorator(decoration: decoration, isEmpty: false, child: button);
   }
 }
 
 class _PlayerDropdownEntry<T> extends PopupMenuEntry<T> {
-  const _PlayerDropdownEntry({required this.items, required this.value});
+  const _PlayerDropdownEntry({
+    required this.items,
+    required this.value,
+    required this.onRoute,
+  });
+  final ValueChanged<ModalRoute<Object?>> onRoute;
   final List<DropdownMenuItem<T>> items;
   final T value;
 
@@ -149,6 +202,17 @@ class _PlayerDropdownEntry<T> extends PopupMenuEntry<T> {
 
 class _PlayerDropdownEntryState<T> extends State<_PlayerDropdownEntry<T>> {
   final _selectedKey = GlobalKey();
+  bool _routeCaptured = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_routeCaptured) return;
+    final route = ModalRoute.of<Object?>(context);
+    if (route == null) return;
+    _routeCaptured = true;
+    widget.onRoute(route);
+  }
 
   @override
   void initState() {

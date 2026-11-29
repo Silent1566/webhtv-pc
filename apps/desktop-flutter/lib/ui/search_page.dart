@@ -38,6 +38,7 @@ import 'browse_pages.dart';
 import 'common.dart';
 import 'glass_chrome.dart';
 import 'search_result_view.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 
 /// 热门推荐区的头部高度（标题行 24 + 间距 8 + 类目 tab 32）。
@@ -796,7 +797,10 @@ class _SearchPageState extends State<SearchPage> {
       );
     }
     return GridView.builder(
-      padding: EdgeInsets.only(top: leading),
+      padding: EdgeInsets.only(
+        top: leading,
+        bottom: shellDockBottomInsetOf(context),
+      ),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: layout.columns,
         mainAxisExtent: layout.cardHeight,

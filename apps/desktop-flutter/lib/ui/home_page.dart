@@ -42,6 +42,7 @@ import 'playback_resume.dart';
 import 'recommendation_detail_route.dart';
 import 'recommendation_info_dialog.dart';
 import 'search_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 
 class HomePage extends StatefulWidget {
@@ -338,7 +339,11 @@ class _HomePageState extends State<HomePage> {
                       },
                     ),
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: AppSpace.xxl)),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: AppSpace.xxl + shellDockBottomInsetOf(context),
+                  ),
+                ),
               ],
             ),
           ],

@@ -42,6 +42,7 @@ import '../core/tmdb_media.dart';
 import '../services/tmdb_service.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
+import 'shell_navigation.dart';
 import 'poster_image.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart';
@@ -3475,46 +3476,48 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final person = widget.person;
-    return Scaffold(
-      key: const ValueKey('tmdb-person-page'),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        flexibleSpace: const IgnorePointer(
-          child: GlassPane(
-            borderRadius: BorderRadius.zero,
-            child: SizedBox.expand(),
+    return ShellNavigationPage(
+      child: Scaffold(
+        key: const ValueKey('tmdb-person-page'),
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          flexibleSpace: const IgnorePointer(
+            child: GlassPane(
+              borderRadius: BorderRadius.zero,
+              child: SizedBox.expand(),
+            ),
           ),
+          title: Text(person.name),
         ),
-        title: Text(person.name),
+        body: switch (_phase) {
+          TmdbLoadPhase.idle || TmdbLoadPhase.loading => const LoadingBlock(),
+          TmdbLoadPhase.disabled => Center(
+            child: Text(
+              '未配置 TMDB（不影响站源浏览与播放）',
+              style: theme.textTheme.bodyLarge,
+            ),
+          ),
+          TmdbLoadPhase.failed => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  describeTmdbFailure(_error),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  key: const ValueKey('tmdb-person-retry'),
+                  onPressed: _load,
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+          TmdbLoadPhase.ready => _buildContent(context),
+        },
       ),
-      body: switch (_phase) {
-        TmdbLoadPhase.idle || TmdbLoadPhase.loading => const LoadingBlock(),
-        TmdbLoadPhase.disabled => Center(
-          child: Text(
-            '未配置 TMDB（不影响站源浏览与播放）',
-            style: theme.textTheme.bodyLarge,
-          ),
-        ),
-        TmdbLoadPhase.failed => Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                describeTmdbFailure(_error),
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge,
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                key: const ValueKey('tmdb-person-retry'),
-                onPressed: _load,
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-        TmdbLoadPhase.ready => _buildContent(context),
-      },
     );
   }
 
@@ -3532,7 +3535,12 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
     return Material(
       type: MaterialType.transparency,
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + ShellNavigationPage.bottomInsetOf(context),
+        ),
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,

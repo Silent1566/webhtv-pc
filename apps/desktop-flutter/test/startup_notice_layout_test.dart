@@ -215,10 +215,8 @@ void main() {
     });
   }
 
-  Finder rail(String label) => find.descendant(
-    of: find.byType(NavigationRail),
-    matching: find.text(label),
-  );
+  Finder rail(String label) =>
+      find.descendant(of: find.byType(ShellDock), matching: find.text(label));
 
   Finder notices() => find
       .ancestor(
@@ -296,7 +294,8 @@ void main() {
       final category = find.byKey(const ValueKey('browse-tab-movie'));
       final original = tester.getRect(category);
       final topbar = tester.getRect(find.byType(GlassTopBar));
-      final navigation = tester.getRect(find.byType(NavigationRail));
+      final navigation = tester.getRect(find.byType(ShellDock));
+      expect(tester.getRect(find.byType(AppShellTransition)).bottom, 800);
       await shot(tester, 'browse-normal-1280x800-dark');
       state.showSourceWarning();
       await settle(tester);
@@ -307,7 +306,7 @@ void main() {
         find.byType(RestoredConfigSourceBanner),
       );
       expect(tester.getRect(find.byType(GlassTopBar)), topbar);
-      expect(tester.getRect(find.byType(NavigationRail)), navigation);
+      expect(tester.getRect(find.byType(ShellDock)), navigation);
       await tester.tap(find.byKey(const ValueKey('config-source-dismiss')));
       await settle(tester);
       expect(find.byType(RestoredConfigSourceBanner), findsNothing);
@@ -337,7 +336,10 @@ void main() {
       await tester.pump();
       final last = find.byKey(const ValueKey('vod-card-v47'));
       expect(last.hitTestable(), findsOneWidget);
-      expect(tester.getRect(last).bottom, lessThanOrEqualTo(800));
+      expect(
+        tester.getRect(last).bottom,
+        lessThanOrEqualTo(tester.getRect(find.byType(ShellDock)).top),
+      );
       final offset = scrollState.position.pixels;
       await tester.tap(find.byKey(const ValueKey('config-source-dismiss')));
       await settle(tester);
@@ -369,9 +371,22 @@ void main() {
         expect(find.byTooltip('站点：${state.siteName}'), findsOneWidget);
         expect(find.byTooltip('当前配置：${state.configName}'), findsOneWidget);
         expect(
-          tester.getRect(find.text('v$appVersion')).right,
-          closeTo(size.width - 24, 0.1),
+          find.text('v$appVersion'),
+          findsNothing,
+          reason: '紧凑大字布局优先保留配置、站点与推送动作，而不是版本',
         );
+        for (final label in [
+          '配置：${state.configName}',
+          '站点：${state.siteName}',
+        ]) {
+          final action = find.widgetWithText(TextButton, label);
+          expect(action.hitTestable(), findsOneWidget);
+          final bounds = tester.getRect(action);
+          expect(bounds.left, greaterThanOrEqualTo(0));
+          expect(bounds.right, lessThanOrEqualTo(size.width));
+          expect(bounds.width, greaterThanOrEqualTo(48));
+          expect(bounds.height, greaterThanOrEqualTo(48));
+        }
       },
     );
   }

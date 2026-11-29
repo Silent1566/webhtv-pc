@@ -1,0 +1,42 @@
+[
+  {
+    "file": "before-dark-visible.png",
+    "source": ".local/dock-autohide-evidence/before-dark-visible.png",
+    "sha256": "89673d4aa075b93deaa599b8e3d31f98b22d275151d59f4db25685df43250501"
+  },
+  {
+    "file": "before-light-visible.png",
+    "source": ".local/dock-autohide-evidence/before-light-visible.png",
+    "sha256": "a78bef15c1af7a9af8f81a7d115fb6055b5cd1ae4d497a04a8a61fa8db828027"
+  },
+  {
+    "file": "after-dark-visible.png",
+    "source": ".local/dock-autohide-evidence/after-dark-visible.png",
+    "sha256": "89673d4aa075b93deaa599b8e3d31f98b22d275151d59f4db25685df43250501"
+  },
+  {
+    "file": "after-dark-hidden.png",
+    "source": ".local/dock-autohide-evidence/after-dark-hidden.png",
+    "sha256": "579995f10b5760b9df5f1071e5b8449f0b4b9a216a458877bbe7e46e648e131e"
+  },
+  {
+    "file": "after-dark-revealed.png",
+    "source": ".local/dock-autohide-evidence/after-dark-revealed.png",
+    "sha256": "85c7d7aa179609d09ec1a36acf0dcafec24b7e8c7fbcdb41c42519111a8e99c7"
+  },
+  {
+    "file": "after-light-visible.png",
+    "source": ".local/dock-autohide-evidence/after-light-visible.png",
+    "sha256": "a78bef15c1af7a9af8f81a7d115fb6055b5cd1ae4d497a04a8a61fa8db828027"
+  },
+  {
+    "file": "after-light-hidden.png",
+    "source": ".local/dock-autohide-evidence/after-light-hidden.png",
+    "sha256": "864ed9b2b347c6098bdfd94dc4df50d66aa04cf39d4a1c6b3057f4951505f9dd"
+  },
+  {
+    "file": "after-light-revealed.png",
+    "source": ".local/dock-autohide-evidence/after-light-revealed.png",
+    "sha256": "89b35bbbe543c04c83b942a5c088f84bd64d3a721c419c6c5d472d05dd318a3b"
+  }
+]

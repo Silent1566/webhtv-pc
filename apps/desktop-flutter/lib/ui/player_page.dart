@@ -93,6 +93,7 @@ import 'lut_picker_sheet.dart';
 import 'player_live_panel.dart';
 import 'player_osd.dart';
 import 'player_overlay.dart';
+import 'origin_panel.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
 import 'player_parse_source_strip.dart';
@@ -327,6 +328,15 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   void _onQueueChanged() {
     if (mounted) setState(() {});
   }
+
+  final GlobalKey _episodePanelAnchor = GlobalKey();
+  final GlobalKey _subtitleMenuAnchor = GlobalKey();
+  final FocusNode _episodePanelFocus = FocusNode(debugLabel: 'episode trigger');
+  final FocusNode _subtitleMenuFocus = FocusNode(
+    debugLabel: 'subtitle trigger',
+  );
+  bool _episodePanelOpen = false;
+  bool _subtitleMenuOpen = false;
 
   final FocusNode _playerFocus = FocusNode(debugLabel: 'player');
   final FocusNode _controlsFocus = FocusNode(debugLabel: 'player controls');
@@ -4107,6 +4117,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     widget.queue?.removeListener(_onQueueChanged);
     _playerFocus.dispose();
     _controlsFocus.dispose();
+    _episodePanelFocus.dispose();
+    _subtitleMenuFocus.dispose();
     _saveTimer?.cancel();
     _recoveryTicker?.cancel();
     _controlHideTimer?.cancel();
@@ -6150,9 +6162,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         // 播放中真正会**反复碰**的两个留在外面：字幕轨、弹幕开关。
         // 「全屏」不在这里——它归底部控制条（一个动作只有一个家）。
         IconButton(
+          key: _subtitleMenuAnchor,
+          focusNode: _subtitleMenuFocus,
           tooltip: '字幕轨',
           icon: const Icon(Icons.subtitles_outlined),
-          onPressed: _showSubtitleMenu,
+          onPressed: () => _showSubtitleMenu(fromButton: true),
         ),
         IconButton(
           tooltip: _danmakuStyle.enabled ? '弹幕（开启）' : '弹幕（关闭）',
@@ -6474,6 +6488,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
             label: Text('线路（${widget.liveSession!.lines.length}）'),
           ),
           'episodes' when !_request.isLocal && _hasQueue => OutlinedButton.icon(
+            key: _episodePanelAnchor,
+            focusNode: _episodePanelFocus,
             onPressed: () => _showEpisodes(context),
             icon: const Icon(Icons.list, size: 18),
             label: Text('选集（${widget.queue!.snapshot.items.length}）'),
@@ -6481,6 +6497,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
           'episodes'
               when !_request.isLocal && !_isCatchup && episodes.isNotEmpty =>
             OutlinedButton.icon(
+              key: _episodePanelAnchor,
+              focusNode: _episodePanelFocus,
               onPressed: () => _showEpisodes(context),
               icon: const Icon(Icons.list, size: 18),
               label: Text('选集（${episodes.length}）'),
@@ -6656,56 +6674,66 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       return;
     }
     if (_isCatchup) return;
-    if (_hasQueue) {
-      unawaited(
-        showDialog<void>(
-          context: context,
-          barrierColor: Colors.black.withValues(alpha: 0.62),
-          builder: (_) => PlayerQueuePanel(
-            title: _request.vodName.isNotEmpty
-                ? _request.vodName
-                : _request.title,
-            queue: widget.queue!,
-            currentKey: _queueItemKey,
-            onSelect: (key) => unawaited(_openQueueItem(key)),
-            playLines: _request.playLines,
-            lineFlag: _request.flag,
-            onSelectLine: (flag) => unawaited(_switchLineResumingEpisode(flag)),
-          ),
-        ),
-      );
-      return;
-    }
-    unawaited(
-      showDialog<void>(
-        context: context,
-        barrierColor: Colors.black.withValues(alpha: 0.62),
-        builder: (_) => PlayerEpisodePanel(
-          title: _request.vodName.isNotEmpty
-              ? _request.vodName
-              : _request.title,
-          playLines: _request.playLines,
-          lineFlag: _request.flag,
-          // **每条线路**的卡片都给它：线路 chip 只换预览，面板要能就地取到预览
-          // 线路自己那份卡片（只给当前线路会串图：两条线路集数相等时连错位都
-          // 查不出来）。
-          episodeCardsByFlag: _request.episodeCardsByFlag,
-          // 详情页那一刻是倒序的话，面板的排列方向、区间标签与当前集定位都要跟着倒。
-          reversed: _request.episodesReversed,
-          episodeIndex: _request.episodeIndex,
-          // 剧照缺席时回退本剧海报，与详情页同一条回退（TMDB 海报 → 站源封面）。
-          posterUrl: _request.posterUrl ?? _request.vodPic,
-          // 预览线路与集号必须一起回来：面板里可能已经切到别的线路，
-          // 只回下标会把「预览线路的第 N 集」播成「正在播放线路的第 N 集」。
-          //
-          // 一律走 `overrideFlag`：面板显示的是 `playLines[flag]` 里的第 index 集，
-          // 必须按**同一条线路的同一份列表**取值。无 flag 的那条分支会优先用
-          // `_episodesCache`（切线路解析途中缓存的是**另一条**线路的分集），
-          // 那个窗口里点卡片会播成别的线路的同一位置。
-          onSelectEpisode: (flag, index) =>
-              unawaited(_playEpisode(index, overrideFlag: flag)),
-        ),
+    if (_episodePanelOpen) return;
+    final origin = panelOriginRect(context, _episodePanelAnchor);
+    _episodePanelFocus.requestFocus();
+    _episodePanelOpen = true;
+    final route = OriginDialogRoute<void>(
+      context: context,
+      origin: origin,
+      themes: InheritedTheme.capture(
+        from: context,
+        to: Navigator.of(context, rootNavigator: true).context,
       ),
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      builder: (_) => _hasQueue
+          ? PlayerQueuePanel(
+              title: _request.vodName.isNotEmpty
+                  ? _request.vodName
+                  : _request.title,
+              queue: widget.queue!,
+              currentKey: _queueItemKey,
+              onSelect: (key) => unawaited(_openQueueItem(key)),
+              playLines: _request.playLines,
+              lineFlag: _request.flag,
+              onSelectLine: (flag) =>
+                  unawaited(_switchLineResumingEpisode(flag)),
+            )
+          : PlayerEpisodePanel(
+              title: _request.vodName.isNotEmpty
+                  ? _request.vodName
+                  : _request.title,
+              playLines: _request.playLines,
+              lineFlag: _request.flag,
+              // **每条线路**的卡片都给它：线路 chip 只换预览，面板要能就地取到预览
+              // 线路自己那份卡片（只给当前线路会串图：两条线路集数相等时连错位都
+              // 查不出来）。
+              episodeCardsByFlag: _request.episodeCardsByFlag,
+              // 详情页那一刻是倒序的话，面板的排列方向、区间标签与当前集定位都要跟着倒。
+              reversed: _request.episodesReversed,
+              episodeIndex: _request.episodeIndex,
+              // 剧照缺席时回退本剧海报，与详情页同一条回退（TMDB 海报 → 站源封面）。
+              posterUrl: _request.posterUrl ?? _request.vodPic,
+              // 预览线路与集号必须一起回来：面板里可能已经切到别的线路，
+              // 只回下标会把「预览线路的第 N 集」播成「正在播放线路的第 N 集」。
+              //
+              // 一律走 `overrideFlag`：面板显示的是 `playLines[flag]` 里的第 index 集，
+              // 必须按**同一条线路的同一份列表**取值。无 flag 的那条分支会优先用
+              // `_episodesCache`（切线路解析途中缓存的是**另一条**线路的分集），
+              // 那个窗口里点卡片会播成别的线路的同一位置。
+              onSelectEpisode: (flag, index) =>
+                  unawaited(_playEpisode(index, overrideFlag: flag)),
+            ),
+    );
+    unawaited(Navigator.of(context, rootNavigator: true).push(route));
+    unawaited(
+      route.completed.whenComplete(() {
+        _episodePanelOpen = false;
+        if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+          _touchControls();
+          _episodePanelFocus.requestFocus();
+        }
+      }),
     );
   }
 

@@ -20,6 +20,7 @@ import 'following_actions.dart';
 import 'following_air_data.dart';
 import 'following_badge.dart';
 import 'following_calendar_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 
@@ -444,7 +445,12 @@ class _FollowingPageState extends State<FollowingPage> {
                           : null,
                       builder: (context, _, leading) => ListView.separated(
                         key: const ValueKey('following-list'),
-                        padding: EdgeInsets.fromLTRB(12, 4 + leading, 12, 16),
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          4 + leading,
+                          12,
+                          16 + shellDockBottomInsetOf(context),
+                        ),
                         itemCount: items.length,
                         separatorBuilder: (_, _) => const SizedBox(height: 12),
                         itemBuilder: (context, index) {
@@ -531,12 +537,17 @@ class _FollowingViewToggle extends StatelessWidget {
               splashColor: selectedInk(theme.splashColor),
               highlightColor: selectedInk(theme.highlightColor),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 child: Text(
                   option.label,
                   style: TextStyle(
                     fontSize: 12,
-                    color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+                    color: selected
+                        ? scheme.onPrimary
+                        : scheme.onSurfaceVariant,
                   ),
                 ),
               ),

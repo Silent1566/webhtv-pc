@@ -19,6 +19,7 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:webhtv_pc/ui/glass_dialog.dart';
 import 'package:webhtv_pc/ui/glass_surface.dart';
 import 'package:webhtv_pc/ui/history_progress_picker.dart';
@@ -35,21 +36,57 @@ const Size _viewport = Size(1440, 900);
 // 取证落盘
 // ---------------------------------------------------------------------------
 
-Directory _captureDir() {
-  var dir = Directory.current;
-  for (var hop = 0; hop < 8; hop++) {
-    final candidate = "${dir.path}/.superpowers/sdd/2026-11-26-style-spike";
-    if (Directory(candidate).existsSync()) {
-      return Directory("$candidate/pilot-1/captures")
-        ..createSync(recursive: true);
+String _canonicalEvidencePath(String path) {
+  final absolute = p.absolute(path);
+  final parts = p.split(absolute);
+  var current = parts.first;
+  for (final part in parts.skip(1)) {
+    if (part == '.') continue;
+    if (part == '..') {
+      current = p.dirname(current);
+      continue;
     }
-    final parent = dir.parent;
-    if (parent.path == dir.path) break;
-    dir = parent;
+    current = p.join(current, part);
+    final type = FileSystemEntity.typeSync(current, followLinks: false);
+    if (type == FileSystemEntityType.directory ||
+        type == FileSystemEntityType.link) {
+      current = Directory(current).resolveSymbolicLinksSync();
+    }
   }
-  return Directory('.superpowers/sdd/2026-11-26-style-spike/pilot-1/captures')
-    ..createSync(recursive: true);
+  return p.normalize(current);
 }
+
+Directory resolveGlassSurfaceEvidenceRoot(
+  String? override, {
+  Directory? historicalRoot,
+}) {
+  final output = _canonicalEvidencePath(
+    override == null || override.trim().isEmpty
+        ? '../../.local/test-evidence/glass-surface'
+        : override,
+  );
+  final history = _canonicalEvidencePath(
+    (historicalRoot ?? _historicalGlowDir().parent).path,
+  );
+  if (p.equals(output, history) ||
+      p.isWithin(history, output) ||
+      p.isWithin(output, history)) {
+    throw ArgumentError.value(
+      override,
+      'GLASS_SURFACE_EVIDENCE_DIR',
+      'Evidence output must not overlap historical evidence',
+    );
+  }
+  return Directory(output);
+}
+
+Directory _evidenceRoot() => resolveGlassSurfaceEvidenceRoot(
+  Platform.environment['GLASS_SURFACE_EVIDENCE_DIR'],
+);
+
+Directory _captureDir() =>
+    Directory('${_evidenceRoot().path}/pilot-1/captures')
+      ..createSync(recursive: true);
 
 // ---------------------------------------------------------------------------
 // 合成底图：不是产品素材，只用来给玻璃提供「可采样的背景」
@@ -362,21 +399,23 @@ void _record(
 // ---------------------------------------------------------------------------
 
 Directory _glowDir() {
+  final glow = Directory('${_evidenceRoot().path}/glow-1');
+  Directory('${glow.path}/captures').createSync(recursive: true);
+  return glow;
+}
+
+Directory _historicalGlowDir() {
   var dir = Directory.current;
   for (var hop = 0; hop < 8; hop++) {
     final candidate = "${dir.path}/.superpowers/sdd/2026-11-26-style-spike";
     if (Directory(candidate).existsSync()) {
-      final glow = Directory("$candidate/glow-1");
-      Directory("${glow.path}/captures").createSync(recursive: true);
-      return glow;
+      return Directory("$candidate/glow-1");
     }
     final parent = dir.parent;
     if (parent.path == dir.path) break;
     dir = parent;
   }
-  final fallback = Directory('.superpowers/sdd/2026-11-26-style-spike/glow-1');
-  Directory("${fallback.path}/captures").createSync(recursive: true);
-  return fallback;
+  return Directory('.superpowers/sdd/2026-11-26-style-spike/glow-1');
 }
 
 /// 基线轮（GLOW1_BASELINE=1）只落 `-before.png`，不跑断言：
@@ -1592,7 +1631,7 @@ void main() {
     );
     final beforeCapture = await _glowRead(
       tester,
-      '${_glowDir().path}/captures/dark-sheet-before.png',
+      '${_historicalGlowDir().path}/captures/dark-sheet-before.png',
     );
     if (beforeCapture == null) return;
     final before = ratiosOf(beforeCapture);
@@ -1711,7 +1750,7 @@ void main() {
     expect(after['caption_minor']!, greaterThanOrEqualTo(6.4));
     final beforeCapture = await _glowRead(
       tester,
-      '${_glowDir().path}/captures/dark-dialog-before.png',
+      '${_historicalGlowDir().path}/captures/dark-dialog-before.png',
     );
     if (beforeCapture == null) return;
     final before = ratiosOf(beforeCapture);

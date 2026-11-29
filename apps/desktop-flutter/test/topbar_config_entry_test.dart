@@ -191,8 +191,8 @@ void main() {
   }
 
   Future<void> sites(WidgetTester tester) async {
-    final sidebar = find.byType(AppSideBar);
-    await tester.tap(find.descendant(of: sidebar, matching: find.text('设置')));
+    final dock = find.byType(ShellDock);
+    await tester.tap(find.descendant(of: dock, matching: find.text('设置')));
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('settings-category-sites')));
     await settle(tester);
@@ -202,8 +202,8 @@ void main() {
     expect(find.byType(ConfigPage), findsNothing);
     expect(find.byKey(const ValueKey('config-switcher')), findsNothing);
     expect(
-      tester.widget<AppSideBar>(find.byType(AppSideBar)).section,
-      ShellSection.settings,
+      tester.widget<ShellDock>(find.byType(ShellDock)).selectedIndex,
+      ShellSection.settings.index,
     );
     expect(
       find.byKey(const ValueKey('settings-category-content-sites')),
@@ -260,14 +260,14 @@ void main() {
     expect(find.text('配置：家庭配置'), findsOneWidget);
   });
 
-  testWidgets('普通侧栏设置仍默认偏好，站点首行是真实配置摘要', (tester) async {
+  testWidgets('普通底部 Dock设置仍默认偏好，站点首行是真实配置摘要', (tester) async {
     final first = seed('家庭配置');
     seed('备用配置');
     await tester.runAsync(() => state.activateConfigRecord(first));
     await mount(tester);
     final beforeSettings = settingsBytes();
     await tester.tap(
-      find.descendant(of: find.byType(AppSideBar), matching: find.text('设置')),
+      find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
     );
     await settle(tester);
     expect(find.byKey(const ValueKey('settings-theme-mode')), findsOneWidget);
@@ -302,7 +302,9 @@ void main() {
   });
 
   for (final category in ['sites', 'playback']) {
-    testWidgets('重新点击已选中的侧栏设置保留 $category 分类与滚动，离开后重入才默认偏好', (tester) async {
+    testWidgets('重新点击已选中的底部 Dock设置保留 $category 分类与滚动，离开后重入才默认偏好', (
+      tester,
+    ) async {
       await mount(tester);
       await sites(tester);
       await tester.tap(find.byKey(ValueKey('settings-category-$category')));
@@ -316,7 +318,7 @@ void main() {
       final offset = controller.offset;
       if (category == 'sites') expect(offset, greaterThan(0));
       await tester.tap(
-        find.descendant(of: find.byType(AppSideBar), matching: find.text('设置')),
+        find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
       expect(content, findsOneWidget);
@@ -325,11 +327,11 @@ void main() {
         closeTo(offset, 0.5),
       );
       await tester.tap(
-        find.descendant(of: find.byType(AppSideBar), matching: find.text('首页')),
+        find.descendant(of: find.byType(ShellDock), matching: find.text('首页')),
       );
       await settle(tester);
       await tester.tap(
-        find.descendant(of: find.byType(AppSideBar), matching: find.text('设置')),
+        find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
       expect(
@@ -410,8 +412,8 @@ void main() {
     expect(lastConfigBytes(), before);
     expect(find.byType(ConfigPage), findsNothing);
     expect(
-      tester.widget<AppSideBar>(find.byType(AppSideBar)).section,
-      ShellSection.home,
+      tester.widget<ShellDock>(find.byType(ShellDock)).selectedIndex,
+      ShellSection.home.index,
     );
   });
 
