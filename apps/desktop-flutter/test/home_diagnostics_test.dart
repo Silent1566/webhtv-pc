@@ -16,6 +16,8 @@ import 'package:webhtv_pc/services/douban_recommendation_service.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
+import 'package:webhtv_pc/core/tmdb_home_recommendation.dart';
+import 'package:webhtv_pc/services/tmdb_home_recommendation_service.dart';
 import 'package:webhtv_pc/services/tmdb_recommendation_service.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
 import 'package:webhtv_pc/state/app_state.dart';
@@ -65,26 +67,41 @@ class _State extends AppState {
       dependencies;
   @override
   SearchSuggestService get searchSuggestService => suggest;
+
+  /// 首页推荐走真实 TMDB 服务，但不带磁盘缓存：本测试在伪异步里跑，
+  /// 真实文件 IO 不会完成，会让推荐行一直停在加载中。
+  TmdbHomeRecommendationProvider? _homeRecommendations;
+  @override
+  TmdbHomeRecommendationProvider get tmdbHomeRecommendations =>
+      _homeRecommendations ??= TmdbHomeRecommendationService(
+        service: metadata,
+        account: tmdbAccount,
+        history: () => homeTmdbRecommendationSeeds,
+      );
+
   @override
   bool get externalMetaEnabled => false;
   @override
-  List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) => seedsEnabled ? [
-    PlaybackHistory(
-      id: 1,
-      siteKey: 'fixture',
-      vodId: 'seed',
-      vodName: 'private-seed-title',
-      tmdbId: 1,
-      mediaType: 'movie',
-      flag: 'line',
-      episodeName: 'one',
-      episodeId: 'one',
-      positionMs: 0,
-      durationMs: 100000,
-      updatedAt: 1,
-      completed: true,
-    ),
-  ] : const [];
+  List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) =>
+      seedsEnabled
+      ? [
+          PlaybackHistory(
+            id: 1,
+            siteKey: 'fixture',
+            vodId: 'seed',
+            vodName: 'private-seed-title',
+            tmdbId: 1,
+            mediaType: 'movie',
+            flag: 'line',
+            episodeName: 'one',
+            episodeId: 'one',
+            positionMs: 0,
+            durationMs: 100000,
+            updatedAt: 1,
+            completed: true,
+          ),
+        ]
+      : const [];
 }
 
 http.Response _json(Object body, [int status = 200]) => http.Response(
@@ -328,12 +345,14 @@ void main() {
             .map((u) => u.queryParameters['page']),
         ['1', '2', '3', '4'],
       );
+      // TMDB 行由首页 TMDB 推荐状态供数，诊断作用域是 `home-tmdb`；
+      // 豆瓣行仍在 `home-pagination`，两处都收。
       final traces = log.entries
-          .where((e) => e.scope == 'home-pagination')
+          .where((e) => e.scope == 'home-pagination' || e.scope == 'home-tmdb')
           .map((e) => e.message)
           .join('\n');
-      expect(traces, contains('event=source_page'));
-      expect(traces, contains('reason=streams_depleted'));
+      expect(traces, contains('event=home_tmdb_page'));
+      expect(traces, contains('kind=personal'));
       expect(traces, isNot(contains('upstream_exhausted')));
       expect(traces, isNot(contains('private-test-credential')));
       expect(traces, isNot(contains('private-seed-title')));
@@ -653,7 +672,8 @@ void main() {
       expect(_count(tester, HomeRailKind.hotTv), 25);
       final events = log.entries
           .where(
-            (e) => e.message.contains('event=rail_projection provider=hot_series'),
+            (e) =>
+                e.message.contains('event=rail_projection provider=hot_series'),
           )
           .map((e) => e.message)
           .toList();
@@ -673,7 +693,10 @@ void main() {
       state.now = state.now.add(const Duration(hours: 7));
       state.homeHeroSession.startBackgroundLoads();
       await tester.pumpAndSettle();
-      expect(log.entries.map((e) => e.message).join('\n'), contains('reason=fetch_failed'));
+      expect(
+        log.entries.map((e) => e.message).join('\n'),
+        contains('reason=fetch_failed'),
+      );
       expect(find.textContaining('全部加载'), findsNothing);
       expect(state.homeHeroSession.hotRows(HotRankCategory.series)!.length, 30);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -797,95 +820,159 @@ void main() {
     unknown.close();
   });
 
-  testWidgets('homepage hides completion explanations while retaining source diagnostics', (tester) async {
-    await mount(tester);
-    for (var i = 0; i < 3; i++) {
-      await _end(tester, HomeRailKind.recommendTmdb);
-    }
-    await _end(tester, HomeRailKind.recommendDouban);
-    await _end(tester, HomeRailKind.recommendDouban);
-    await _end(tester, HomeRailKind.hotTv);
-    await _end(tester, HomeRailKind.hotTv);
-    expect(find.textContaining('已加载完'), findsNothing);
-    expect(find.textContaining('全部加载'), findsNothing);
-    expect(find.textContaining('非全站上限'), findsNothing);
-    expect(find.byTooltip(RegExp('快照或相关流|API总量上限')), findsNothing);
-    final trace = log.entries.map((e) => e.message).join('\n');
-    expect(trace, contains('reason=streams_depleted'));
-    expect(trace, contains('reason=subject_pool_depleted'));
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'homepage hides completion explanations while retaining source diagnostics',
+    (tester) async {
+      await mount(tester);
+      for (var i = 0; i < 3; i++) {
+        await _end(tester, HomeRailKind.recommendTmdb);
+      }
+      await _end(tester, HomeRailKind.recommendDouban);
+      await _end(tester, HomeRailKind.recommendDouban);
+      await _end(tester, HomeRailKind.hotTv);
+      await _end(tester, HomeRailKind.hotTv);
+      expect(find.textContaining('已加载完'), findsNothing);
+      expect(find.textContaining('全部加载'), findsNothing);
+      expect(find.textContaining('非全站上限'), findsNothing);
+      expect(find.byTooltip(RegExp('快照或相关流|API总量上限')), findsNothing);
+      final trace = log.entries.map((e) => e.message).join('\n');
+      expect(trace, contains('reason=streams_depleted'));
+      expect(trace, contains('reason=subject_pool_depleted'));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
-  testWidgets('snapshot-only hot rails show all existing rows without fabricated local pages', (tester) async {
-    await mount(tester);
-    for (final kind in [HomeRailKind.hotTv, HomeRailKind.hotMovie, HomeRailKind.hotVariety]) {
-      await _show(tester, kind);
-      expect(_count(tester, kind), 30);
-      final original = tester.widget<HomeRailView>(_rail(kind)).rail.items.map((item) => item.key).toList();
-      await _end(tester, kind);
-      expect(_count(tester, kind), 30);
-      expect(tester.widget<HomeRailView>(_rail(kind)).rail.items.map((item) => item.key), original);
-      expect(log.entries.where((e) => e.message.contains('mode=local_snapshot')), isEmpty);
-    }
-    expect(remote.where((uri) => uri.path == '/v1/rank').length, 3);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'snapshot-only hot rails show all existing rows without fabricated local pages',
+    (tester) async {
+      await mount(tester);
+      for (final kind in [
+        HomeRailKind.hotTv,
+        HomeRailKind.hotMovie,
+        HomeRailKind.hotVariety,
+      ]) {
+        await _show(tester, kind);
+        expect(_count(tester, kind), 30);
+        final original = tester
+            .widget<HomeRailView>(_rail(kind))
+            .rail
+            .items
+            .map((item) => item.key)
+            .toList();
+        await _end(tester, kind);
+        expect(_count(tester, kind), 30);
+        expect(
+          tester
+              .widget<HomeRailView>(_rail(kind))
+              .rail
+              .items
+              .map((item) => item.key),
+          original,
+        );
+        expect(
+          log.entries.where((e) => e.message.contains('mode=local_snapshot')),
+          isEmpty,
+        );
+      }
+      expect(remote.where((uri) => uri.path == '/v1/rank').length, 3);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
-  testWidgets('closed source is diagnosed without adding page explanations', (tester) async {
-    state.dependencies.loaders[RecommendationRow.douban] = (_) async => const RecommendationPage(endReason: 'closed');
+  testWidgets('closed source is diagnosed without adding page explanations', (
+    tester,
+  ) async {
+    state.dependencies.loaders[RecommendationRow.douban] = (_) async =>
+        const RecommendationPage(endReason: 'closed');
     await mount(tester);
-    expect(log.entries.map((e) => e.message).join('\n'), contains('reason=closed'));
+    expect(
+      log.entries.map((e) => e.message).join('\n'),
+      contains('reason=closed'),
+    );
     expect(find.textContaining('推荐来源已关闭'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('throwing fixed hot refresh retains cards and only logs failure', (tester) async {
-    await mount(tester);
-    await _end(tester, HomeRailKind.hotTv);
-    await _end(tester, HomeRailKind.hotTv);
-    final before = state.homeHeroSession.hotRows(HotRankCategory.series)!.map((item) => item.title).toList();
-    state.seedsEnabled = false;
-    state.hotOverride = (_) async => throw StateError('private failure payload');
-    state.now = state.now.add(const Duration(hours: 7));
-    state.homeHeroSession.startBackgroundLoads();
-    await tester.pumpAndSettle();
-    expect(state.homeHeroSession.hotRows(HotRankCategory.series)!.map((item) => item.title), before);
-    expect(_count(tester, HomeRailKind.hotTv), 30);
-    expect(find.textContaining('榜单加载失败'), findsNothing);
-    expect(find.textContaining('全部加载'), findsNothing);
-    final errors = log.entries.where((entry) => entry.scope == 'home-pagination' && entry.message.contains('event=request_error')).map((entry) => entry.message).join('\n');
-    expect(errors, contains('provider=hot_series'));
-    expect(errors, contains('reason=retryable_error'));
-    expect(errors, isNot(contains('private failure payload')));
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  testWidgets(
+    'throwing fixed hot refresh retains cards and only logs failure',
+    (tester) async {
+      await mount(tester);
+      await _end(tester, HomeRailKind.hotTv);
+      await _end(tester, HomeRailKind.hotTv);
+      final before = state.homeHeroSession
+          .hotRows(HotRankCategory.series)!
+          .map((item) => item.title)
+          .toList();
+      state.seedsEnabled = false;
+      state.hotOverride = (_) async =>
+          throw StateError('private failure payload');
+      state.now = state.now.add(const Duration(hours: 7));
+      state.homeHeroSession.startBackgroundLoads();
+      await tester.pumpAndSettle();
+      expect(
+        state.homeHeroSession
+            .hotRows(HotRankCategory.series)!
+            .map((item) => item.title),
+        before,
+      );
+      expect(_count(tester, HomeRailKind.hotTv), 30);
+      expect(find.textContaining('榜单加载失败'), findsNothing);
+      expect(find.textContaining('全部加载'), findsNothing);
+      final errors = log.entries
+          .where(
+            (entry) =>
+                entry.scope == 'home-pagination' &&
+                entry.message.contains('event=request_error'),
+          )
+          .map((entry) => entry.message)
+          .join('\n');
+      expect(errors, contains('provider=hot_series'));
+      expect(errors, contains('reason=retryable_error'));
+      expect(errors, isNot(contains('private failure payload')));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
-  testWidgets('late throwing hot refresh is discarded after a new context snapshot wins', (tester) async {
-    await mount(tester);
-    await _end(tester, HomeRailKind.hotTv);
-    await _end(tester, HomeRailKind.hotTv);
-    final pending = Completer<List<SearchSuggestItem>>();
-    state.hotOverride = (category) => category == HotRankCategory.series
-        ? pending.future : Future.value(state.suggest.hotSnapshot(category) ?? []);
-    state.now = state.now.add(const Duration(hours: 7));
-    state.homeHeroSession.startBackgroundLoads();
-    await tester.pumpAndSettle();
-    state.source = 'new-context';
-    state.hotOverride = (category) async => [
-      for (var i = 0; i < 30; i++) SearchSuggestItem(title: 'new-${category.name}-$i'),
-    ];
-    state.homeHeroSession.project(headerRules: []);
-    state.homeHeroSession.startBackgroundLoads();
-    await tester.pumpAndSettle();
-    pending.completeError(StateError('private stale payload'));
-    await tester.pumpAndSettle();
-    expect(state.homeHeroSession.hotRows(HotRankCategory.series)!.first.title, 'new-series-0');
-    expect(_count(tester, HomeRailKind.hotTv), 30);
-    expect(find.textContaining('全部加载'), findsNothing);
-    final errors = log.entries.where((entry) => entry.scope == 'home-pagination' && entry.message.contains('event=request_error')).map((entry) => entry.message).join('\n');
-    expect(errors, contains('reason=stale_discarded'));
-    expect(errors, isNot(contains('private stale payload')));
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
+  testWidgets(
+    'late throwing hot refresh is discarded after a new context snapshot wins',
+    (tester) async {
+      await mount(tester);
+      await _end(tester, HomeRailKind.hotTv);
+      await _end(tester, HomeRailKind.hotTv);
+      final pending = Completer<List<SearchSuggestItem>>();
+      state.hotOverride = (category) => category == HotRankCategory.series
+          ? pending.future
+          : Future.value(state.suggest.hotSnapshot(category) ?? []);
+      state.now = state.now.add(const Duration(hours: 7));
+      state.homeHeroSession.startBackgroundLoads();
+      await tester.pumpAndSettle();
+      state.source = 'new-context';
+      state.hotOverride = (category) async => [
+        for (var i = 0; i < 30; i++)
+          SearchSuggestItem(title: 'new-${category.name}-$i'),
+      ];
+      state.homeHeroSession.project(headerRules: []);
+      state.homeHeroSession.startBackgroundLoads();
+      await tester.pumpAndSettle();
+      pending.completeError(StateError('private stale payload'));
+      await tester.pumpAndSettle();
+      expect(
+        state.homeHeroSession.hotRows(HotRankCategory.series)!.first.title,
+        'new-series-0',
+      );
+      expect(_count(tester, HomeRailKind.hotTv), 30);
+      expect(find.textContaining('全部加载'), findsNothing);
+      final errors = log.entries
+          .where(
+            (entry) =>
+                entry.scope == 'home-pagination' &&
+                entry.message.contains('event=request_error'),
+          )
+          .map((entry) => entry.message)
+          .join('\n');
+      expect(errors, contains('reason=stale_discarded'));
+      expect(errors, isNot(contains('private stale payload')));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 }
