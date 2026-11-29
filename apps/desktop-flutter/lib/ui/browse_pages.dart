@@ -21,6 +21,7 @@ import 'history_progress_picker.dart';
 import 'history_resume_seed.dart';
 import '../core/history_cross_site.dart';
 import '../core/history_view.dart';
+import '../core/detail_play_label.dart';
 import '../core/poster_badge.dart';
 import '../core/detail_ratings.dart';
 import '../core/external_detail_meta.dart';
@@ -3038,13 +3039,20 @@ class _DetailPageState extends State<DetailPage> {
   /// `matched == false` 时**不**提前返回：`historyPlayLabel` 内部已经判过
   /// `matched` 并回落到 `fallback`，在这里再判一次就是重复判定——也正是
   /// §3.1 要避免的那种漂移。
-  String _heroPlayLabel(List<VodPlayLine> lines, Vod vod) {
-    if (widget.state.detailLinesLoading) return '播放已加载剧集';
+  ({String label, String tooltip}) _heroPlayCopy(
+    List<VodPlayLine> lines,
+    Vod vod,
+  ) {
+    if (widget.state.detailLinesLoading) {
+      const label = '播放已加载剧集';
+      return (label: label, tooltip: label);
+    }
     final resolution = _resolveDetailHistory(widget.vod, lines);
     // 两条以上可续播记录：按钮不再暗示「就续那一集」——点下去先让用户选
     // （用户 2026-11-29 选型）。数字进文案，用户点之前就知道会看到选择框。
     if (_writtenHistory == null && resolution.options.length >= 2) {
-      return '继续播放（${resolution.options.length} 条记录）';
+      final label = '继续播放（${resolution.options.length} 条记录）';
+      return (label: label, tooltip: label);
     }
     final target = resolution.target;
     final resume = _resumePositionOf(
@@ -3062,7 +3070,107 @@ class _DetailPageState extends State<DetailPage> {
             matched: target.matched,
           )
         : target;
-    return historyPlayLabel(target: cleaned, resumePosition: resume);
+    final sourceLine = _lineOfFlag(lines, target.flag);
+    final sourceEpisode =
+        sourceLine != null &&
+            target.episodeIndex >= 0 &&
+            target.episodeIndex < sourceLine.episodes.length
+        ? sourceLine.episodes[target.episodeIndex]
+        : null;
+    final kind = _heroPlayKind(vod, target);
+    final card = _heroEpisodeCard(vod, lines, target);
+    final part = sourceEpisode == null
+        ? ''
+        : EpisodeAggregation.contentPart(sourceEpisode.name);
+    String format(bool includeTitle) => detailPlayLabel(
+      target: cleaned,
+      resumePosition: resume,
+      kind: kind,
+      card: card,
+      contentPart: part,
+      includeTitle: includeTitle,
+    );
+    return (label: format(false), tooltip: format(true));
+  }
+
+  DetailPlayKind _heroPlayKind(Vod vod, HistoryResumeTarget target) {
+    final tmdb = _ownedTmdb;
+    final mediaType = tmdb?.identity?.mediaType;
+    if (mediaType == TmdbMediaType.movie) return DetailPlayKind.movie;
+    final declaredType =
+        (asNonEmptyString(vod.extra['media_type']) ??
+                asNonEmptyString(asMap(vod.extra['tmdb'])['media_type']) ??
+                '')
+            .trim()
+            .toLowerCase();
+    final sourceTypes = [vod.extra['type_name'], vod.extra['vod_class']]
+        .whereType<String>()
+        .expand((value) => value.split(RegExp(r'[/,，、|]')))
+        .map((value) => value.trim())
+        .toList();
+    if (mediaType == null &&
+        (declaredType == 'movie' ||
+            sourceTypes.any((value) => value.endsWith('电影')))) {
+      return DetailPlayKind.movie;
+    }
+    final genres = tmdb?.detailData?.genres ?? const <String>[];
+    final variety = genres.isNotEmpty
+        ? EpisodeManualMatch.isVariety(genres)
+        : sourceTypes.any((value) => value.endsWith('综艺')) ||
+              EpisodeManualMatch.isVariety(sourceTypes);
+    if (variety) return DetailPlayKind.variety;
+    final seriesType = RegExp(
+      r'^(?:电视剧|连续剧|剧集|(?:国产|大陆|港台|香港|台湾|日本|韩国|欧美|日韩|泰国|海外|日|韩|港|台|泰|短)剧)$',
+    );
+    if (mediaType == TmdbMediaType.tv ||
+        declaredType == 'tv' ||
+        sourceTypes.any(seriesType.hasMatch) ||
+        sourceEpisodeNumber(target.episodeName) > 0) {
+      return DetailPlayKind.series;
+    }
+    return DetailPlayKind.unknown;
+  }
+
+  TmdbEpisodeCard? _heroEpisodeCard(
+    Vod vod,
+    List<VodPlayLine> lines,
+    HistoryResumeTarget target,
+  ) {
+    final rawLine = _lineOfFlag(lines, target.flag);
+    if (rawLine == null ||
+        target.episodeIndex < 0 ||
+        target.episodeIndex >= rawLine.episodes.length) {
+      return null;
+    }
+    final active = rawLine.flag == _activeLine(lines).flag;
+    final episodes = _renderEpisodes(rawLine, active: active);
+    final indices = sourceEpisodeIndices(rawLine.episodes, episodes);
+    final position = indices.indexOf(target.episodeIndex);
+    if (position < 0) return null;
+    final episode = episodes[position];
+    if (widget.state.hasEpisodeBindings(vod, rawLine) &&
+        episode.extra['episode_identity_confirmed'] == true) {
+      return _aiEpisodeCard(episode);
+    }
+    final tmdb = _ownedTmdb;
+    if (tmdb == null) return null;
+    final season = _seasonOfEpisode(episode);
+    if (season >= 0 && season != tmdb.selectedSeason) return null;
+    final metadataSafe =
+        active ||
+        TmdbEpisodeCards.metadataSafeForLine(
+          episodes: rawLine.episodes,
+          selectedSeason: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
+          seasonOf: _seasonOfEpisode,
+        );
+    return tmdb
+        .episodeCardsForEpisodes(
+          [episode],
+          seasonNumber: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
+          includeMetadata: metadataSafe,
+          sourceIndices: [target.episodeIndex],
+        )
+        .single;
   }
 
   /// 历史那一集的续播位置（`design/02` §3.1 的第二个条件）。
@@ -4211,14 +4319,28 @@ class _DetailPageState extends State<DetailPage> {
                     // 「查看简介」按钮及其对话框按 2026-10-22 用户反馈移除。
                     heroActions: lines.isEmpty
                         ? null
-                        : FilledButton.icon(
-                            key: const ValueKey('detail-hero-play'),
-                            // 历史命中的那一集（`design/02` §3.2）由
-                            // [_playFromHero] 统一决定：没有冲突时就是它，
-                            // 有冲突时先弹选择框（`design/02` §9）。
-                            onPressed: () => _playFromHero(vod, lines),
-                            icon: const Icon(Icons.play_arrow),
-                            label: Text(_heroPlayLabel(lines, vod)),
+                        : Builder(
+                            key: const ValueKey(
+                              'detail-hero-play-presentation',
+                            ),
+                            builder: (context) {
+                              final copy = _heroPlayCopy(lines, vod);
+                              final button = FilledButton.icon(
+                                key: const ValueKey('detail-hero-play'),
+                                onPressed: () => _playFromHero(vod, lines),
+                                icon: const Icon(Icons.play_arrow),
+                                label: Text(copy.label),
+                              );
+                              return copy.tooltip == copy.label
+                                  ? button
+                                  : Tooltip(
+                                      key: const ValueKey(
+                                        'detail-hero-play-tooltip',
+                                      ),
+                                      message: copy.tooltip,
+                                      child: button,
+                                    );
+                            },
                           ),
                   ),
                   // 正文统一留 16 边距（hero 不加，才能左右铺满）。

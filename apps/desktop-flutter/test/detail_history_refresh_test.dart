@@ -400,7 +400,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('继续播放 · 第1集'), findsNothing);
-    expect(find.text('播放第一集'), findsOneWidget);
+    expect(find.text('播放 · 第1集'), findsOneWidget);
   });
 
   testWidgets('详情页可见时写进度，角标与文案立刻更新（不依赖离开页面）', (tester) async {
