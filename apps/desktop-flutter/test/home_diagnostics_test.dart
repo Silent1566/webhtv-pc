@@ -62,6 +62,11 @@ class _State extends AppState {
       () => now;
   @override
   TmdbService get tmdbService => metadata;
+
+  /// 首页推荐按用户设置判断是否就绪；本测试只替换了 service，
+  /// 所以这里同步给出同一份配置。
+  @override
+  TmdbConfig get tmdbConfig => metadata.config;
   @override
   DetailRecommendationDependencies get recommendationDependencies =>
       dependencies;

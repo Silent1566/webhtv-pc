@@ -102,11 +102,9 @@ class HomeHeroSession extends ChangeNotifier {
       TmdbHomeRecommendationState(
           provider: _state.tmdbHomeRecommendations,
           account: _state.tmdbAccount,
-          // 注入型测试可能只替换 service，所以两份配置任一就绪都当作可用
-          // （生产里两者同源）。
-          config: () => _state.tmdbService.config.isReady
-              ? _state.tmdbService.config
-              : _state.tmdbConfig,
+          // 只看用户设置里的 TMDB 配置：注入型测试若替换了 service，
+          // 也必须一并覆盖 `tmdbConfig`，否则会误判成已配置而发起请求。
+          config: () => _state.tmdbConfig,
           blockedTitles: () => _recommendationFeedback.blockedTitles,
           isWatched: (entry) =>
               watched.contains(RecommendationWork.fromEntry(entry)),
@@ -304,7 +302,7 @@ class HomeHeroSession extends ChangeNotifier {
     }
     // 只在 TMDB 真正配置好时启动：未配置时建状态也没用，
     // 反而会在测试拆除后留下请求超时定时器。
-    if (_state.tmdbService.config.isReady || _state.tmdbConfig.isReady) {
+    if (_state.tmdbConfig.isReady) {
       unawaited(tmdbHome.refresh());
     }
     unawaited(_loadRecommendations());
