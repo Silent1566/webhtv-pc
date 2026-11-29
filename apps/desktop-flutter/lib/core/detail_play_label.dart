@@ -66,6 +66,13 @@ String detailPlayLabel({
           part.isNotEmpty)) {
     return '播放 · $label';
   }
+  if (!target.matched &&
+      includeTitle &&
+      label.isNotEmpty &&
+      (title.isNotEmpty || !_canonicalEpisodeName(raw))) {
+    final action = kind == DetailPlayKind.unknown ? fallback : '播放';
+    return '$action · $label';
+  }
   return historyPlayLabel(
     target: HistoryResumeTarget(
       flag: target.flag,

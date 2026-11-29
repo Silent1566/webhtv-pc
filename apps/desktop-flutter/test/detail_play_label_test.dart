@@ -12,7 +12,23 @@ import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/detail_test_seams.dart';
+import 'support/test_fonts.dart'
+    show cjkFontCandidates, firstExisting, iconFontCandidates;
 import 'tmdb_source_state_test.dart' show sourceVod;
+
+File captureFont(String variable, List<String> candidates, {String hint = ''}) {
+  final override = Platform.environment[variable]?.trim() ?? '';
+  final paths = override.isEmpty ? candidates : [override];
+  final font = firstExisting(paths);
+  if (font == null) {
+    throw StateError(
+      'COMPACT_PLAY_CAPTURE_STAGE requires a font fixture. '
+      'Set $variable to a readable local font file. $hint '
+      'Searched: ${paths.join(', ')}',
+    );
+  }
+  return font;
+}
 
 Vod labelVod({
   String sourceName = '18',
@@ -154,17 +170,21 @@ void main() {
     }
     ThemeData? captureTheme;
     if (capture) {
-      final bytes = await tester.runAsync(
-        () => File('C:/Windows/Fonts/msyh.ttc').readAsBytes(),
+      final font = captureFont(
+        'COMPACT_PLAY_CJK_FONT',
+        cjkFontCandidates(),
+        hint: 'Use a CJK TTF, TTC, or OTF font installed on this machine.',
       );
+      final bytes = await tester.runAsync(font.readAsBytes);
       await (FontLoader(
         'CaptureCJK',
       )..addFont(Future.value(ByteData.sublistView(bytes!)))).load();
-      final iconBytes = await tester.runAsync(
-        () => File(
-          'C:/Users/Maple/.puro/envs/webhtv/flutter/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-        ).readAsBytes(),
+      final icons = captureFont(
+        'COMPACT_PLAY_ICON_FONT',
+        iconFontCandidates(),
+        hint: 'Use MaterialIcons-Regular.otf, or set FLUTTER_ROOT to the current Flutter SDK.',
       );
+      final iconBytes = await tester.runAsync(icons.readAsBytes);
       await (FontLoader(
         'MaterialIcons',
       )..addFont(Future.value(ByteData.sublistView(iconBytes!)))).load();
@@ -267,6 +287,88 @@ void main() {
       find.byKey(const ValueKey('detail-hero-play-tooltip')),
     );
     expect(tooltip.message, '继续播放 · 第2集 · Crush夹菜我转桌');
+  });
+
+  for (final sample in [
+    (
+      name: '剧集刮削标题',
+      variety: false,
+      label: '播放第一集',
+      tooltip: '播放 · 第1集 · 首集标题',
+    ),
+    (name: '综艺刮削标题', variety: true, label: '播放第一期', tooltip: '播放 · 第1期 · 首集标题'),
+  ]) {
+    testWidgets('无历史首目标保留${sample.name}提示而主按钮保持简短', (tester) async {
+      final vod = labelVod(
+        sourceName: '1',
+        episodeCount: 1,
+        title: '首集标题',
+        variety: sample.variety,
+      );
+      await pump(tester, vod);
+      final hero = find.byKey(const ValueKey('detail-hero-play'));
+      expect(
+        find.descendant(of: hero, matching: find.text(sample.label)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: hero, matching: find.textContaining('首集标题')),
+        findsNothing,
+      );
+      final tooltip = find.byKey(const ValueKey('detail-hero-play-tooltip'));
+      expect(tooltip, findsOneWidget, reason: '没有历史不应丢弃首集的完整刮削标题');
+      expect(tester.widget<Tooltip>(tooltip).message, sample.tooltip);
+      expect(state.selectedVod?.vodPlayUrl, vod.vodPlayUrl);
+    });
+  }
+
+  for (final sample in [
+    (type: '电视剧', source: '序章：开始的地方', label: '播放第一集', tooltip: '播放 · 序章：开始的地方'),
+    (type: '综艺', source: '春日音乐会', label: '播放第一期', tooltip: '播放 · 春日音乐会'),
+    (
+      type: '剧情',
+      source: '作品.1080p.mkv',
+      label: '立即播放',
+      tooltip: '立即播放 · 作品.1080p.mkv',
+    ),
+  ]) {
+    testWidgets('无历史首目标保留源名提示：${sample.type}', (tester) async {
+      final vod = Vod(
+        vodId: 'first-source-target',
+        vodName: '未刮削作品',
+        vodPlayFrom: '线路一',
+        vodPlayUrl: '${sample.source}\$https://play.test/first',
+        extra: {'type_name': sample.type},
+      );
+      await pump(tester, vod, scraped: false);
+      final hero = find.byKey(const ValueKey('detail-hero-play'));
+      expect(
+        find.descendant(of: hero, matching: find.text(sample.label)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: hero, matching: find.text(sample.source)),
+        findsNothing,
+      );
+      final tooltip = find.byKey(const ValueKey('detail-hero-play-tooltip'));
+      expect(tooltip, findsOneWidget, reason: '没有刮削或历史时仍能查看完整源名');
+      expect(tester.widget<Tooltip>(tooltip).message, sample.tooltip);
+      expect(state.selectedVod?.vodPlayUrl, vod.vodPlayUrl);
+    });
+  }
+
+  testWidgets('无历史首目标的数字占位不生成重复的集号提示', (tester) async {
+    final vod = labelVod(sourceName: '1', episodeCount: 1, title: 'Episode 1');
+    await pump(tester, vod);
+    final hero = find.byKey(const ValueKey('detail-hero-play'));
+    expect(
+      find.descendant(of: hero, matching: find.text('播放第一集')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('detail-hero-play-tooltip')),
+      findsNothing,
+    );
   });
 
   testWidgets('纯数字源集名18规范化为第18集', (tester) async {

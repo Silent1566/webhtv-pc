@@ -11,6 +11,8 @@
 
 ---
 
+> **文案契约更新（2026-11-28）：** 本文 §2.1 的按钮兜底、§3.1 与 §8.1 的旧文案规则，已由 [Detail Playback Labels · Design Decisions](../../superpowers/plans/2026-11-28-detail-play-labels.md#design-decisions) 和 [Compact-button Refinement](../../superpowers/plans/2026-11-28-detail-play-labels.md#compact-button-refinement) 取代。已命中历史但已看完或位置过短时，仍保留并播放真实目标；只有动作从「继续播放」变为「播放」。线路/集身份、点击目标和续播阈值不变。
+
 ## 1. 现状与缺口
 
 | 项 | 现状 | 目标 |
@@ -74,7 +76,7 @@ HistoryResumeTarget resolveHistoryTarget({
 全部未命中 → `flag` 取第一条线路、`episodeIndex = 0`、`matched = false`。
 
 **`matched` 的语义（Task 3 依赖它）**：只有**线路与集都对上**才是 `true`。
-`matched == false` 时详情页首屏按钮必须是「播放第一集」，**不得**显示「继续播放」；
+`matched == false` 时**不得**显示「继续播放」；首目标按媒体类型使用「播放第一集」/「播放第一期」/「立即播放」（电影为「播放正片」），可靠的非首目标显示实际集/期/日期。完整刮削标题或源名保留在 Tooltip；
 `_selectedLineFlag` 也**不得**因此改变（见 §4）。
 
 ### 2.2 集匹配
@@ -99,10 +101,13 @@ HistoryResumeTarget resolveHistoryTarget({
 
 ### 3.1 文案
 
-| 条件 | 文案 | `ValueKey` |
+| 条件 | 基础动作（`historyPlayLabel`） | `ValueKey` |
 | --- | --- | --- |
-| `matched == true` 且未看完且有进度 | `继续播放 · <集名>` | `detail-hero-play` |
-| 其余 | `播放第一集` | `detail-hero-play` |
+| `matched == true` 且有续播位置 | `继续播放 · <实际目标集名>` | `detail-hero-play` |
+| `matched == true` 但无续播位置（已看完 / 位置过短） | `播放 · <实际目标集名>`，目标不变 | `detail-hero-play` |
+| 未命中或集名为空 | 使用调用方兜底，不声称续播 | `detail-hero-play` |
+
+详情 hero 通过 `detailPlayLabel(includeTitle: false)` 生成动作 + 可靠集/期/日期的紧凑按钮，`includeTitle: true` 生成完整 Tooltip。无历史首目标仍用按媒体类型区分的通用动作，但不会因此丢弃完整刮削标题或源名；数字占位不重复生成集号提示。电影保留「播放正片」/「继续播放」，不重复电影标题。具体规则以上述更新契约为准。
 
 `detail-hero-play` 这个 key **必须保留**：`phase3_detail_page_test` 按它断言
 `findsOneWidget`。
@@ -297,8 +302,8 @@ final history = (widget.historyFlag.isNotEmpty || widget.historyEpisodeId.isNotE
 | --- | --- | --- |
 | B1 | 无历史 → 按钮文案「播放第一集」，点击播第一条线路第 0 集 | ✅ Task 4 |
 | B2 | 有历史且命中 → 按钮文案「继续播放 · <集名>」，点击播**那一集** | ✅ Task 4（含变异钉子） |
-| B3 | 有历史但已看完 → 按钮文案回到「播放第一集」（`resumePositionFor` 返回 null） | ✅ Task 4 |
-| B4 | 有历史但位置过短 → 同上 | ✅ 组合覆盖（见下注） |
+| B3 | 有历史但已看完 → 动作为「播放」，仍标示并播放历史命中的真实目标（`resumePositionFor` 返回 null） | ✅ `phase6_detail_resume_test` |
+| B4 | 有历史但位置过短 → 同样保留真实目标，不声称续播 | ✅ `phase6_detail_resume_test` 的第9集历史用例 |
 | B5 | 历史线路已不存在 → 退回第一条线路，不报错 | ✅ Task 3 |
 | B6 | 历史集入口目标在多条线路里都出现 → 判定歧义，退回第一条线路 | ✅ Task 1 |
 | B7 | 打开详情页时自动切到历史线路（`_selectedLineFlag == history.flag`） | ✅ Task 3（§4.1 已精确化） |
@@ -308,21 +313,18 @@ final history = (widget.historyFlag.isNotEmpty || widget.historyEpisodeId.isNotE
 | B11 | `detail-hero-play` key 仍存在 | ✅ Task 4 + `phase3_detail_page_test` |
 | B12 | 从历史页点卡片进详情页时，站点已先切换（不串站） | ⏸ 由 **plans/01 Task 8** 交付 |
 
-### 8.1 B4 是组合覆盖，不是缺口
+### 8.1 已看完与短位置共用目标保留契约
 
-B4 的链条由三段既有测试拼成，**没有**一条端到端用例：
+1. `resumePositionFor` 继续负责已看完与短位置阈值；位置不可续播时返回 `null`。
+2. `historyPlayLabel(target, resumePosition: null)` 在完整命中时返回
+   `'播放 · <实际目标集名>'`，不回到第一集。
+3. `_heroPlayCopy` 将同一历史目标交给紧凑文案与完整 Tooltip，不修改原始
+   `episodeIndex`、集名、URL 或点击参数。
 
-1. `resumePositionFor(positionMs: 4999)` → `null` ——
-   已由 `test/phase2_resume_test.dart:94` 覆盖（短位置分支）；
-2. `historyPlayLabel(target, resumePosition: null)` → `'播放第一集'` ——
-   已由 plans/02 Task 2 的用例 2 覆盖；
-3. `_heroPlayLabel` 把两者接起来 —— 已由 Task 4 的用例 3（`completed` 路径）
-   覆盖**同一段**接线代码。
-
-`historyPlayLabel` 对 `resumePosition == null` 一视同仁，**不关心它为何为 null**，
-所以 `completed` 与「位置过短」在标签层走的是同一条路径。
-因此 B4 判定为**已覆盖**，但记录在案：若将来要给 B4 加端到端钉子，
-只需把 Task 4 用例 3 的 `completed: true` 换成 `positionMs: 4999`。
+`phase6_detail_resume_test.dart` 的第9集历史用例已覆盖零进度、位置过短、
+已看完和有续播进度，并验证已看完时点击仍播放第9集。`historyPlayLabel`
+不区别 `null` 的原因，也不因 `null` 改变目标身份；原来的「仅组合覆盖」说明已被
+这些端到端断言取代。
 
 ### 8.2 B10 未达成 —— 既有偏差，不在本轮修
 
