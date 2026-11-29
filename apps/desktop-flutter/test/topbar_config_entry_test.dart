@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -22,6 +23,7 @@ import 'package:webhtv_pc/ui/glass_chrome.dart';
 import 'package:webhtv_pc/ui/settings_layout.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/theme.dart';
+import 'package:webhtv_pc/ui/tokens.dart';
 
 import 'support/detail_test_seams.dart';
 import 'support/test_fonts.dart';
@@ -46,6 +48,25 @@ class _EntryTestState extends AppState {
 
   @override
   Future<void> maybeAutoCheckForUpdates() async {}
+}
+
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
 }
 
 void main() {
@@ -192,7 +213,10 @@ void main() {
 
   Future<void> sites(WidgetTester tester) async {
     final dock = find.byType(ShellDock);
-    await tester.tap(find.descendant(of: dock, matching: find.text('设置')));
+    await _tapDock(
+      tester,
+      find.descendant(of: dock, matching: find.text('设置')),
+    );
     await settle(tester);
     await tester.tap(find.byKey(const ValueKey('settings-category-sites')));
     await settle(tester);
@@ -266,7 +290,8 @@ void main() {
     await tester.runAsync(() => state.activateConfigRecord(first));
     await mount(tester);
     final beforeSettings = settingsBytes();
-    await tester.tap(
+    await _tapDock(
+      tester,
       find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
     );
     await settle(tester);
@@ -317,7 +342,8 @@ void main() {
       final controller = tester.widget<ListView>(content).controller!;
       final offset = controller.offset;
       if (category == 'sites') expect(offset, greaterThan(0));
-      await tester.tap(
+      await _tapDock(
+        tester,
         find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
@@ -326,11 +352,13 @@ void main() {
         tester.widget<ListView>(content).controller!.offset,
         closeTo(offset, 0.5),
       );
-      await tester.tap(
+      await _tapDock(
+        tester,
         find.descendant(of: find.byType(ShellDock), matching: find.text('首页')),
       );
       await settle(tester);
-      await tester.tap(
+      await _tapDock(
+        tester,
         find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
