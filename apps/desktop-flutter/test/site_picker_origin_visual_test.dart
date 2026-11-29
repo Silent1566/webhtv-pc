@@ -39,8 +39,10 @@ class StationFixture {
     final temp = await Directory.systemTemp.createTemp('station-origin-');
     final paths = AppPaths.resolve(
       overrides: {
-        for (final name in ['config', 'data', 'cache', 'state'])
-          name: '${temp.path}/$name',
+        'config': '${temp.path}/config',
+        'data': '${temp.path}/data',
+        'cache': '${temp.path}/cache',
+        'state': '${temp.path}/state',
       },
     );
     final state = StationFixtureState(paths: paths);
