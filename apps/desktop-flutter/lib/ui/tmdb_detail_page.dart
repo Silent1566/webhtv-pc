@@ -31,6 +31,7 @@ import '../services/ui_preferences_store.dart';
 import '../state/detail_ratings_state.dart';
 import '../state/detail_recommendation_state.dart';
 import 'glass_widgets.dart';
+import 'shell_navigation.dart';
 import 'wallpaper_backdrop.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart';
@@ -380,68 +381,74 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       TmdbLoadPhase.ready => _buildContent(context, data),
     };
 
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(
-          AppBarTheme.of(context).toolbarHeight ?? kToolbarHeight,
-        ),
-        child: ValueListenableBuilder<bool>(
-          valueListenable: _backdropReadiness,
-          builder: (context, hasBackdrop, _) {
-            final theme = Theme.of(context);
-            final hasAppArtwork =
-                context.findAncestorWidgetOfExactType<WallpaperBackdrop>() !=
-                null;
-            return Theme(
-              data: hasBackdrop ? glassChromeControlTheme(theme) : theme,
-              child: AppBar(
-                backgroundColor: hasBackdrop || hasAppArtwork
-                    ? Colors.transparent
-                    : theme.colorScheme.surface,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                scrolledUnderElevation: 0,
-                flexibleSpace: hasBackdrop || hasAppArtwork
-                    ? const IgnorePointer(
-                        child: SizedBox.expand(
-                          child: BackdropScrim(kind: BackdropScrimKind.toolbar),
-                        ),
-                      )
-                    : null,
-                title: Text(
-                  data?.title.isNotEmpty == true ? data!.title : 'TMDB 详情',
+    return ShellNavigationPage(
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: Size.fromHeight(
+            AppBarTheme.of(context).toolbarHeight ?? kToolbarHeight,
+          ),
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _backdropReadiness,
+            builder: (context, hasBackdrop, _) {
+              final theme = Theme.of(context);
+              final hasAppArtwork =
+                  context.findAncestorWidgetOfExactType<WallpaperBackdrop>() !=
+                  null;
+              return Theme(
+                data: hasBackdrop ? glassChromeControlTheme(theme) : theme,
+                child: AppBar(
+                  backgroundColor: hasBackdrop || hasAppArtwork
+                      ? Colors.transparent
+                      : theme.colorScheme.surface,
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  scrolledUnderElevation: 0,
+                  flexibleSpace: hasBackdrop || hasAppArtwork
+                      ? const IgnorePointer(
+                          child: SizedBox.expand(
+                            child: BackdropScrim(
+                              kind: BackdropScrimKind.toolbar,
+                            ),
+                          ),
+                        )
+                      : null,
+                  title: Text(
+                    data?.title.isNotEmpty == true ? data!.title : 'TMDB 详情',
+                  ),
+                  actions: [search],
                 ),
-                actions: [search],
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
-      ),
-      body: Builder(
-        builder: (context) => Stack(
-          fit: StackFit.expand,
-          children: [
-            if (data != null)
-              Positioned.fill(
-                child: TmdbDetailBackdrop(
-                  urls: backdropUrls,
-                  fallbackUrl: data.posterUrl,
-                  readiness: _backdropReadiness,
+        body: Builder(
+          builder: (context) => Stack(
+            fit: StackFit.expand,
+            children: [
+              if (data != null)
+                Positioned.fill(
+                  child: TmdbDetailBackdrop(
+                    urls: backdropUrls,
+                    fallbackUrl: data.posterUrl,
+                    readiness: _backdropReadiness,
+                  ),
+                ),
+              // Extend only the fixed backdrop; foreground keeps the original viewport.
+              Padding(
+                padding: EdgeInsets.only(
+                  top: MediaQuery.paddingOf(context).top,
+                ),
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: data == null
+                      ? GlassPane(blurBackdrop: false, child: content)
+                      : content,
                 ),
               ),
-            // Extend only the fixed backdrop; foreground keeps the original viewport.
-            Padding(
-              padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-              child: MediaQuery.removePadding(
-                context: context,
-                removeTop: true,
-                child: data == null
-                    ? GlassPane(blurBackdrop: false, child: content)
-                    : content,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -459,6 +466,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         ? const DetailRatings()
         : _syncRatings(ratingRequest);
     return SingleChildScrollView(
+      padding: EdgeInsets.only(
+        bottom: ShellNavigationPage.bottomInsetOf(context),
+      ),
       child: TmdbDetailView(
         ratingTags: DetailRatingTags(ratings: ratings, tmdbRating: data.rating),
         // 图片由上面的固定背景负责，视图内部不再画（否则重复解码，

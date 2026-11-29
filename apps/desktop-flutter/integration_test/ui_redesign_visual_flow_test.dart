@@ -327,10 +327,19 @@ void main() {
         relativePath: '.impeccable/review/shell-$label.png',
       );
 
-      // 外壳的骨架必须在：左导轨 + 顶栏品牌。源场已搬到独立页
+      // 外壳的骨架必须在：底部 Dock + 浮动顶栏品牌。源场已搬到独立页
       // （见下面的「站点健康页」用例），首页不再渲染它。
-      expect(find.byType(NavigationRail), findsOneWidget);
-      expect(find.text('WebHTV'), findsOneWidget);
+      expect(find.byType(ShellDock), findsOneWidget);
+      final header = find.byType(ShellHeader);
+      expect(header, findsOneWidget);
+      expect(tester.widget<ShellHeader>(header).title, '首页');
+      expect(
+        find.descendant(
+          of: header,
+          matching: find.byIcon(Icons.movie_filter_outlined),
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     });
   }

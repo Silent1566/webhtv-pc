@@ -1,43 +1,47 @@
-/// 侧栏容量与入口集合回归：8 个入口必须能放进应用自报的最小窗口（1024×640）。
-///
-/// 为什么要有这条用例：app.dart 的 minimumSize 是 1024×640，顶栏吃掉 64px
-/// 之后内容区只有 576px。实测（2026-11-19，加首页之前）**10 项就已经溢出 8px**，
-/// 加第 11 项溢 72px。修法是 NavigationRail(scrollable: true)——这条用例把
-/// 「溢出会变成异常」这件事钉住，避免以后再加入口时无声破图。
-///
-/// 2026-11-22 用户决策把 Spider / 日志 / AI·阅读器收进设置（11 → 8 项）：入口
-/// 集合本身也成了契约，所以这里同时钉住「侧栏只有这 8 个、且顺序与
-/// `ShellSection` 一致」。
+/// Dock capacity, destination ordering, and keyboard contract regression.
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
 void main() {
-  Future<void> pumpSideBar(WidgetTester tester, Size window) async {
+  Future<void> pumpDock(
+    WidgetTester tester,
+    Size window, {
+    ValueChanged<int>? onSelected,
+    double textScale = 1,
+    int updateCount = 0,
+  }) async {
     tester.view.physicalSize = window;
-    tester.view.devicePixelRatio = 1.0;
+    tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         home: Scaffold(
-          body: Column(
+          body: Stack(
             children: [
-              // 顶栏：外壳里真实存在的 64px。
-              const SizedBox(height: 64),
-              Expanded(
-                child: Row(
-                  children: [
-                    AppSideBar(
-                      section: ShellSection.home,
-                      onSelect: (_) {},
-                      updateCount: 0,
-                    ),
-                    const Expanded(child: SizedBox()),
-                  ],
+              const Positioned.fill(
+                child: SizedBox(key: ValueKey('content-viewport')),
+              ),
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: kShellDockBottomGap,
+                child: Center(
+                  child: ShellDock(
+                    selectedIndex: ShellSection.home.index,
+                    onDestinationSelected: onSelected ?? (_) {},
+                    updateCount: updateCount,
+                  ),
                 ),
               ),
             ],
@@ -45,61 +49,94 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
   }
+
+  Finder item(int index) => find.byKey(ValueKey('shell-dock-item-$index'));
 
   test('首页排在第一位（selectedIndex 与 destinations 顺序强耦合）', () {
     expect(ShellSection.home.index, 0);
     expect(ShellSection.values.first, ShellSection.home);
   });
 
-  testWidgets('最小窗口 1024×640 下 8 个入口真的放得下（不是靠滚动兜底）', (tester) async {
-    await pumpSideBar(tester, const Size(1024, 640));
-    expect(tester.takeException(), isNull, reason: '侧栏在最小窗口下溢出');
-    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
-    expect(rail.destinations.length, ShellSection.values.length);
-    expect(rail.scrollable, isTrue, reason: '放不下时必须可滚动，而不是溢出');
-    // `scrollable: true` 让「放不下」变成滚动而不是 overflow 异常，所以
-    // `takeException` 对多少个入口都恒为 null——真正能变红的断言是位置：
-    // 最后一项必须整个落在侧栏矩形内，加回入口时它会掉到 rect.bottom 之下。
-    final railRect = tester.getRect(find.byType(NavigationRail));
-    final last = tester.getRect(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('设置'),
-      ),
-    );
+  testWidgets('最小窗口 1024×640 下全部八项可见且内容延伸到 Dock 后方', (tester) async {
+    await pumpDock(tester, const Size(1024, 640));
+    final dock = tester.getRect(find.byType(ShellDock));
+    expect(dock.bottom, 640 - kShellDockBottomGap);
+    expect(dock.center.dx, 512);
     expect(
-      last.bottom,
-      lessThanOrEqualTo(railRect.bottom),
-      reason: '第 8 项被挤出可视区：入口集合又长回去了',
+      tester.getRect(find.byKey(const ValueKey('content-viewport'))).bottom,
+      640,
     );
-    expect(last.top, greaterThanOrEqualTo(railRect.top));
+    for (var index = 0; index < ShellDock.labels.length; index++) {
+      final target = tester.getRect(item(index));
+      expect(target.left, greaterThanOrEqualTo(dock.left));
+      expect(target.right, lessThanOrEqualTo(dock.right));
+      expect(target.width, greaterThanOrEqualTo(48));
+      expect(target.height, greaterThanOrEqualTo(48));
+      expect(
+        find
+            .descendant(
+              of: item(index),
+              matching: find.text(ShellDock.labels[index]),
+            )
+            .hitTestable(),
+        findsOneWidget,
+      );
+    }
+    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('上一条真的会红：更矮的窗口下最后一项确实落到侧栏外', (tester) async {
-    // 红-绿自检：证明「最后一项必须在侧栏矩形内」不是恒真断言。
-    // 320px 高装不下 8 项，最后一项必须掉到 rect.bottom 之下。
-    await pumpSideBar(tester, const Size(1024, 320));
-    final railRect = tester.getRect(find.byType(NavigationRail));
-    final last = tester.getRect(
-      find.descendant(
-        of: find.byType(NavigationRail),
-        matching: find.text('设置'),
-      ),
+  testWidgets('窄窗大字横向滚动后仍可激活最后一项', (tester) async {
+    final selected = <int>[];
+    await pumpDock(
+      tester,
+      const Size(480, 320),
+      textScale: 1.8,
+      onSelected: selected.add,
     );
-    expect(last.bottom, greaterThan(railRect.bottom));
+    final dock = tester.getRect(find.byType(ShellDock));
+    expect(
+      tester.getRect(item(7)).right,
+      greaterThan(dock.right),
+      reason: '压力场景确实需要横向滚动，不能靠隐藏入口通过',
+    );
+    await tester.ensureVisible(item(7));
+    await tester.pumpAndSettle();
+    await tester.tap(item(7));
+    expect(selected, [ShellSection.settings.index]);
+    expect(tester.getRect(item(7)).right, lessThanOrEqualTo(dock.right));
+    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('改名与新增都在位：首页 + 点播', (tester) async {
-    await pumpSideBar(tester, const Size(1280, 800));
+  testWidgets('改名与新增都在位：首页 + 点播，当前目的地有公开选中语义', (tester) async {
+    final semantics = tester.ensureSemantics();
+
+    await pumpDock(tester, const Size(1280, 800));
     expect(find.text('首页'), findsOneWidget);
     expect(find.text('点播'), findsOneWidget);
-    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
-    expect(rail.selectedIndex, ShellSection.home.index);
+    expect(
+      tester.widget<ShellDock>(find.byType(ShellDock)).selectedIndex,
+      ShellSection.home.index,
+    );
+    expect(
+      tester.getSemantics(item(0)),
+      matchesSemantics(
+        label: '首页',
+        isButton: true,
+        isSelected: true,
+        hasSelectedState: true,
+        hasTapAction: true,
+        isFocusable: true,
+        hasEnabledState: true,
+        isEnabled: true,
+      ),
+    );
+    semantics.dispose();
   });
 
-  testWidgets('侧栏只放看片链路 + 设置：顺序与 ShellSection 一一对应', (tester) async {
-    await pumpSideBar(tester, const Size(1280, 800));
+  testWidgets('Dock 只放看片链路 + 设置：顺序与 ShellSection 一一对应', (tester) async {
+    await pumpDock(tester, const Size(1280, 800));
     expect(ShellSection.values.map((section) => section.name).toList(), [
       'home',
       'browse',
@@ -111,23 +148,43 @@ void main() {
       'settings',
     ]);
     const labels = ['首页', '点播', '直播', '搜索', '最近观看', '收藏', '追剧', '设置'];
-    final rail = find.byType(NavigationRail);
-    expect(
-      [
-        for (final label in labels)
-          tester.widget<Text>(
-            find.descendant(of: rail, matching: find.text(label)),
-          ).data,
-      ],
-      labels,
-    );
-    // 低频入口一律进设置：Spider / 日志 / AI·阅读器 不得回到侧栏。
+    expect(ShellDock.labels, labels);
+    final dock = find.byType(ShellDock);
+    for (final (index, label) in labels.indexed) {
+      expect(
+        find.descendant(of: item(index), matching: find.text(label)),
+        findsOneWidget,
+      );
+      if (index > 0) {
+        expect(
+          tester.getCenter(item(index)).dx,
+          greaterThan(tester.getCenter(item(index - 1)).dx),
+        );
+      }
+    }
     for (final gone in ['Spider', '日志', 'AI / 阅读器']) {
       expect(
-        find.descendant(of: rail, matching: find.text(gone)),
+        find.descendant(of: dock, matching: find.text(gone)),
         findsNothing,
-        reason: '$gone 已收进设置，不得再占一个侧栏入口',
+        reason: '$gone 已收进设置，不得再占一个 Dock 入口',
       );
     }
+    expect(find.byType(NavigationRail), findsNothing);
+  });
+
+  testWidgets('Dock 焦点方向键及 Enter Space 激活真实目的地', (tester) async {
+    final selected = <int>[];
+    await pumpDock(tester, const Size(1280, 800), onSelected: selected.add);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(selected, [1]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(selected, [1, 2]);
+    expect(tester.takeException(), isNull);
   });
 }

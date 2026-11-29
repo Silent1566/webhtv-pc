@@ -24,6 +24,7 @@ import 'common.dart';
 import 'image_header_scope.dart';
 import 'live_playback_session.dart';
 import 'player_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 import 'toast.dart';
@@ -533,9 +534,13 @@ class _SourceList extends StatelessWidget {
           child: ShellScrollUnderlap(
             viewportBottom: viewportBottom,
             builder: (context, _, leading) => ListView.builder(
-              padding: viewportBottom == null
+              padding:
+                  viewportBottom == null && shellDockBottomInsetOf(context) == 0
                   ? null
-                  : EdgeInsets.only(top: leading),
+                  : EdgeInsets.only(
+                      top: leading,
+                      bottom: shellDockBottomInsetOf(context),
+                    ),
               itemCount: sources.length,
               itemBuilder: (context, index) {
                 final source = sources[index];
@@ -874,9 +879,14 @@ class _PlaylistViewState extends State<_PlaylistView> {
                         child: ShellScrollUnderlap(
                           viewportBottom: widget.viewportBottom,
                           builder: (context, _, leading) {
-                            final padding = widget.viewportBottom == null
+                            final padding =
+                                widget.viewportBottom == null &&
+                                    shellDockBottomInsetOf(context) == 0
                                 ? null
-                                : EdgeInsets.only(top: leading);
+                                : EdgeInsets.only(
+                                    top: leading,
+                                    bottom: shellDockBottomInsetOf(context),
+                                  );
                             return _groupDrawerOpen
                                 ? _buildGroupDrawer(theme, padding)
                                 : ListView.builder(
@@ -1249,9 +1259,14 @@ class _ChannelDetail extends StatelessWidget {
                 channel: channel,
                 onPlay: onPlay,
                 selectedLine: selectedLine,
-                padding: viewportBottom == null
+                padding:
+                    viewportBottom == null &&
+                        shellDockBottomInsetOf(context) == 0
                     ? null
-                    : EdgeInsets.only(top: leading),
+                    : EdgeInsets.only(
+                        top: leading,
+                        bottom: shellDockBottomInsetOf(context),
+                      ),
               ),
             ),
           ),
@@ -1281,18 +1296,28 @@ class _ChannelDetail extends StatelessWidget {
                 children: [
                   _ProgramList(
                     programs: programs,
-                    padding: viewportBottom == null
+                    padding:
+                        viewportBottom == null &&
+                            shellDockBottomInsetOf(context) == 0
                         ? null
-                        : EdgeInsets.only(top: leading),
+                        : EdgeInsets.only(
+                            top: leading,
+                            bottom: shellDockBottomInsetOf(context),
+                          ),
                     nowMs: nowMs,
                     catchup: catchup,
                     onCatchup: onCatchup,
                   ),
                   _LineList(
                     channel: channel,
-                    padding: viewportBottom == null
+                    padding:
+                        viewportBottom == null &&
+                            shellDockBottomInsetOf(context) == 0
                         ? null
-                        : EdgeInsets.only(top: leading),
+                        : EdgeInsets.only(
+                            top: leading,
+                            bottom: shellDockBottomInsetOf(context),
+                          ),
                     onPlay: onPlay,
                     selectedLine: selectedLine,
                   ),

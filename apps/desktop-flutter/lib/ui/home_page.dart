@@ -43,6 +43,7 @@ import 'playback_resume.dart';
 import 'recommendation_detail_route.dart';
 import 'recommendation_info_dialog.dart';
 import 'search_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'common.dart' show SectionHeader;
 import 'ai_content/home_ai_recommendation_section.dart';
@@ -430,7 +431,11 @@ class _HomePageState extends State<HomePage> {
                     key: const ValueKey('home-ai-sliver'),
                     child: _homeAiRecommendations(),
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: AppSpace.xxl)),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: AppSpace.xxl + shellDockBottomInsetOf(context),
+                  ),
+                ),
               ],
             ),
           ],

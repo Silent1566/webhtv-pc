@@ -40,9 +40,11 @@ class GlassTopBar extends StatelessWidget {
     super.key,
     required this.child,
     this.backdrop = GlassTopBarBackdrop.flatSurface,
+    this.floating = false,
   });
 
   final Widget child;
+  final bool floating;
 
   /// 栏背后有什么（见 [GlassTopBarBackdrop]）。由外壳按**这一帧的事实**声明：
   /// 有可视层才是 [GlassTopBarBackdrop.content]，没有就是
@@ -52,6 +54,35 @@ class GlassTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (floating) {
+      final samplesContent = backdrop == GlassTopBarBackdrop.content;
+      return SizedBox(
+        height: kGlassTopBarHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpace.lg,
+            vertical: AppSpace.sm,
+          ),
+          child: GlassSurface(
+            radius: AppRadius.lg,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+            rimAlpha: 0,
+            sheenAlpha: 0,
+            blurSigma: samplesContent ? null : 0,
+            saturation: samplesContent ? null : 1,
+            tintAlpha: samplesContent
+                ? (Theme.of(context).brightness == Brightness.dark
+                      ? AppGlass.tintAlphaDenseDark
+                      : null)
+                : 1,
+            child: Theme(
+              data: glassChromeControlTheme(Theme.of(context)),
+              child: child,
+            ),
+          ),
+        ),
+      );
+    }
     const padding = EdgeInsets.symmetric(horizontal: AppSpace.xl);
     if (backdrop == GlassTopBarBackdrop.content) {
       return GlassChromeSurface(

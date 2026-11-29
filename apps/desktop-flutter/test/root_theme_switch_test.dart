@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/tokens.dart';
 import 'package:webhtv_pc/ui/desktop_window_frame.dart';
 import 'package:webhtv_pc/ui/glass_dialog.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
@@ -40,6 +42,25 @@ class _ThemeState extends AppState {
 }
 
 const _captureKey = ValueKey('theme-root-capture');
+
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
+}
 
 void main() {
   late Directory temp;
@@ -137,11 +158,9 @@ void main() {
   ) async {
     try {
       await mount(tester);
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationRail),
-          matching: find.text('设置'),
-        ),
+      await _tapDock(
+        tester,
+        find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
       final settingsElement = tester.element(find.byType(SettingsPage));
@@ -203,11 +222,9 @@ void main() {
       Navigator.of(tester.element(find.text('主题验证'))).pop();
       await tester.pumpAndSettle();
       await dialog;
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationRail),
-          matching: find.text('收藏'),
-        ),
+      await _tapDock(
+        tester,
+        find.descendant(of: find.byType(ShellDock), matching: find.text('收藏')),
       );
       await settle(tester);
       expect(find.byType(FavoritesPage), findsOneWidget);
@@ -215,11 +232,9 @@ void main() {
         Theme.of(tester.element(find.byType(FavoritesPage))).brightness,
         Brightness.light,
       );
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationRail),
-          matching: find.text('设置'),
-        ),
+      await _tapDock(
+        tester,
+        find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
       );
       await settle(tester);
       expect(find.byKey(const ValueKey('settings-theme-mode')), findsOneWidget);
