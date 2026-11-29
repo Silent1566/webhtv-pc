@@ -41,17 +41,6 @@ void main() {
             theme: buildAppTheme(brightness).copyWith(
               textTheme: buildAppTheme(brightness).textTheme
                   .apply(fontFamily: 'FixtureCJK'),
-              navigationRailTheme: buildAppTheme(brightness).navigationRailTheme
-                  .copyWith(
-                    selectedLabelTextStyle: buildAppTheme(brightness)
-                        .navigationRailTheme
-                        .selectedLabelTextStyle
-                        ?.copyWith(fontFamily: 'FixtureCJK'),
-                    unselectedLabelTextStyle: buildAppTheme(brightness)
-                        .navigationRailTheme
-                        .unselectedLabelTextStyle
-                        ?.copyWith(fontFamily: 'FixtureCJK'),
-                  ),
             ),
             home: RepaintBoundary(
               key: boundary,
@@ -61,13 +50,21 @@ void main() {
                   hasArtwork = available;
                   return Material(
                     type: MaterialType.transparency,
-                    child: Row(
+                    child: Stack(
+                      fit: StackFit.expand,
                       children: [
-                        AppSideBar(
-                          section: ShellSection.home,
-                          onSelect: (_) {},
+                        const Center(child: Text('WebHTV PC')),
+                        Positioned(
+                          left: 16,
+                          right: 16,
+                          bottom: kShellDockBottomGap,
+                          child: Center(
+                            child: ShellDock(
+                              selectedIndex: ShellSection.home.index,
+                              onDestinationSelected: (_) {},
+                            ),
+                          ),
                         ),
-                        const Expanded(child: Center(child: Text('WebHTV PC'))),
                       ],
                     ),
                   );
@@ -124,7 +121,7 @@ void main() {
         );
         expect(
           find.descendant(
-            of: find.byType(AppSideBar),
+            of: find.byType(ShellDock),
             matching: find.byType(BackdropFilter),
           ),
           findsOneWidget,

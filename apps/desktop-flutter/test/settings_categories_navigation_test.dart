@@ -14,9 +14,9 @@
 /// 4. 键盘不可达（只能用鼠标点）；
 /// 5. 切回来类别后滚动位置归零（各类别滚动不保留）；
 /// 6. 480/720/1024/宽窗、暗/亮任一档溢出或导航与正文糊在一起
-///    （矮窗单列一档：480×320 与左栏 1024×300，见「矮窗：…」）；
+///    （矮窗单列一档：480×320 与底部 Dock 1024×300，见「矮窗：…」）；
 /// 7. 正文又退回两列；
-/// 8. 再挂一个 `NavigationRail`（外壳已有一个）；
+/// 8. 再挂一个 `ShellDock`（外壳已有一个）；
 /// 9. 旧功能/旧业务事实被搬走或改写（主题选择不再写进 `AppState`）；
 /// 10. 屏显这类**成组开关**又回到分类页里就地摊开（结构锁，见「点击类别切换」）。
 ///
@@ -43,6 +43,7 @@ import 'package:path/path.dart' as p;
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
+import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
 import 'package:webhtv_pc/ui/osd_settings_page.dart';
 import 'package:webhtv_pc/ui/intro_skip_options_page.dart';
@@ -142,7 +143,7 @@ void main() {
     return controller.offset;
   }
 
-  /// 挂载设置页；宽窗时套一个外壳 $NavigationRail（复现真实产品结构）。
+  /// 挂载设置页；宽窗时套一个外壳 ShellDock（复现真实产品结构）。
   Future<void> pumpSettings(
     WidgetTester tester, {
     Size size = const Size(1440, 900),
@@ -161,25 +162,23 @@ void main() {
         theme: buildAppTheme(brightness),
         home: withShell
             ? Scaffold(
-                body: Row(
+                body: Stack(
                   children: [
-                    NavigationRail(
-                      selectedIndex: 1,
-                      onDestinationSelected: (_) {},
-                      minWidth: 76,
-                      labelType: NavigationRailLabelType.all,
-                      destinations: const [
-                        NavigationRailDestination(
-                          icon: Icon(Icons.grid_view),
-                          label: Text('首页'),
-                        ),
-                        NavigationRailDestination(
-                          icon: Icon(Icons.tune),
-                          label: Text('设置'),
-                        ),
-                      ],
+                    Positioned.fill(
+                      bottom: kShellDockContentClearance,
+                      child: page,
                     ),
-                    Expanded(child: page),
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: kShellDockBottomGap,
+                      child: Center(
+                        child: ShellDock(
+                          selectedIndex: ShellSection.settings.index,
+                          onDestinationSelected: (_) {},
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               )
@@ -486,7 +485,7 @@ void main() {
     // 矮视口：播放与连接两类的内容都必须比它高，两个位置才都可区分。
     //
     // 340 是**矮窗下限附近的取样**（不是随便取的小数）：
-    // 六类左栏的内容高约「16 上内边距 + 页标题 + 6×(48 行 + 4 间距)」≈ 350+，
+    // 六类底部 Dock的内容高约「16 上内边距 + 页标题 + 6×(48 行 + 4 间距)」≈ 350+，
     // 340 高时栏只剩约 224（页内边距与页标题之后），六类塞不下——源码因此把栏
     // 包进 SingleChildScrollView（diagnostics_pages.dart:708），栏自己滚、六项都在；
     // 340 高时内容区约 240，播放类（7 行）与连接类（6 行）都高过它，
@@ -684,8 +683,8 @@ void main() {
   });
 
   testWidgets('矮窗：480×320 与 1024×300 不溢出，五个分类仍逐个点得动', (tester) async {
-    // 分类从 4 类增到 5 类后，左栏内容高「5×(48 行 + 4 间距)」≈ 260，矮窗放不下：
-    // 源码把左栏包进 SingleChildScrollView（diagnostics_pages.dart:708）。
+    // 分类从 4 类增到 5 类后，底部 Dock内容高「5×(48 行 + 4 间距)」≈ 260，矮窗放不下：
+    // 源码把底部 Dock包进 SingleChildScrollView（diagnostics_pages.dart:708）。
     // 所以「不溢出」必须和「第 5 类真的点得到并切过去」一起断言 —— 少画一个分类
     // 同样不溢出，但那是把分类弄丢；只断言 key 存在也抓不到「按不到」。
     const viewports = <Size>[Size(480, 320), Size(1024, 300)];
@@ -704,7 +703,7 @@ void main() {
           );
         }
 
-        // 宽窗（≥720）走左栏：栏必须**自身**可滚，才证明上面的不溢出是
+        // 宽窗（≥720）走底部 Dock：栏必须**自身**可滚，才证明上面的不溢出是
         // 「滚得到」而不是「画不下就不画」。
         if (size.width >= 720) {
           final railScrollable = find
@@ -719,7 +718,7 @@ void main() {
                 .position
                 .maxScrollExtent,
             greaterThan(0),
-            reason: '$where：5 类放不下，左栏必须自己可滚（否则溢出的只是被裁掉）',
+            reason: '$where：5 类放不下，底部 Dock必须自己可滚（否则溢出的只是被裁掉）',
           );
         }
 
@@ -792,20 +791,26 @@ void main() {
     );
   });
 
-  testWidgets('不新增第二个 NavigationRail（外壳已有一个）', (tester) async {
+  testWidgets('不新增第二个 ShellDock（外壳已有一个）', (tester) async {
     await pumpSettings(tester, withShell: true);
+    expect(find.byType(NavigationRail), findsNothing);
+    final dock = tester.getRect(find.byType(ShellDock));
+    final page = tester.getRect(find.byType(SettingsPage));
+    expect(page.left, 0);
+    expect(page.bottom, lessThanOrEqualTo(dock.top));
     expect(
-      find.byType(NavigationRail),
+      find.byType(ShellDock),
       findsOneWidget,
-      reason: '设置页分类导航不得用 NavigationRail 再挂一个（外壳已有一个）',
+      reason: '设置页分类导航不得用 ShellDock 再挂一个（外壳已有一个）',
     );
     for (final key in categories) {
       await tester.tap(categoryFinder(key));
       await settle(tester);
+      expect(find.byType(NavigationRail), findsNothing);
       expect(
-        find.byType(NavigationRail),
+        find.byType(ShellDock),
         findsOneWidget,
-        reason: '切换到 $key 后仍只能有一个 NavigationRail',
+        reason: '切换到 $key 后仍只能有一个 ShellDock',
       );
     }
   });

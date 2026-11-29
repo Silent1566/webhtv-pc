@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 
 import 'android_pc_config_execution_fixtures.dart';
@@ -59,6 +60,7 @@ void main() {
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(
+          theme: buildAppTheme(Brightness.light),
           home: AppShell(state: restarted, startup: const StartupArguments()),
         ),
       );

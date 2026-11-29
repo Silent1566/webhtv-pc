@@ -644,6 +644,102 @@
       "selectedHoverFeedback": true,
       "preserveDataMarks": true,
       "source": "docs/superpowers/specs/2026-11-27-global-borderless-design.md"
+    },
+    "shellChrome": {
+      "source": "docs/superpowers/specs/2026-11-29-floating-dock-overlay-fix.md",
+      "navigation": "ShellDock",
+      "destinations": [
+        "首页",
+        "点播",
+        "直播",
+        "搜索",
+        "最近观看",
+        "收藏",
+        "追剧",
+        "设置"
+      ],
+      "dockHeight": 80,
+      "dockRadius": 28,
+      "bottomGap": 16,
+      "iconSize": 24,
+      "labelSize": 12,
+      "hoverScale": 1.15,
+      "hoverTranslateY": -3,
+      "motionDurationMs": 120,
+      "reducedMotion": "no spatial motion",
+      "headerHeight": 64,
+      "headerSurfaceHeight": 48,
+      "headerHorizontalInset": 16,
+      "headerRadius": 14,
+      "captionHeight": 48,
+      "playerDockVisible": false,
+      "decorativeOutline": false,
+      "elevation": 0,
+      "overlay": true,
+      "viewportReservation": 0,
+      "scrollTailInset": 96,
+      "tintAlphaDark": 0.42,
+      "tintAlphaLight": 0.58,
+      "contentOnlyInsetScope": "ShellDockInsets",
+      "functionalGlyphContour": {
+        "colorRole": "surface",
+        "offsetLogicalPx": 1,
+        "blur": 0,
+        "panelBackplate": false,
+        "scope": "Dock labels and icons only",
+        "verification": "bounded raster ink-adjacent-contour samples; not universal wallpaper/whole-glyph WCAG certification"
+      },
+      "autoHide": {
+        "implementation": "ShellDockAutoHide",
+        "enabled": true,
+        "initialIdleMs": 2000,
+        "pointerLeaveMs": 800,
+        "edgeRevealHeight": 24,
+        "transitionMs": 120,
+        "transition": "fade only; no layout or scroll changes",
+        "holds": [
+          "pointer inside Dock",
+          "keyboard focus inside Dock",
+          "pressed/dragging/pan-zoom gesture",
+          "native owner route covered by another route",
+          "accessibleNavigation"
+        ],
+        "sensor": "passive PointerRouter and coalesced post-layout bounds; no added hit-test region",
+        "hidden": "no pointer interception; original controls remain keyboard/semantics reachable",
+        "disableAnimations": "instant visibility changes, same delays",
+        "topHeader": "always visible",
+        "caption": "existing fullscreen visibility only",
+        "player": "independent existing control visibility",
+        "revealDwellMs": 150,
+        "revealHorizontalExpansion": 24,
+        "revealRegion": "actual Dock width expanded24px each side, clamped to wrapper, Dock top to bottom",
+        "immediateRevealRegion": "bottom24px of same horizontal region",
+        "dwellCancellation": "exit/remove/dispose cancel; re-entry starts fresh; inside moves/rebuilds do not restart",
+        "geometryRevalidation": "post-layout Dock bounds and last real mouse coordinate; dwell expiry validates completed geometry"
+      },
+      "browsingNavigation": {
+        "source": "docs/superpowers/specs/2026-11-29-shared-detail-dock.md",
+        "stateOwner": "ShellNavigationHost above root Navigator; state only",
+        "binding": "exact AppShell route and Navigator, not first route",
+        "view": "ShellNavigationPage inside eligible native routes",
+        "eligible": [
+          "DetailPage normal source detail",
+          "TmdbDetailPage",
+          "TmdbPersonPage",
+          "EpisodeDetailsPage"
+        ],
+        "excluded": [
+          "PlayerPage",
+          "native popup/dialog/confirmation/photo viewer",
+          "unbound standalone details"
+        ],
+        "detailHeader": "existing native AppBar and back, no ShellHeader clone",
+        "destination": "pop to registered root then original handler, including same-index selection",
+        "intentionalRootExit": "clear previous detail before destination handler",
+        "standaloneExtraBottomInset": 0,
+        "boundDetailScrollTailInset": 96,
+        "modal": "native barrier/focus isolation with mounted underlying Dock retained; saved noncurrent commands rejected"
+      }
     }
   },
   "components": [
@@ -696,12 +792,12 @@
       "css": ".ds-chip-row { display: flex; gap: 4px; align-items: center; } .ds-chip { font-family: 'Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Segoe UI',Roboto,sans-serif; font-size: 12px; font-weight: 400; line-height: 1.33; letter-spacing: 0.4px; padding: 5px 11px; border-radius: 999px; border: none; white-space: nowrap; } .ds-chip-static { background-color: #2C3654; color: #E8ECF7; } .ds-chip-on { background-color: #232C46; color: #A8B2CC; cursor: pointer; transition: background-image 120ms cubic-bezier(0.16,1,0.3,1); } .ds-chip-on:hover { background-image: linear-gradient(rgba(240,180,41,0.10), rgba(240,180,41,0.10)); } .ds-chip-on:focus-visible { outline: none; background-image: linear-gradient(rgba(240,180,41,0.16), rgba(240,180,41,0.16)); } .ds-chip-selected { background-color: rgba(240,180,41,0.22); color: #F0B429; font-weight: 700; }"
     },
     {
-      "name": "Navigation Rail",
+      "name": "Shell Dock",
       "kind": "nav",
-      "refersTo": "navigation-rail",
-      "description": "外壳侧栏宽76px，保持原八入口与导航语义；整栏单裁剪玻璃，背景透明采样配置壁纸或静态默认底景，选中态仍用琥珀。",
-      "html": "<nav class=\"ds-rail\"><span class=\"ds-rail-item ds-rail-selected\"><svg width=\"21\" height=\"21\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#F0B429\" stroke-width=\"2\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\"/></svg><em>首页</em></span><span class=\"ds-rail-item\"><svg width=\"21\" height=\"21\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#A8B2CC\" stroke-width=\"2\"><rect x=\"2\" y=\"7\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/></svg><em>直播</em></span><span class=\"ds-rail-item\"><svg width=\"21\" height=\"21\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#A8B2CC\" stroke-width=\"2\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg><em>搜索</em></span></nav>",
-      "css": ".ds-rail { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 76px; padding: 12px 0; background-color: #070911; } .ds-rail-item { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 60px; padding: 6px 0; border-radius: 10px; background-color: transparent; cursor: pointer; } .ds-rail-item em { font-family: 'Microsoft YaHei UI','Microsoft YaHei','Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Segoe UI',Roboto,sans-serif; font-size: 11.5px; font-style: normal; font-weight: 400; color: #A8B2CC; } .ds-rail-selected { background-color: #232C46; } .ds-rail-selected em { font-weight: 700; color: #E8ECF7; } .ds-rail-item:hover { background-image: linear-gradient(rgba(232,236,247,0.045), rgba(232,236,247,0.045)); }"
+      "refersTo": "shell-dock",
+      "description": "真正叠加在全高内容上的底部半透明磨砂导航；80px高/28px圆角/底距16px，96px仅加滚动末尾，不缩小页面。暗/亮染底0.42/0.58，紧贴字形轮廓保护可辨识，八入口与稳定命中区保留。",
+      "html": "<nav class=\"ds-shell-dock\" aria-label=\"主导航\"><button aria-current=\"page\">首页</button><button>点播</button><button>直播</button><button>搜索</button><button>最近观看</button><button>收藏</button><button>追剧</button><button>设置</button></nav>",
+      "css": ".ds-shell-dock { display:flex; width:max-content; max-width:calc(100% - 32px); min-height:80px; padding:4px 8px; border:0; border-radius:28px; background:rgba(11,14,26,.42); backdrop-filter:blur(26px); overflow-x:auto; } .ds-shell-dock button { min-width:64px; min-height:72px; padding:0 12px; border:0; border-radius:20px; background:transparent; color:#D8DEEC; font:400 12px/1.25 sans-serif; text-shadow:-1px 0 #0B0E1A,1px 0 #0B0E1A,0 -1px #0B0E1A,0 1px #0B0E1A; } .ds-shell-dock button[aria-current=\"page\"] { color:#F0B429; } .ds-shell-dock button:last-child { margin-left:8px; }"
     },
     {
       "name": "Source Field",
@@ -802,7 +898,7 @@
       "Do 让「未知」保持独立：自己的颜色、自己的图例计数、最小中性点径。",
       "Do 保持 `SectionHeader` 上方留白大于下方（上 24px、下 10px）。",
       "Do 保持海报 2:3、剧照 16:9，与全站共用同一尺度。",
-      "Do 尊重测试锁死的结构：`NavigationRail` 外壳、`OutlinedButton` 剧集卡、`ChoiceChip` 线路 chip、`SwitchListTile` 同步开关、`tmdbStatusBarHeight = 72`、`find.byKey` 的字面值与挂载 widget 类型。",
+      "Do 尊重测试锁死的结构：ShellDock 八入口顺序与可达性、`OutlinedButton` 剧集卡、`ChoiceChip` 线路 chip、`SwitchListTile` 同步开关、`tmdbStatusBarHeight = 72`、`find.byKey` 的字面值与挂载 widget 类型。",
       "Do 让文本保持 `Text`/`SelectableText` 且 `.data` 非空（`Text.rich` 会在遍历 `allWidgets` 取 `.data` 的测试里静默消失）。"
     ],
     "donts": [

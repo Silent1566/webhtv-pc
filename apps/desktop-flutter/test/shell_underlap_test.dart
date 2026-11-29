@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,7 @@ import 'package:webhtv_pc/ui/glass_surface.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/app_motion.dart';
+import 'package:webhtv_pc/ui/tokens.dart';
 import 'package:webhtv_pc/ui/glass_chrome.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/theme.dart';
@@ -131,6 +133,25 @@ class _Lives extends LiveService {
     source: source,
     latency: Duration.zero,
   );
+}
+
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
 }
 
 void main() {
@@ -326,7 +347,7 @@ void main() {
       (
         id: 'settings',
         label: '设置',
-        fixed: key('settings-category-preferences'),
+        fixed: key('settings-category-maintenance'),
         scroll: key('settings-category-content-maintenance'),
         item: key('settings-python-environment-open'),
       ),
@@ -355,11 +376,10 @@ void main() {
     for (final scene in scenarios) {
       debugPrint('underlap scene: ${scene.id}');
       final nav = find.descendant(
-        of: find.byType(NavigationRail),
+        of: find.byType(ShellDock),
         matching: find.text(scene.label),
       );
-      await tester.ensureVisible(nav);
-      await tester.tap(nav.hitTestable());
+      await _tapDock(tester, nav);
       await settle(tester);
       if (scene.id == 'search') {
         await tester.enterText(scene.fixed, '测试影片');
@@ -367,7 +387,9 @@ void main() {
         await settle(tester);
       }
       if (scene.id == 'settings') {
-        await tester.tap(key('settings-category-maintenance'));
+        await tester.ensureVisible(key('settings-category-maintenance'));
+        await tester.pumpAndSettle();
+        await tester.tap(key('settings-category-maintenance').hitTestable());
         await settle(tester);
       }
       final fixed = scene.fixed.first;
@@ -383,6 +405,12 @@ void main() {
         matching: find.byType(Viewport),
       );
       expect(tester.getTopLeft(viewport.first).dy, 0, reason: scene.id);
+      expect(tester.getRect(find.byType(AppShellTransition)).bottom, 540);
+      expect(
+        tester.getRect(viewport.first).bottom,
+        scene.id == 'search' || scene.id == 'settings' ? 524 : 540,
+        reason: scene.id,
+      );
       final secondaryRow = switch (scene.id) {
         'live' => find.text('信号 0'),
         'search' => key('search-site-all'),
@@ -469,7 +497,7 @@ void main() {
       );
       expect(
         lastRect.bottom,
-        lessThanOrEqualTo(tester.view.physicalSize.height),
+        lessThanOrEqualTo(tester.getRect(find.byType(ShellDock)).top),
         reason: scene.id,
       );
       state.wallpaper = null;

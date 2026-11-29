@@ -14,11 +14,17 @@
 - 关联：`lib/ui/browse_pages.dart`、`lib/ui/tmdb_detail_view.dart`、`lib/ui/player_page.dart`
 - 基础：`lib/ui/tokens.dart`、`lib/ui/theme.dart`
 
+## 外壳更新（2026-11-29，用户授权）
+
+当前导航与顶部以 `docs/superpowers/specs/2026-11-29-floating-dock-overlay-fix.md`、原顶部重设计规格和 DESIGN.md 的 Layout / Navigation 为准：底部居中 ShellDock 八入口、80px 高 / 16px 底距 / 96px 仅滚动末尾避让（页面视口不扣高）；顶部 ShellHeader 外层64px、内层48px，原生标题区48px。当前图标悬停或聚焦1.15倍 / 上移3px，标签与命中区不动；减动态不移动。所有入口、用户Logo/壁纸与业务回调保留。
+
+此更新只替代下文旧 NavigationRail / 左栏76px / 旧顶部构图要求；源场等历史内容决定不在本轮重新定义。真实前后截图和功能回归为验收依据，不保留隐藏旧Rail。
+
 ## 不可动的约束（测试锁死，来自 96 个测试文件的盘点）
 
 - `find.byKey` **211 处**：key 的字面值**和它挂着的 widget 类型**都不能改。
 - 剧集卡 = `OutlinedButton`；线路 chip = `ChoiceChip`；同步开关 = `SwitchListTile`；
-  外壳导航 = **`NavigationRail`**（`tmdb_shell_entry_flow_test.dart:72` 断言 `findsOneWidget`）。
+  外壳导航 = **ShellDock 八入口顺序、键鼠可达与内容不遮挡**（旧 NavigationRail 类型断言已随本轮授权重设计迁移）。
 - `tmdbStatusBarHeight = 72` 是精确值；禁用态 `TmdbStatusBar` 内**零 `Row`**；
   季未解析时**零 `ChoiceChip`**。
 - 文本必须保持 `Text`/`SelectableText` 且 `.data` 非空

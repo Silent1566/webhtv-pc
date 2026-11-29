@@ -23,6 +23,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 
 import '../test/support/settings_navigation.dart';
@@ -64,6 +65,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        theme: buildAppTheme(Brightness.light),
         home: AppShell(state: state, startup: const StartupArguments()),
       ),
     );
@@ -73,9 +75,9 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
       );
       await tester.pump();
-      if (find.byType(NavigationRail).evaluate().isNotEmpty) break;
+      if (find.byType(ShellDock).evaluate().isNotEmpty) break;
     }
-    expect(find.byType(NavigationRail), findsOneWidget, reason: '壳层侧栏未渲染');
+    expect(find.byType(ShellDock), findsOneWidget, reason: '壳层侧栏未渲染');
 
     // 若首次启动的边界提示存在，先确认（否则它会遮挡交互）。
     final accept = find.text('我已了解并同意');
@@ -88,7 +90,9 @@ void main() {
     }
 
     // 1) 进入「设置」页签。
-    await tester.tap(find.text('设置'));
+    await tester.tap(
+      find.descendant(of: find.byType(ShellDock), matching: find.text('设置')),
+    );
     await tester.pumpAndSettle();
     evidence('section=settings');
 

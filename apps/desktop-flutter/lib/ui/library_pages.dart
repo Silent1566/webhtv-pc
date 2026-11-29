@@ -24,6 +24,7 @@ import 'common.dart';
 import 'history_cross_source.dart';
 import 'history_entry_detail.dart';
 import 'playback_resume.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 import 'viewing_report_page.dart';
@@ -567,7 +568,7 @@ class _HistoryPageState extends State<HistoryPage> {
                                   AppSpace.lg,
                                   AppSpace.lg + leading,
                                   AppSpace.lg,
-                                  AppSpace.lg,
+                                  AppSpace.lg + shellDockBottomInsetOf(context),
                                 ),
                                 gridDelegate: _posterGridDelegate(
                                   constraints.maxWidth,
@@ -1132,8 +1133,11 @@ class _FavoritesPageState extends State<FavoritesPage> {
                       builder: (context, constraints, leading) =>
                           GridView.builder(
                             key: const ValueKey('favorites-grid'),
-                            padding: EdgeInsets.all(AppSpace.lg)
-                                .copyWith(top: AppSpace.lg + leading),
+                            padding: EdgeInsets.all(AppSpace.lg).copyWith(
+                              top: AppSpace.lg + leading,
+                              bottom:
+                                  AppSpace.lg + shellDockBottomInsetOf(context),
+                            ),
                             gridDelegate: _posterGridDelegate(
                               constraints.maxWidth,
                             ),

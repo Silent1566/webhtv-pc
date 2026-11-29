@@ -16,6 +16,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -23,6 +24,8 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/tokens.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/config_pages.dart';
 
@@ -105,6 +108,25 @@ Future<Map<String, Object?>> getDevice(int port) async {
   }
 }
 
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -170,8 +192,10 @@ void main() {
     expect(payload['uuid'], state.syncState.deviceUuid);
     expect(payload['name'], state.syncState.deviceName);
     expect(payload['ip'], isA<String>());
-    evidence('step=2 device-type=${payload['type']} uuid-masked='
-        '${state.syncState.maskedDeviceUuid}');
+    evidence(
+      'step=2 device-type=${payload['type']} uuid-masked='
+      '${state.syncState.maskedDeviceUuid}',
+    );
 
     // 2b) 用户授权对端（`design/02` §5：未授权 uuid/IP 的推送一律 403）。
     //     真实路径是「接入设备 → 导入站点」时自动授权；这里只做同步，
@@ -229,7 +253,10 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      MaterialApp(home: AppShell(state: state, startup: const StartupArguments())),
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: AppShell(state: state, startup: const StartupArguments()),
+      ),
     );
     await settle(tester, rounds: 40);
     final accept = find.text('我已了解并同意');
@@ -237,7 +264,10 @@ void main() {
       await tester.tap(accept);
       await tester.pumpAndSettle();
     }
-    await tester.tap(find.text('最近观看'));
+    await _tapDock(
+      tester,
+      find.descendant(of: find.byType(ShellDock), matching: find.text('最近观看')),
+    );
     await settle(tester, rounds: 10);
 
     for (final name in const ['端到端剧集', '端到端剧集二', '端到端剧集三']) {
@@ -303,21 +333,20 @@ void main() {
       ),
     );
     expect(newer!['body'], contains('applied=1'));
-    final updated = state
-        .recentHistory()
-        .firstWhere((row) => row.vodId == 'demo-002');
-    expect(updated.positionMs, 1800000);
-    expect(
-      updated.updatedAt,
-      now + day,
-      reason: '必须落远端时间戳（毫秒直传），不是 now()',
+    final updated = state.recentHistory().firstWhere(
+      (row) => row.vodId == 'demo-002',
     );
+    expect(updated.positionMs, 1800000);
+    expect(updated.updatedAt, now + day, reason: '必须落远端时间戳（毫秒直传），不是 now()');
     evidence('step=7 progress-forward=true position=1800000');
 
     // 截图证据（`design/03` §7）：同步开关 + 已授权对端 + 同步明细。
     // 在关闭服务端**之前**拍：关掉之后页面上就没有"正在监听"的状态了。
     await tester.pumpWidget(
-      MaterialApp(home: AndroidSettingsPage(state: state)),
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: AndroidSettingsPage(state: state),
+      ),
     );
     await settle(tester, rounds: 10);
     await captureEvidence(
@@ -332,17 +361,10 @@ void main() {
     expect(state.syncState.serverRunning, isFalse);
 
     final rebound = await tester.runAsync(() async {
-      final probe = await ServerSocket.bind(
-        InternetAddress.loopbackIPv4,
-        port,
-      );
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
       return probe.port;
     });
-    expect(
-      rebound,
-      port,
-      reason: '关闭后端口必须真的释放，否则用户无法再次开启',
-    );
+    expect(rebound, port, reason: '关闭后端口必须真的释放，否则用户无法再次开启');
     evidence('step=8 port-released=$port');
   });
 

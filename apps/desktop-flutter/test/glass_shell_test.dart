@@ -20,6 +20,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,11 +73,12 @@ Directory _sddDir() {
   return Directory('.superpowers/sdd/2026-11-26-style-spike/shell-1');
 }
 
-Directory _captureDir() =>
-    Directory('${_sddDir().path}/captures')..createSync(recursive: true);
+Directory _captureDir() => Directory(
+  Platform.environment['GLASS_SHELL_EVIDENCE_DIR'] ??
+      '../../.local/atrium-shell-evidence/migration/glass-captures',
+)..createSync(recursive: true);
 
-Directory _baselineDir() =>
-    Directory('${_sddDir().path}/baseline')..createSync(recursive: true);
+Directory _baselineDir() => Directory('${_sddDir().path}/baseline');
 
 // ---------------------------------------------------------------------------
 // 像素工具（与 pilot-1 同一套口径，便于两份报告对账）
@@ -107,6 +109,7 @@ Future<_Capture> _shoot(WidgetTester tester, GlobalKey key) async {
 }
 
 Future<void> _save(WidgetTester tester, _Capture c, String path) async {
+  if (Platform.environment['GLASS_SHELL_WRITE_CAPTURES'] == '0') return;
   await tester.runAsync(() => File(path).writeAsBytes(c.png));
 }
 
@@ -412,6 +415,25 @@ Widget _hostApp({
   );
 }
 
+Future<void> _tapDock(WidgetTester tester, Finder target) async {
+  final shell = tester.getRect(find.byType(AppShell));
+  final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+  await mouse.addPointer(location: shell.center);
+  try {
+    await mouse.moveTo(Offset(shell.center.dx, shell.bottom - 1));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.ensureVisible(target);
+    await mouse.moveTo(tester.getCenter(target));
+    await tester.pump();
+    await tester.pump(AppMotion.fast);
+    await tester.tap(target);
+  } finally {
+    await mouse.removePointer();
+    await tester.pump();
+  }
+}
+
 void main() {
   setUpAll(() async {
     expectFontsAvailableOrSkip();
@@ -650,8 +672,8 @@ void main() {
 
     // 无配置时采样内置底景，不再回退旧版实底。
     final topBarPixel = _pixelAt(light, 700, 30);
-    final glassBars = find.ancestor(
-      of: find.text('WebHTV'),
+    final glassBars = find.descendant(
+      of: find.byType(GlassTopBar),
       matching: find.byType(GlassSurface),
     );
     final topBar = tester.widget<GlassTopBar>(find.byType(GlassTopBar));
@@ -700,8 +722,8 @@ void main() {
 
     final boundary = GlobalKey();
     final homeScroll = find.byKey(const ValueKey('home-scroll'));
-    final glassBars = find.ancestor(
-      of: find.text('WebHTV'),
+    final glassBars = find.descendant(
+      of: find.byType(GlassTopBar),
       matching: find.byType(GlassSurface),
     );
     final output = Platform.environment['GLASS_LAYOUT_CAPTURE_DIR'];
@@ -856,7 +878,13 @@ void main() {
         '设置': find.byKey(const ValueKey('settings-category-preferences')),
       };
       for (final MapEntry(:key, :value) in fixedControls.entries) {
-        await tester.tap(find.text(key).hitTestable().first);
+        await _tapDock(
+          tester,
+          find
+              .descendant(of: find.byType(ShellDock), matching: find.text(key))
+              .hitTestable()
+              .first,
+        );
         await settle(tester);
         final rootTop = tester.getTopLeft(find.byType(AppShellTransition)).dy;
         expect(rootTop, 0);
@@ -899,15 +927,14 @@ void main() {
 
     state.wallpaper = stripedWall;
     await mount(Brightness.dark);
-    final rail = find.byType(NavigationRail);
-    final darkSections = tester.widget<NavigationRail>(rail).destinations;
+    final dock = find.byType(ShellDock);
+    final darkSections = ShellDock.labels;
     expect(darkSections, hasLength(8));
-    for (final (index, destination) in darkSections.indexed) {
-      final label = (destination.label as Text).data!;
-      final target = find.descendant(of: rail, matching: find.text(label));
-      await tester.tap(target.hitTestable());
+    for (final (index, label) in darkSections.indexed) {
+      final target = find.descendant(of: dock, matching: find.text(label));
+      await _tapDock(tester, target.hitTestable());
       await settle(tester);
-      expect(tester.widget<NavigationRail>(rail).selectedIndex, index);
+      expect(tester.widget<ShellDock>(dock).selectedIndex, index);
       expect(glassBars, findsOneWidget, reason: label);
       if (label == '设置') {
         expect(
@@ -1417,7 +1444,7 @@ void main() {
 
   tearDownAll(() async {
     if (_probes.isEmpty) return;
-    final file = File('${_sddDir().path}/probes.json');
+    final file = File('${_captureDir().path}/probes.json');
     await file.writeAsString(
       const JsonEncoder.withIndent('  ').convert(_probes),
     );

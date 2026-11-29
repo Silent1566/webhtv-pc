@@ -11,6 +11,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/glass_chrome.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
 import 'package:webhtv_pc/ui/theme.dart';
@@ -163,17 +164,17 @@ void main() {
         if (capture.useShell) {
           // 与既有 TMDB 壳层回归相同：有界等待真实边界文件读取完成。
           for (var frame = 0; frame < 60; frame++) {
-            if (find.byType(NavigationRail).evaluate().isNotEmpty) break;
+            if (find.byType(ShellDock).evaluate().isNotEmpty) break;
             await tester.runAsync(
               () => Future<void>.delayed(const Duration(milliseconds: 50)),
             );
             await tester.pump();
           }
           expect(find.byType(AppShell), findsOneWidget);
-          expect(find.byType(NavigationRail), findsOneWidget);
+          expect(find.byType(ShellDock), findsOneWidget);
           expect(find.text('使用边界提示'), findsNothing);
           final settingsDestination = find.descendant(
-            of: find.byType(NavigationRail),
+            of: find.byType(ShellDock),
             matching: find.text('设置'),
           );
           expect(settingsDestination, findsOneWidget);
@@ -187,9 +188,9 @@ void main() {
         }
         expect(find.byType(SettingsPage), findsOneWidget);
         expect(
-          find.byType(NavigationRail),
+          find.byType(ShellDock),
           capture.useShell ? findsOneWidget : findsNothing,
-          reason: '仅真实主壳层提供一个 NavigationRail，分类不得再造第二个',
+          reason: '仅真实主壳层提供一个 ShellDock，分类不得再造第二个',
         );
         await selectSettingsCategory(tester, capture.category);
         for (final entry in _categoryContent.entries) {
@@ -227,11 +228,18 @@ void main() {
         );
         final content = tester.getRect(contentList);
         if (capture.useShell) {
-          final rail = tester.getRect(find.byType(NavigationRail));
+          final dock = tester.getRect(find.byType(ShellDock));
           final settingsPage = tester.getRect(find.byType(SettingsPage));
-          expect(settingsPage.left, greaterThanOrEqualTo(rail.right));
-          expect(settingsPage.top, greaterThan(0), reason: '保留真实顶栏占用高度');
-          expect(settingsPage.width, lessThan(capture.size.width));
+          expect(settingsPage.left, 0);
+          expect(settingsPage.bottom, lessThanOrEqualTo(dock.top));
+          expect(dock.bottom, capture.size.height - kShellDockBottomGap);
+          expect(settingsPage.top, 0, reason: '保留页面背景延伸到顶栏背后的下穿布局');
+          expect(
+            selected.top,
+            greaterThanOrEqualTo(kShellContentTopInset),
+            reason: '真实设置分类控件仍避开 64px 顶栏',
+          );
+          expect(settingsPage.width, capture.size.width);
           expect(selected.left, greaterThanOrEqualTo(settingsPage.left));
           expect(content.width, greaterThan(selected.width));
           final field = tester.getRect(
@@ -279,10 +287,7 @@ void main() {
                   ? 'AppShell'
                   : 'standalone SettingsPage',
               'settingsContentWidth': content.width,
-              'navigationRailCount': find
-                  .byType(NavigationRail)
-                  .evaluate()
-                  .length,
+              'shellDockCount': find.byType(ShellDock).evaluate().length,
               'fixture': capture.useShell
                   ? 'fresh isolated AppPaths; accepted boundary marker; no config or network'
                   : 'fresh isolated AppPaths; no config or network',

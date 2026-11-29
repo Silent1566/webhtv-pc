@@ -176,23 +176,30 @@ Future<void> _withRoot(
 
 void main() {
   testWidgets(
-    'shell caption toolbar and rail have no drawn rim or divider',
+    'shell caption toolbar and dock have no drawn rim or divider',
     (tester) => _withRoot(tester, (state, gate, window, boundary) async {
       gate.complete();
       await _pumpRoot(tester);
-      final caption = find.ancestor(
-        of: find.byTooltip('最小化'),
-        matching: find.byType(GlassSurface),
+      final commands = find.byKey(const ValueKey('desktop-window-commands'));
+      expect(commands, findsOneWidget);
+      final captionDecoration =
+          tester.widget<DecoratedBox>(commands).decoration as BoxDecoration;
+      expect(captionDecoration.border, isNull);
+      expect(captionDecoration.boxShadow, isNull);
+      final captionMaterial = tester.widget<Material>(
+        find.ancestor(of: commands, matching: find.byType(Material)).first,
       );
+      expect(captionMaterial.type, MaterialType.transparency);
+      expect(captionMaterial.elevation, 0);
       final top = find.descendant(
         of: find.byType(GlassTopBar),
         matching: find.byType(GlassSurface),
       );
-      final rail = find.descendant(
-        of: find.byType(AppSideBar),
+      final dockSurface = find.descendant(
+        of: find.byType(ShellDock),
         matching: find.byType(GlassSurface),
       );
-      for (final region in [caption, top, rail]) {
+      for (final region in [top, dockSurface]) {
         expect(region, findsOneWidget);
         expect(
           tester.widget<GlassSurface>(region).rimAlpha,
@@ -207,7 +214,11 @@ void main() {
         ),
         findsNothing,
       );
-      expect(tester.getSize(find.byType(NavigationRail)).width, 76);
+      final dock = tester.getRect(find.byType(ShellDock));
+      final shell = tester.getRect(find.byType(AppShell));
+      expect(dock.bottom, shell.bottom - kShellDockBottomGap);
+      expect(dock.center.dx, shell.center.dx);
+      expect(find.byType(NavigationRail), findsNothing);
       expect(find.byTooltip('关闭'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }),

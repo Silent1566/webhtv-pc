@@ -10,10 +10,13 @@ import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/history_view.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
+import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/shell_dock_insets.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
 import 'package:webhtv_pc/ui/library_pages.dart';
 import 'package:webhtv_pc/ui/toast.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/detail_test_seams.dart';
 
@@ -61,7 +64,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: SettingsPage(state: state))),
+      MaterialApp(
+        home: Scaffold(body: SettingsPage(state: state)),
+      ),
     );
     await tester.pump();
   }
@@ -150,6 +155,7 @@ void main() {
     WidgetTester tester, {
     Size size = const Size(1400, 1000),
     bool inShell = false,
+    double? contentWidth,
     double textScaleFactor = 1.0,
   }) async {
     if (textScaleFactor != 1.0) {
@@ -162,13 +168,16 @@ void main() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });
-    // `inShell: true` 复刻真实壳层：左栏 76 + `VerticalDivider(width: 1)`，
-    // 于是**内容区宽 ≠ 整窗宽**。这正是判据：
-    // 列数必须来自 `LayoutBuilder` 的 `constraints.maxWidth`（内容区），
-    // 而不是 `MediaQuery.sizeOf(context).width`（整窗）。
-    final page = HistoryPage(state: state);
+    final page = Align(
+      alignment: Alignment.topLeft,
+      child: SizedBox(
+        width: contentWidth,
+        child: HistoryPage(state: state),
+      ),
+    );
     await tester.pumpWidget(
       MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
         home: Scaffold(
           // 通知宿主挂在 `home:` 里（Navigator 的 Overlay 内），不是
           // `MaterialApp.builder`：后者在 Overlay 之外，且会吃掉下方内容的命中
@@ -177,11 +186,25 @@ void main() {
             fit: StackFit.expand,
             children: [
               inShell
-                  ? Row(
+                  ? Stack(
                       children: [
-                        const SizedBox(width: 76),
-                        const VerticalDivider(width: 1),
-                        Expanded(child: page),
+                        Positioned.fill(
+                          child: ShellDockInsets(
+                            bottom: kShellDockContentClearance,
+                            child: page,
+                          ),
+                        ),
+                        Positioned(
+                          left: 16,
+                          right: 16,
+                          bottom: kShellDockBottomGap,
+                          child: Center(
+                            child: ShellDock(
+                              selectedIndex: ShellSection.history.index,
+                              onDestinationSelected: (_) {},
+                            ),
+                          ),
+                        ),
                       ],
                     )
                   : page,
@@ -270,21 +293,33 @@ void main() {
       );
     });
 
-    // 列数的**基准宽度**必须是内容区，而不是整窗（`design/01` §2.2 要求与首页
-    // 海报墙共用同一套算法，而首页用的是 `LayoutBuilder(constraints.maxWidth)`）。
-    // 壳层左侧有 `NavigationRail`(76) + `VerticalDivider`(1)，两者相差 77px。
-    // 窗宽 1100 时两种口径必然分叉：
-    //   整窗（错）：usable 1100-32 = 1068，1068/164 = 6.51 → 7 列
-    //   内容（对）：usable 1100-77-32 = 991，991/164 = 6.04 → 6 列
-    testWidgets('列数按内容区宽度算，不是整窗宽（壳层下列数不偏多）', (tester) async {
+    testWidgets('列数按内容约束计算；新壳层无左栏偏移并保留底部净空', (tester) async {
       seedHistory(id: 1, vodName: '剧集甲');
-      await pumpHistory(tester, size: const Size(1100, 1000), inShell: true);
+      await pumpHistory(
+        tester,
+        size: const Size(1100, 1000),
+        inShell: true,
+        contentWidth: 1023,
+      );
       expect(
         _historyColumns(tester),
         6,
-        reason:
-            '壳层里内容区只有 1023px：列数必须用 LayoutBuilder 的 constraints.maxWidth。'
-            '用 MediaQuery.sizeOf 会算成 7 列（比首页海报墙多一列）。',
+        reason: '嵌入较窄容器时仍使用 LayoutBuilder 约束，不误取 MediaQuery 整窗宽',
+      );
+      await pumpHistory(tester, size: const Size(1100, 1000), inShell: true);
+      expect(_historyColumns(tester), 7, reason: '底部 Dock 不再扣减内容宽度');
+      final page = tester.getRect(find.byType(HistoryPage));
+      final dock = tester.getRect(find.byType(ShellDock));
+      expect(page.left, 0);
+      expect(page.width, 1100);
+      expect(page.bottom, 1000);
+      expect(page.overlaps(dock), isTrue);
+      final grid = tester.widget<GridView>(
+        find.byKey(const ValueKey('history-grid')),
+      );
+      expect(
+        (grid.padding! as EdgeInsets).bottom,
+        greaterThanOrEqualTo(kShellDockContentClearance),
       );
     });
 
@@ -419,9 +454,7 @@ void main() {
     //
     // 这条用例同时是**判定基准**的钉子：若实现改用 `state.recentHistory()`（全量）
     // 判空，则全量还有 1 条 → 不退出 → 本用例失败。
-    testWidgets('删掉过滤后最后一条即退出（裁定：§3.2 句3 与句5 冲突，取句5）', (
-      tester,
-    ) async {
+    testWidgets('删掉过滤后最后一条即退出（裁定：§3.2 句3 与句5 冲突，取句5）', (tester) async {
       seedHistory(id: 1, vodName: '剧集甲');
       seedHistory(id: 2, vodName: '剧集乙', updatedAt: 1000);
       await pumpHistory(tester);
@@ -435,11 +468,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('history-row-2')));
       await tester.pumpAndSettle();
 
-      expect(
-        state.recentHistory().length,
-        1,
-        reason: '全量里还有「剧集甲」（被搜索词挡着）',
-      );
+      expect(state.recentHistory().length, 1, reason: '全量里还有「剧集甲」（被搜索词挡着）');
       expect(
         find.byKey(const ValueKey('history-delete-done')),
         findsNothing,
@@ -759,7 +788,10 @@ void main() {
 
       expect(find.byKey(const ValueKey('history-select-all')), findsNothing);
       expect(find.byKey(const ValueKey('history-cancel-select')), findsNothing);
-      expect(find.byKey(const ValueKey('history-delete-selected')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('history-delete-selected')),
+        findsNothing,
+      );
       expect(find.byKey(const ValueKey('history-checkbox-1')), findsNothing);
     });
   });
@@ -825,7 +857,8 @@ void main() {
       expect(
         _requests.any((url) => url.queryParameters.containsKey('play')),
         isTrue,
-        reason: 'play 分流必须走 _resume → resolvePlayback（带 play= 的播放入口请求），'
+        reason:
+            'play 分流必须走 _resume → resolvePlayback（带 play= 的播放入口请求），'
             '实际请求：$_requests',
       );
     });
@@ -882,12 +915,7 @@ void main() {
     // 同一部剧有多条历史时，点旧记录却续新记录是错的。
     testWidgets('详情页收到该条历史的线路与集入口', (tester) async {
       await seedSite();
-      seedHistory(
-        id: 1,
-        vodName: '剧集甲',
-        flag: '线路二',
-        episodeId: 'http://x/e7',
-      );
+      seedHistory(id: 1, vodName: '剧集甲', flag: '线路二', episodeId: 'http://x/e7');
       await pumpHistory(tester);
 
       await tester.tap(find.byKey(const ValueKey('history-row-1')));
