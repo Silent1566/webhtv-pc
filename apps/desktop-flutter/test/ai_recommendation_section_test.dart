@@ -12,6 +12,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/ai_content/ai_recommendation_section.dart';
+import 'package:webhtv_pc/ui/home_cards.dart';
 import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
@@ -162,6 +163,17 @@ void main() {
     );
     expect(strip.scrollDirection, Axis.horizontal, reason: '要和海报条一样横向展示');
     expect(find.byType(PosterImage), findsWidgets);
+    expect(find.byType(HomePosterCard), findsNothing);
+    expect(
+      tester.getSize(
+        find.descendant(
+          of: find.byKey(const ValueKey('recommendation-ai-新片A')),
+          matching: find.byType(PosterImage),
+        ),
+      ),
+      const Size(130, 180),
+      reason: 'default detail presentation keeps its existing poster geometry',
+    );
     expect(
       find.byKey(const ValueKey('recommendation-heading-ai')),
       findsOneWidget,

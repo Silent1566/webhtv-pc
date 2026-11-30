@@ -4,18 +4,22 @@ import 'package:flutter/material.dart';
 
 import '../../core/ai_content/ai_content_contracts.dart';
 import '../../core/ai_content/recommendation.dart';
+import '../../core/home_feed.dart';
 import '../../core/tmdb_identity.dart';
 import '../../services/ai_content/recommendation_service.dart';
 import '../../state/app_state.dart';
+import '../home_cards.dart';
 import '../poster_image.dart';
 import '../common.dart';
 import '../detail_recommendations.dart' show detailRecommendationRowHeight;
+import '../glass_widgets.dart';
 import '../recommendation_info_dialog.dart';
 import '../scroll_behavior.dart';
 import '../tokens.dart';
-import '../glass_widgets.dart';
 
-/// 详情页推荐区**最下面一行**的 AI 推荐：缓存优先 + 需要时自动刷新。
+enum AiRecommendationLayout { detail, home }
+
+/// AI 推荐行：缓存优先 + 需要时自动刷新，默认保持详情页的展示。
 ///
 /// 与「猜你喜欢 / 个性推荐·TMDB / 个性推荐·豆瓣」同一套视觉与交互：
 /// - 同一个 [SectionHeader]（上 24 留白）、130 宽海报卡、同样的两行文字；
@@ -34,7 +38,8 @@ class AiRecommendationSection extends StatefulWidget {
     this.seedTitle = '',
     this.onOpenItem,
     this.onSearchTitle,
-    this.title = 'AI 推荐',
+    this.title = aiRecommendationRailTitle,
+    this.layout = AiRecommendationLayout.detail,
     this.framed = true,
   });
 
@@ -51,7 +56,9 @@ class AiRecommendationSection extends StatefulWidget {
 
   /// 区块标题。带来源前缀，避免和其它推荐行的「推荐」混淆。
   final String title;
+  final AiRecommendationLayout layout;
 
+  /// 详情页沿用玻璃底衬；首页行直接复用首页卡片，不再包这一层。
   final bool framed;
 
   @override
@@ -134,7 +141,8 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
           ...fresh,
           for (final card in _cards)
             if (watched.contains(card.work) &&
-                !fresh.any((item) => card.work.matches(item.work))) card,
+                !fresh.any((item) => card.work.matches(item.work)))
+              card,
         ];
       } else if (!result.cancelled) {
         // 失败不清空：保留缓存内容，只提示失败原因。
@@ -205,7 +213,7 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
       context,
       info: RecommendationInfo(
         title: card.title,
-        sourceLabel: 'AI 推荐',
+        sourceLabel: aiRecommendationSourceLabel,
         posterUrl: card.posterUrl,
         meta: _metaParts(card),
         overview: card.overview,
@@ -269,93 +277,164 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
     );
   }
 
+  static String _homeKey(RecommendationCard card) =>
+      'ai:${card.tmdbKey ?? card.mediaType.wireName}:${card.work.titleKey}:${card.year ?? ''}';
+
+  Widget _buildHomeCards(BuildContext context, List<RecommendationCard> cards) {
+    final theme = Theme.of(context);
+    final byKey = {for (final card in cards) _homeKey(card): card};
+    return Column(
+      key: const ValueKey('recommendation-section-ai'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (cards.isNotEmpty)
+          HomeRailView(
+            key: const ValueKey('recommendation-home-row-ai'),
+            rail: HomeRail(
+              kind: HomeRailKind.recommendAi,
+              title: widget.title,
+              items: [
+                for (final card in cards)
+                  HomeItem(
+                    kind: HomeItemKind.recommend,
+                    key: _homeKey(card),
+                    title: card.title,
+                    poster: card.posterUrl,
+                    subtitle: _meta(card),
+                    overview: card.overview ?? '',
+                    reason: card.reason,
+                  ),
+              ],
+            ),
+            onTap: (item) => _open(byKey[item.key]!),
+            onLongPress: (item) => _info(byKey[item.key]!),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SectionHeader(
+                  title: widget.title,
+                  keyValue: 'recommendation-heading-ai',
+                ),
+                if (_loading)
+                  Text(
+                    '正在生成推荐…',
+                    key: const ValueKey('recommendation-ai-loading'),
+                    style: theme.textTheme.labelSmall,
+                  ),
+              ],
+            ),
+          ),
+        if (_message.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(
+              top: AppSpace.xs,
+              left: AppSpace.xl,
+              right: AppSpace.xl,
+            ),
+            child: Text(
+              _message,
+              key: const ValueKey('recommendation-ai-message'),
+              style: theme.textTheme.labelSmall,
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _buildCards(BuildContext context, List<RecommendationCard> cards) {
     // 与其它推荐行一致：没有内容就不占位（生成中只留一行提示）。
     if (cards.isEmpty && !_loading && _message.isEmpty) {
       return const SizedBox.shrink();
     }
+    if (widget.layout == AiRecommendationLayout.home) {
+      return _buildHomeCards(context, cards);
+    }
     final theme = Theme.of(context);
-    final content = Material(
-      type: MaterialType.transparency,
-      child: Column(
-        key: const ValueKey('recommendation-section-ai'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SectionHeader(
-            title: widget.title,
-            keyValue: 'recommendation-heading-ai',
+    final content = Column(
+      key: const ValueKey('recommendation-section-ai'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionHeader(
+          title: widget.title,
+          keyValue: 'recommendation-heading-ai',
+        ),
+        if (cards.isEmpty && _loading)
+          Text(
+            '正在生成推荐…',
+            key: const ValueKey('recommendation-ai-loading'),
+            style: theme.textTheme.labelSmall,
           ),
-          if (cards.isEmpty && _loading)
-            Text(
-              '正在生成推荐…',
-              key: const ValueKey('recommendation-ai-loading'),
-              style: theme.textTheme.labelSmall,
-            ),
-          if (cards.isNotEmpty)
-            SizedBox(
-              height: detailRecommendationRowHeight(context),
-              child: HorizontalMouseDrag(
-                child: ListView.separated(
-                  key: const ValueKey('recommendation-row-ai'),
-                  scrollDirection: Axis.horizontal,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  itemCount: cards.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 10),
-                  itemBuilder: (context, index) {
-                    final card = cards[index];
-                    return SizedBox(
-                      width: 130,
-                      child: GestureDetector(
-                        onSecondaryTap: () => _info(card),
-                        child: InkWell(
-                          key: ValueKey('recommendation-ai-${card.title}'),
-                          onTap: () => _open(card),
-                          onLongPress: () => _info(card),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
-                                child: SizedBox(
-                                  height: 180,
-                                  child: PosterImage(url: card.posterUrl),
-                                ),
+        if (cards.isNotEmpty)
+          SizedBox(
+            height: detailRecommendationRowHeight(context),
+            child: HorizontalMouseDrag(
+              child: ListView.separated(
+                key: const ValueKey('recommendation-row-ai'),
+                scrollDirection: Axis.horizontal,
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount: cards.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final card = cards[index];
+                  return SizedBox(
+                    width: 130,
+                    child: GestureDetector(
+                      onSecondaryTap: () => _info(card),
+                      child: InkWell(
+                        key: ValueKey('recommendation-ai-${card.title}'),
+                        onTap: () => _open(card),
+                        onLongPress: () => _info(card),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: SizedBox(
+                                height: 180,
+                                child: PosterImage(url: card.posterUrl),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                card.title,
-                                style: theme.textTheme.bodySmall,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                _meta(card),
-                                style: theme.textTheme.labelSmall,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              card.title,
+                              style: theme.textTheme.bodySmall,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              _meta(card),
+                              style: theme.textTheme.labelSmall,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
               ),
             ),
-          if (_message.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: AppSpace.xs),
-              child: Text(
-                _message,
-                key: const ValueKey('recommendation-ai-message'),
-                style: theme.textTheme.labelSmall,
-              ),
+          ),
+        if (_message.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpace.xs),
+            child: Text(
+              _message,
+              key: const ValueKey('recommendation-ai-message'),
+              style: theme.textTheme.labelSmall,
             ),
-        ],
-      ),
+          ),
+      ],
     );
-    return widget.framed ? GlassPane(blurBackdrop: false, child: content) : content;
+    final framed = Material(type: MaterialType.transparency, child: content);
+    return widget.framed
+        ? GlassPane(blurBackdrop: false, child: framed)
+        : content;
   }
 }

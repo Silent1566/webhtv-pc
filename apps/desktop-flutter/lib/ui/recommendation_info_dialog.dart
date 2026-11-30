@@ -33,7 +33,7 @@ class RecommendationInfo {
   final RecommendationInfoKind kind;
   final String openLabel;
 
-  /// 来源标签：`AI 推荐` / `TMDB` / `豆瓣`。
+  /// 来源标签：`AI` / `TMDB` / `豆瓣`。
   final String sourceLabel;
 
   final String? posterUrl;

@@ -28,6 +28,7 @@ import 'glass_dialog.dart';
 import 'glass_surface.dart';
 import 'glass_widgets.dart';
 import 'settings_layout.dart';
+import 'tmdb_account_section.dart';
 import 'shell_unpack_dialogs.dart';
 import 'toast.dart';
 import 'tokens.dart';
@@ -416,9 +417,7 @@ class _ConfigPageState extends State<ConfigPage> {
               const SizedBox(height: 12),
               TextField(
                 controller: _name,
-                decoration: const InputDecoration(
-                  labelText: '配置名称（可选）',
-                ),
+                decoration: const InputDecoration(labelText: '配置名称（可选）'),
               ),
               const SizedBox(height: 12),
               // 输入框给**固定高度**，不再用 `Expanded` + `expands` 吃掉整窗剩余空间。
@@ -1076,7 +1075,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                           _commit(_draft.copyWith(accessToken: value.trim())),
                       obscureText: !_showAccessToken,
                       decoration: const InputDecoration(
-                        labelText: 'Access Token（v4）',
+                        labelText: 'API Read Access Token（应用）',
                       ),
                     ),
                   ),
@@ -1123,6 +1122,10 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                 style: theme.textTheme.bodySmall,
               ),
             ],
+          ),
+          TmdbAccountSection(
+            account: widget.state.tmdbAccount,
+            credentialChanges: widget.state,
           ),
           SettingsSection(
             title: '服务',
@@ -1728,9 +1731,7 @@ class _EditConfigDialogState extends State<_EditConfigDialog> {
               key: const ValueKey('config-edit-name'),
               controller: _name,
               autofocus: true,
-              decoration: const InputDecoration(
-                labelText: '配置名称',
-              ),
+              decoration: const InputDecoration(labelText: '配置名称'),
             ),
             const SizedBox(height: 12),
             TextField(

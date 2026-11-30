@@ -1,3 +1,7 @@
+import 'package:webhtv_pc/core/tmdb_home_recommendation.dart';
+
+import 'support/tmdb_home_fixture.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -36,6 +40,8 @@ class _State extends AppState {
           },
         ),
         log: MemoryOnlyLogService(),
+        tmdbAccount: fixtureTmdbAccount(dir),
+        tmdbHomeRecommendations: FixtureTmdbHomeProvider(dependencies),
       );
   final DetailRecommendationDependencies dependencies;
   final TmdbService metadata;
@@ -47,6 +53,8 @@ class _State extends AppState {
   bool get externalMetaEnabled => false;
   @override
   TmdbService get tmdbService => metadata;
+  @override
+  TmdbConfig get tmdbConfig => const TmdbConfig(apiKey: 'fixture');
   @override
   DetailRecommendationDependencies get recommendationDependencies =>
       dependencies;
@@ -214,7 +222,6 @@ void main() {
           projected.last.entry?.item.tmdbId,
           (row == RecommendationRow.tmdb ? 1000 : 2000) + 30,
         );
-        expect(requests[row]!.last.current.title, 'seed');
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
@@ -261,8 +268,20 @@ void main() {
         for (var i = 0; i < 32; i++) _entry(RecommendationRow.douban, i),
       ],
     );
-    expect(feed.rails[0].items.length, 45);
-    expect(feed.rails[1].items.length, 32);
+    expect(
+      feed.rails
+          .firstWhere((rail) => rail.kind == HomeRailKind.recommendTmdb)
+          .items
+          .length,
+      45,
+    );
+    expect(
+      feed.rails
+          .firstWhere((rail) => rail.kind == HomeRailKind.recommendDouban)
+          .items
+          .length,
+      32,
+    );
     expect(feed.hero.length, 3);
   });
 
@@ -535,17 +554,13 @@ void main() {
       expect(douban.map((i) => i.title), [
         for (var i = 0; i <= 20; i++) 'douban-$i',
       ]);
-      expect(
-        requests[RecommendationRow.tmdb]!.last.blockedTitles,
-        contains('tmdb21'),
-      );
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
   for (final context in [false, true]) {
     testWidgets(
-      'stale continuation is ignored after ${context ? "context" : "seed"} reset',
+      'account continuation stays valid when local ${context ? "context" : "history"} changes',
       (tester) async {
         final pending = Completer<RecommendationPage>();
         loaders[RecommendationRow.tmdb] = (request) async {
@@ -558,7 +573,9 @@ void main() {
         };
         await pumpHome(tester);
         await forward(tester, RecommendationRow.tmdb);
-        final oldKey = state.homeHeroSession.recommendationPagingKey;
+        final oldKey = state.homeHeroSession.tmdbHome.pagingKey(
+          TmdbHomeRecommendationKind.account,
+        );
         if (context) {
           state.source = 'second';
         } else {
@@ -569,27 +586,29 @@ void main() {
         await tester.pumpAndSettle();
         pending.complete(_page(RecommendationRow.tmdb, 900, 1, next: 40));
         await tester.pumpAndSettle();
-        expect(state.homeHeroSession.recommendationPagingKey, isNot(oldKey));
+        expect(
+          state.homeHeroSession.tmdbHome.pagingKey(
+            TmdbHomeRecommendationKind.account,
+          ),
+          oldKey,
+        );
         final projected = state.homeHeroSession
             .project(headerRules: [])
             .rails
             .firstWhere((r) => r.kind == HomeRailKind.recommendTmdb)
             .items;
         expect(projected.map((i) => i.title), [
-          for (var i = 100; i < 120; i++) 'tmdb-$i',
+          for (var i = 0; i < 20; i++) 'tmdb-$i',
+          'tmdb-900',
         ]);
-        expect(requests[RecommendationRow.tmdb]!.map((r) => r.offset), [
-          0,
-          20,
-          0,
-        ]);
+        expect(requests[RecommendationRow.tmdb]!.map((r) => r.offset), [0, 20]);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
   }
 
   testWidgets(
-    'detach cancels in-flight continuation and lease, remount revalidates from first page',
+    'detach drops late account UI updates, releases page leases and preserves cached first page',
     (tester) async {
       final pending = Completer<RecommendationPage>();
       loaders[RecommendationRow.tmdb] = (request) async => request.offset == 0
@@ -606,11 +625,7 @@ void main() {
       );
       expect(requests[RecommendationRow.tmdb]!.map((r) => r.offset), [0, 20]);
       await pumpHome(tester);
-      expect(requests[RecommendationRow.tmdb]!.map((r) => r.offset), [
-        0,
-        20,
-        0,
-      ]);
+      expect(requests[RecommendationRow.tmdb]!.map((r) => r.offset), [0, 20]);
       expect(
         state.homeHeroSession
             .project(headerRules: [])

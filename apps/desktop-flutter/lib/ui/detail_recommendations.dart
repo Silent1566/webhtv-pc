@@ -151,8 +151,8 @@ class _DetailRecommendationsState extends State<DetailRecommendations> {
                       SectionHeader(
                         title: switch (row) {
                           RecommendationRow.related => '猜你喜欢',
-                          RecommendationRow.tmdb => '个性推荐·TMDB',
-                          RecommendationRow.douban => '个性推荐·豆瓣',
+                          RecommendationRow.tmdb => '个性推荐 · TMDB',
+                          RecommendationRow.douban => '个性推荐 · 豆瓣',
                         },
                         keyValue: 'recommendation-heading-${row.name}',
                       ),

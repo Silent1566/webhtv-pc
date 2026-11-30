@@ -274,6 +274,8 @@ void main() {
       bool todayEmpty = false,
     }) {
       final early = DateTime(today.year, today.month, today.day == 1 ? 3 : 1);
+      DateTime earlyAfter(DateTime day) =>
+          DateTime(day.year, day.month, day.day + 1);
       final target = todayEmpty
           ? DateTime(
               today.year,
@@ -288,10 +290,9 @@ void main() {
         for (var episode = 1; episode <= 20; episode++)
           TmdbEpisode(number: episode, date: date(early)),
         TmdbEpisode(number: 21, date: date(target)),
-        TmdbEpisode(
-          number: 22,
-          date: date(DateTime(today.year, today.month, today.day + 1)),
-        ),
+        // 月末时 `day + 1` 会跨月落进下个月网格；固定在同月，
+        // 保证「今天无更新也保留全部分段」断言与运行日期无关。
+        TmdbEpisode(number: 22, date: date(earlyAfter(early))),
       ];
     }
 
@@ -334,10 +335,13 @@ void main() {
       );
       expect(find.text('${today.month}月${today.day}日 没有更新'), findsOneWidget);
       expectHeaderVisible(tester, target);
-      expect(
-        dayHeader(DateTime(today.year, today.month, today.day + 1)),
-        findsOneWidget,
+      // 夹具第 22 集固定在同月「早期日期 + 1」，该表头必须仍然存在。
+      final extraDay = DateTime(
+        today.year,
+        today.month,
+        (today.day == 1 ? 3 : 1) + 1,
       );
+      expect(dayHeader(extraDay), findsOneWidget);
       if (today.day > 2) {
         expect(dayHeader(DateTime(today.year, today.month, 1)), findsOneWidget);
         expect(listPosition(tester).pixels, greaterThan(0));
@@ -991,15 +995,25 @@ void main() {
       );
       // 剧级行：线路已播 + 排期上限；每个自然日每部剧只有首卡带它，
       // 因此今天（E09 首卡）与明天（E11 首卡）各一次。
-      expect(find.textContaining('第1季 · 线路已播 10 / 27 集'), findsNWidgets(2));
-      expect(find.textContaining('平台排期至 E11'), findsNWidgets(2));
-      expect(find.text('平台排期'), findsNWidgets(2));
+      // 今天与明天同月时两天都在当月网格里；今天若是月末，明天落到下个月，
+      // 当月只剩今天这一处剧级行（下个月的那处由后段单独断言）。
+      final sameMonth = tomorrow.month == today.month;
+      final visibleRows = sameMonth ? 2 : 1;
+      expect(
+        find.textContaining('第1季 · 线路已播 10 / 27 集'),
+        findsNWidgets(visibleRows),
+      );
+      expect(find.textContaining('平台排期至 E11'), findsNWidgets(visibleRows));
+      expect(find.text('平台排期'), findsNWidgets(visibleRows));
       expect(
         find.byKey(ValueKey('calendar-air-progress-$identity-S01E10')),
         findsNothing,
       );
+      // 当月网格里今天有更新；待播那天若跨到下个月，它的分段标题在下月视图里。
       expect(find.text('1 部更新 · 未看 1 集'), findsOneWidget);
-      expect(find.text('1 部更新 · 待播 1 集'), findsOneWidget);
+      if (sameMonth) {
+        expect(find.text('1 部更新 · 待播 1 集'), findsOneWidget);
+      }
       // 数据供应商的名字不上界面：来源一律写中性说法，防回潮。
       expect(find.textContaining('TMDB'), findsNothing);
 
@@ -1017,6 +1031,7 @@ void main() {
         find.descendant(of: capsule, matching: find.text('待播')),
         findsOneWidget,
       );
+      expect(find.text('1 部更新 · 待播 1 集'), findsOneWidget);
       // 未来集不进入未看：这张卡里没有「未看」。
       expect(
         find.descendant(of: pendingCard, matching: find.text('未看')),

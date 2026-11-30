@@ -14,6 +14,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/app_error.dart';
@@ -67,6 +68,9 @@ class TmdbAuthException implements Exception {
 abstract final class TmdbEndpoint {
   static const String configuration = '/configuration';
   static const String searchMulti = '/search/multi';
+  static const String trendingAllWeek = '/trending/all/week';
+  static String trendingWeek(TmdbMediaType type) =>
+      '/trending/${type.wireName}/week';
   static String detail(TmdbMediaType type, int id) => '/${type.name}/$id';
   static String season(int id, int season) => '/tv/$id/season/$season';
   static String episode(int id, int season, int episode) =>
@@ -138,6 +142,8 @@ class TmdbService {
 
   /// 鉴权熔断表（`03` §3.4）：`authCircuitKey -> 解禁时间`。
   final Map<String, DateTime> _authBlocks = {};
+  final _pendingTrending =
+      <(String, TmdbCancellationToken?), Future<Map<String, Object?>>>{};
 
   /// 请求计数器（测试与诊断用）。
   int requestCount = 0;
@@ -243,6 +249,50 @@ class TmdbService {
       cancel: cancel,
       requiredFields: const ['images'],
     );
+  }
+
+  Future<Map<String, Object?>> trending({
+    int page = 1,
+    TmdbCancellationToken? cancel,
+    TmdbMediaType? mediaType,
+  }) async {
+    cancel?.throwIfCancelled();
+    final config = _requireConfig();
+    final requestedPage = page.clamp(1, 500);
+    final settingsKey = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              ...config.toJson(includeCredentials: false),
+              'apiKey': config.apiKey,
+              'accessToken': config.accessToken,
+            }),
+          ),
+        )
+        .toString();
+    final path = mediaType == null
+        ? TmdbEndpoint.trendingAllWeek
+        : TmdbEndpoint.trendingWeek(mediaType);
+    final key = ('$path|p$requestedPage|$settingsKey', cancel);
+    final pending = _pendingTrending[key];
+    if (pending != null) return pending;
+    final operation = _request(
+      TmdbCacheType.search,
+      path,
+      TmdbTtl.search,
+      query: {'page': '$requestedPage'},
+      cancel: cancel,
+      requiredFields: const ['results'],
+      cacheKeySuffix: 'p$requestedPage|$settingsKey',
+    );
+    _pendingTrending[key] = operation;
+    try {
+      return await operation;
+    } finally {
+      if (identical(_pendingTrending[key], operation)) {
+        _pendingTrending.remove(key);
+      }
+    }
   }
 
   Future<List<TmdbItem>> search(

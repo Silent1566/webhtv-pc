@@ -382,14 +382,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('个性推荐·豆瓣'), findsOneWidget);
+      expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('tmdb-recommendation-wall')),
         findsNothing,
       );
       expect(
         tester.getTopLeft(find.text('猜你喜欢')).dy,
-        lessThan(tester.getTopLeft(find.text('个性推荐·TMDB')).dy),
+        lessThan(tester.getTopLeft(find.text('个性推荐 · TMDB')).dy),
       );
       await tester.longPress(
         find.byKey(const ValueKey('recommendation-related-movie:2')),
@@ -410,7 +410,7 @@ void main() {
       await tester.tap(find.text('不感兴趣'));
       await tester.pumpAndSettle();
       expect(find.text('猜你喜欢'), findsNothing);
-      expect(find.text('个性推荐·豆瓣'), findsNothing);
+      expect(find.text('个性推荐 · 豆瓣'), findsNothing);
     },
   );
   testWidgets(
@@ -433,7 +433,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView).first, const Offset(0, -2500));
       await tester.pumpAndSettle();
-      expect(find.text('个性推荐·豆瓣'), findsOneWidget);
+      expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
       await tester.ensureVisible(
         find.byKey(const ValueKey('recommendation-douban-title:豆瓣作品')),
       );
@@ -483,7 +483,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('猜你喜欢'), findsOneWidget);
-      expect(find.text('个性推荐·豆瓣'), findsOneWidget);
+      expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
       await tester.ensureVisible(
         find.byKey(const ValueKey('recommendation-related-movie:2')),
       );
@@ -617,7 +617,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('不感兴趣'));
       await tester.pumpAndSettle();
-      expect(find.text('个性推荐·豆瓣'), findsNothing);
+      expect(find.text('个性推荐 · 豆瓣'), findsNothing);
     },
   );
 
@@ -743,7 +743,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('个性推荐·豆瓣'), findsOneWidget);
+    expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
     expect(requests, 0);
   });
 
@@ -965,8 +965,8 @@ void main() {
       expect(relatedRequests, 0);
       expect(controller.row(RecommendationRow.tmdb).items, isNotEmpty);
       expect(controller.row(RecommendationRow.douban).items, isNotEmpty);
-      expect(find.text('个性推荐·TMDB'), findsOneWidget);
-      expect(find.text('个性推荐·豆瓣'), findsOneWidget);
+      expect(find.text('个性推荐 · TMDB'), findsOneWidget);
+      expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
     },
   );
 

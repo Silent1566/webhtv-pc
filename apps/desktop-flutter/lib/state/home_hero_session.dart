@@ -43,6 +43,8 @@ import '../services/storage.dart';
 import '../ui/home_hero_image_probe.dart';
 import '../ui/home_hero_startup_image.dart';
 import 'app_state.dart';
+import 'tmdb_home_recommendation_state.dart';
+import '../core/tmdb_home_recommendation.dart';
 import 'detail_recommendation_state.dart';
 import '../ui/following_air_data.dart';
 
@@ -90,11 +92,32 @@ class HomeProjection {
 
 class HomeHeroSession extends ChangeNotifier {
   HomeHeroSession(this._state, {DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now;
+    : _clock = clock ?? DateTime.now;
 
   final DateTime Function() _clock;
 
   final AppState _state;
+  TmdbHomeRecommendationState? _homeTmdb;
+  TmdbHomeRecommendationState get tmdbHome => _homeTmdb ??=
+      TmdbHomeRecommendationState(
+          provider: _state.tmdbHomeRecommendations,
+          account: _state.tmdbAccount,
+          // 只看用户设置里的 TMDB 配置：注入型测试若替换了 service，
+          // 也必须一并覆盖 `tmdbConfig`，否则会误判成已配置而发起请求。
+          config: () => _state.tmdbConfig,
+          blockedTitles: () => _recommendationFeedback.blockedTitles,
+          isWatched: (entry) =>
+              watched.contains(RecommendationWork.fromEntry(entry)),
+          clock: _clock,
+          history: () => _state.homeTmdbRecommendationSeeds,
+          diagnostic: (message) => _state.log.info(message, scope: 'home-tmdb'),
+        )
+        ..setActive(_attached)
+        ..addListener(_onHomeTmdbChanged);
+
+  void _onHomeTmdbChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   AppState get state => _state;
 
@@ -106,12 +129,15 @@ class HomeHeroSession extends ChangeNotifier {
   bool _firstHeroAvailableLogged = false;
 
   HomeHeroImageLoader? _loader;
-  late final HomeHeroImageProbe _heroProbe = HomeHeroImageProbe(loader: _loader);
+  late final HomeHeroImageProbe _heroProbe = HomeHeroImageProbe(
+    loader: _loader,
+  );
   late final HomeHeroStartupCache _startupCache = HomeHeroStartupCache(
     directory: Directory(_state.paths.cacheDir),
   );
   final _startupEncoder = HomeHeroStartupImageEncoder();
   List<CachedHomeHero> _startupSnapshots = const [];
+
   /// 同一命名空间下最多 12 条的**完整**图片副本：热返回时即使 Flutter 的图片缓存
   /// 把位图淘汰了，也能从磁盘直接恢复，不必再走一趟网络。
   late final HomeHeroStartupCache _sessionCache = HomeHeroStartupCache.session(
@@ -119,9 +145,11 @@ class HomeHeroSession extends ChangeNotifier {
   );
   Map<String, CachedHomeHero> _sessionByBinding = const {};
   String _sessionSaveKey = '';
+
   /// 本次挂载是否优先用磁盘副本：只有「已经在看这一页」的返回才这么选，第一次
   /// 进入仍走网络（第一帧不该被一串磁盘解码拖住）。
   bool _preferLocalArt = false;
+
   /// 只有**后台**刷新才推迟「正在读的这一张」的文案；用户自己从详情页回来时，
   /// 他要的就是更新后的信息，不能被这条保护挡住。
   bool _deferReadingText = false;
@@ -208,6 +236,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 页面挂上来了：可以花钱解码、可以写盘。
   void attach() {
     _attached = true;
+    _homeTmdb?.setActive(true);
     _entered = true;
     // 已有资格图说明这是「返回首页」，可以直接吃磁盘副本。
     _preferLocalArt = _heroAcceptedOrder.isNotEmpty;
@@ -216,6 +245,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 页面解绑不取消取数/资格检查，返回时继续订阅同一批次。
   void detach() {
     _attached = false;
+    _homeTmdb?.setActive(false);
     _preferLocalArt = false;
     if (_startupRestorePending) {
       _startupRestoreGeneration++;
@@ -238,6 +268,8 @@ class HomeHeroSession extends ChangeNotifier {
       _recommendationFinishedAt = null;
       _recommendationsStarted = false;
     }
+    _releaseRecommendation?.call();
+    _releaseRecommendation = null;
   }
 
   bool get scanRunning => _heroScanRunning;
@@ -268,6 +300,11 @@ class HomeHeroSession extends ChangeNotifier {
       _observedWatched = watched.works;
       watched.addListener(_onWatchedChanged);
     }
+    // 只在 TMDB 真正配置好时启动：未配置时建状态也没用，
+    // 反而会在测试拆除后留下请求超时定时器。
+    if (_state.tmdbConfig.isReady) {
+      unawaited(tmdbHome.refresh());
+    }
     unawaited(_loadRecommendations());
     unawaited(_loadHot());
     unawaited(_loadAir());
@@ -275,11 +312,13 @@ class HomeHeroSession extends ChangeNotifier {
 
   void _onFeedbackChanged() {
     if (_disposed) return;
+    _homeTmdb?.filtersChanged();
     notifyListeners();
   }
 
   void _onWatchedChanged() {
     if (_disposed) return;
+    _homeTmdb?.filtersChanged();
     final marks = watched.works;
     for (final row in _recommendationOffsets.keys) {
       final candidates = _recommendations[row] ?? const <RecommendationEntry>[];
@@ -299,11 +338,15 @@ class HomeHeroSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  int _unwatchedCount(List<RecommendationEntry> entries, List<RecommendationWork> marks) =>
-      marks.isEmpty ? entries.length : entries.where((entry) {
-        final work = RecommendationWork.fromEntry(entry);
-        return !marks.any(work.matches);
-      }).length;
+  int _unwatchedCount(
+    List<RecommendationEntry> entries,
+    List<RecommendationWork> marks,
+  ) => marks.isEmpty
+      ? entries.length
+      : entries.where((entry) {
+          final work = RecommendationWork.fromEntry(entry);
+          return !marks.any(work.matches);
+        }).length;
 
   void _paginationLog(String message) =>
       _state.log.info(message, scope: 'home-pagination');
@@ -336,11 +379,22 @@ class HomeHeroSession extends ChangeNotifier {
   String get recommendationPagingKey => _recommendationRequestKey;
   bool get recommendationLoading => _recommendationsStarted;
   bool recommendationHasMore(RecommendationRow row) =>
-      _recommendationOffsets.containsKey(row);
+      row == RecommendationRow.tmdb
+      ? tmdbHome.row(tmdbHome.recommendationKind).hasMore
+      : _recommendationOffsets.containsKey(row);
   Object? recommendationError(RecommendationRow row) =>
-      _recommendationErrors[row];
+      row == RecommendationRow.tmdb
+      ? tmdbHome.row(tmdbHome.recommendationKind).error
+      : _recommendationErrors[row];
 
   Future<void> loadMoreRecommendations(RecommendationRow row) async {
+    if (row == RecommendationRow.tmdb) {
+      if (_disposed || !_attached) {
+        return;
+      }
+      await tmdbHome.loadMore(tmdbHome.recommendationKind);
+      return;
+    }
     if (_disposed ||
         !_attached ||
         _recommendationsStarted ||
@@ -523,7 +577,7 @@ class HomeHeroSession extends ChangeNotifier {
     var failed = false;
     notifyListeners();
     try {
-      for (final row in [RecommendationRow.tmdb, RecommendationRow.douban]) {
+      for (final row in [RecommendationRow.douban]) {
         if (!current()) return;
         final loader = loaders[row];
         if (more != null && more != row) continue;
@@ -688,7 +742,8 @@ class HomeHeroSession extends ChangeNotifier {
       sourceNames: [for (final source in _state.liveSources) source.name],
       siteNames: {
         for (final record in configs)
-          for (final site in record.config?.sites ?? const []) site.key: site.name,
+          for (final site in record.config?.sites ?? const [])
+            site.key: site.name,
       },
       keywords: keywords,
     );
@@ -797,10 +852,8 @@ class HomeHeroSession extends ChangeNotifier {
     });
   }
 
-  Future<Vod?> _heroHistorySource(PlaybackHistory row) => _heroSources.putIfAbsent(
-    homeHistoryKey(row),
-    () => _state.historyVod(row),
-  );
+  Future<Vod?> _heroHistorySource(PlaybackHistory row) => _heroSources
+      .putIfAbsent(homeHistoryKey(row), () => _state.historyVod(row));
 
   bool _hasResolvedMeta(HomeItem item) =>
       _heroCandidateMeta.containsKey(item.key) ||
@@ -819,7 +872,9 @@ class HomeHeroSession extends ChangeNotifier {
     final state = _state;
     final service = HomeMetaService(tmdb: state.tmdbService);
     final pipeline = state.metaPipeline;
-    final external = state.externalMetaEnabled ? state.externalMetaService : null;
+    final external = state.externalMetaEnabled
+        ? state.externalMetaService
+        : null;
     final overrides = state.metaOverrides;
     Map<String, HomeMeta> resolved;
     if (item.history case final row?) {
@@ -845,7 +900,8 @@ class HomeHeroSession extends ChangeNotifier {
         pipeline: pipeline,
         match: state.followingTmdbItem,
         source: state.followingVod,
-        siteName: (entry) => state.siteInActiveSource(entry.siteKey)?.name ?? '',
+        siteName: (entry) =>
+            state.siteInActiveSource(entry.siteKey)?.name ?? '',
         external: external,
         pinned: (entry) => overrides.of(entry.vodId),
         timeout: _followingMetaTimeout,
@@ -930,7 +986,8 @@ class HomeHeroSession extends ChangeNotifier {
             },
             source: _heroHistorySource,
             siteName: (row) =>
-                (state.configForSourceKey(row.sourceKey) ?? state.effectiveConfig)
+                (state.configForSourceKey(row.sourceKey) ??
+                        state.effectiveConfig)
                     ?.sites
                     .where((site) => site.key == row.siteKey)
                     .firstOrNull
@@ -949,7 +1006,12 @@ class HomeHeroSession extends ChangeNotifier {
 
   void _ensureRecommendationMeta() {
     final entries = {
-      for (final row in _recommendations.values)
+      for (final row in [
+        ..._recommendations.values,
+        if (_homeTmdb != null)
+          for (final kind in TmdbHomeRecommendationKind.values)
+            _homeTmdb!.row(kind).items,
+      ])
         for (final entry in row.take(_heroRecommendBudgetForMeta))
           entry.key: entry,
     };
@@ -980,7 +1042,8 @@ class HomeHeroSession extends ChangeNotifier {
       _railMetaPending[key] = completed.future;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      bool current() => !_disposed && generation == _recommendationMetaGeneration;
+      bool current() =>
+          !_disposed && generation == _recommendationMetaGeneration;
       if (!current()) {
         if (!completed.isCompleted) completed.complete();
         return;
@@ -1056,10 +1119,13 @@ class HomeHeroSession extends ChangeNotifier {
             source: state.followingVod,
             siteName: (item) => siteNames[item.siteKey],
             timeout: _followingMetaTimeout,
-            isCurrent: () => !_disposed && generation == _followingMetaGeneration,
+            isCurrent: () =>
+                !_disposed && generation == _followingMetaGeneration,
           );
       if (!completed.isCompleted) completed.complete();
-      if (_disposed || generation != _followingMetaGeneration || resolved.isEmpty) {
+      if (_disposed ||
+          generation != _followingMetaGeneration ||
+          resolved.isEmpty) {
         return;
       }
       _commit(() => _followingMeta.addAll(resolved));
@@ -1109,7 +1175,8 @@ class HomeHeroSession extends ChangeNotifier {
     if (_state.metaPipeline.orderOf(MetaField.releaseDate).isNotEmpty &&
         meta.year.isNotEmpty)
       meta.year,
-    if (_state.metaPipeline.orderOf(MetaField.rating).isNotEmpty && meta.rating > 0)
+    if (_state.metaPipeline.orderOf(MetaField.rating).isNotEmpty &&
+        meta.rating > 0)
       meta.rating.toStringAsFixed(1),
   ].join(' · ');
 
@@ -1242,7 +1309,8 @@ class HomeHeroSession extends ChangeNotifier {
               _state.tmdbConfig.enabledSites,
               _state.tmdbConfig.disabledSites,
               _state.tmdbConfig.allowedSites,
-              for (final rule in rules) [rule.host, rule.header.asRequestHeaders],
+              for (final rule in rules)
+                [rule.host, rule.header.asRequestHeaders],
             ]),
           ),
         )
@@ -1265,27 +1333,29 @@ class HomeHeroSession extends ChangeNotifier {
     _startupSaveKey = '';
     _sessionSaveKey = '';
     final restoreClock = Stopwatch()..start();
-    unawaited(Future.wait([
-      _startupCache.readAsync(scope),
-      _sessionCache.readAsync(scope),
-    ]).then((snapshots) {
-      if (_disposed || generation != _startupRestoreGeneration) return;
-      _startupRestorePending = false;
-      _startupSnapshots = snapshots[0];
-      _sessionByBinding = {
-        for (final snapshot in snapshots[1]) snapshot.key: snapshot,
-      };
-      _state.log.info(
-        'event=cache_restore usable=${_startupSnapshots.length} '
-        'result=${_startupSnapshots.isEmpty ? 'no_usable_snapshot' : 'hit'} '
-        'restoreMs=${restoreClock.elapsedMilliseconds} '
-        'sessionAgeMs=${_heroStartupClock.elapsedMilliseconds}',
-        scope: 'home',
-      );
-      if (_startupSnapshots.isNotEmpty || _sessionByBinding.isNotEmpty) {
-        notifyListeners();
-      }
-    }));
+    unawaited(
+      Future.wait([
+        _startupCache.readAsync(scope),
+        _sessionCache.readAsync(scope),
+      ]).then((snapshots) {
+        if (_disposed || generation != _startupRestoreGeneration) return;
+        _startupRestorePending = false;
+        _startupSnapshots = snapshots[0];
+        _sessionByBinding = {
+          for (final snapshot in snapshots[1]) snapshot.key: snapshot,
+        };
+        _state.log.info(
+          'event=cache_restore usable=${_startupSnapshots.length} '
+          'result=${_startupSnapshots.isEmpty ? 'no_usable_snapshot' : 'hit'} '
+          'restoreMs=${restoreClock.elapsedMilliseconds} '
+          'sessionAgeMs=${_heroStartupClock.elapsedMilliseconds}',
+          scope: 'home',
+        );
+        if (_startupSnapshots.isNotEmpty || _sessionByBinding.isNotEmpty) {
+          notifyListeners();
+        }
+      }),
+    );
   }
 
   String _startupBindingKey(HomeItem item) => sha256
@@ -1296,8 +1366,13 @@ class HomeHeroSession extends ChangeNotifier {
       )
       .toString();
 
-  List<HomeItem> _displayHeroItems(List<HomeItem> candidates, String? readingKey) {
-    final byBinding = {for (final item in candidates) _startupBindingKey(item): item};
+  List<HomeItem> _displayHeroItems(
+    List<HomeItem> candidates,
+    String? readingKey,
+  ) {
+    final byBinding = {
+      for (final item in candidates) _startupBindingKey(item): item,
+    };
     final byKey = {for (final item in candidates) item.key: item};
     final displayed = <HomeItem>[];
     final claimer = HomeWorkClaimer();
@@ -1315,7 +1390,9 @@ class HomeHeroSession extends ChangeNotifier {
     for (final snapshot in _startupSnapshots) {
       final raw = byBinding[snapshot.key];
       if (raw == null || _failedStartupKeys.contains(raw.key)) continue;
-      final fresh = (_preferLocalArt ? _localArtFor(raw) : null) ?? _heroQualified[raw.key];
+      final fresh =
+          (_preferLocalArt ? _localArtFor(raw) : null) ??
+          _heroQualified[raw.key];
       add(
         fresh != null
             ? _withArt(raw).copyWith(backdrop: fresh)
@@ -1336,7 +1413,9 @@ class HomeHeroSession extends ChangeNotifier {
           _startupBindingKey(old) != _startupBindingKey(raw)) {
         continue;
       }
-      final fresh = (_preferLocalArt ? _localArtFor(raw) : null) ?? _heroQualified[old.key];
+      final fresh =
+          (_preferLocalArt ? _localArtFor(raw) : null) ??
+          _heroQualified[old.key];
       // 已经在这一页上的条目继续留在原位，但**文案照常前进**：真正需要「别改写我
       // 正在读的这一张」的那一条由下面统一的 reading 处理兜住，不能靠冻结整页文字
       // 来实现（那会让后台更新的新内容永远进不来）。
@@ -1345,7 +1424,8 @@ class HomeHeroSession extends ChangeNotifier {
     for (final key in _heroAcceptedOrder) {
       final raw = byKey[key];
       if (raw == null) continue;
-      final art = (_preferLocalArt ? _localArtFor(raw) : null) ?? _heroQualified[key];
+      final art =
+          (_preferLocalArt ? _localArtFor(raw) : null) ?? _heroQualified[key];
       add(_withArt(raw).copyWith(backdrop: art));
     }
     // 正在读的这一张不接受后台改写：新文案等用户切走之后再采用。
@@ -1369,7 +1449,8 @@ class HomeHeroSession extends ChangeNotifier {
       ..addEntries(displayed.map((item) => MapEntry(item.key, item)));
     if (!_firstHeroAvailableLogged && displayed.isNotEmpty) {
       _firstHeroAvailableLogged = true;
-      final local = Uri.tryParse(displayed.first.backdrop ?? '')?.scheme == 'file';
+      final local =
+          Uri.tryParse(displayed.first.backdrop ?? '')?.scheme == 'file';
       _state.log.info(
         'event=first_available source=${local ? 'local_cache' : 'verified_image'} '
         'visible=${displayed.length} elapsedMs=${_heroStartupClock.elapsedMilliseconds}',
@@ -1404,7 +1485,14 @@ class HomeHeroSession extends ChangeNotifier {
     final key = jsonEncode([
       scope,
       for (final item in picks)
-        [item.key, item.backdrop, item.title, item.subtitle, item.overview, item.tags],
+        [
+          item.key,
+          item.backdrop,
+          item.title,
+          item.subtitle,
+          item.overview,
+          item.tags,
+        ],
     ]);
     if (key == _sessionSaveKey) return;
     _sessionSaveKey = key;
@@ -1470,7 +1558,14 @@ class HomeHeroSession extends ChangeNotifier {
     final key = jsonEncode([
       scope,
       for (final item in picks)
-        [item.key, item.backdrop, item.title, item.subtitle, item.overview, item.tags],
+        [
+          item.key,
+          item.backdrop,
+          item.title,
+          item.subtitle,
+          item.overview,
+          item.tags,
+        ],
     ]);
     if (key == _startupSaveKey) return;
     _startupSaveKey = key;
@@ -1521,7 +1616,10 @@ class HomeHeroSession extends ChangeNotifier {
           // 可删缓存写入失败不影响已经显示的图片。
           if (current()) {
             _startupSaveKey = '';
-            _state.log.warning('event=cache_save result=write_failed', scope: 'home');
+            _state.log.warning(
+              'event=cache_save result=write_failed',
+              scope: 'home',
+            );
           }
         }
       } else if (current()) {
@@ -1539,16 +1637,20 @@ class HomeHeroSession extends ChangeNotifier {
   void _ensureHdHero(List<HomeItem> candidates, List<HeaderRule> rules) {
     final state = _state;
     _restoreStartup(_startupScopeFor(rules));
-    final scope = jsonEncode([
-      _startupScope, state.tmdbConfigRevision,
-    ]);
+    final scope = jsonEncode([_startupScope, state.tmdbConfigRevision]);
     final signatures = <String, String>{
       for (final item in candidates)
         item.key: jsonEncode([
-          item.title, item.poster, item.backdrop,
-          item.history?.tmdbId, item.history?.mediaType, item.history?.vodYear,
+          item.title,
+          item.poster,
+          item.backdrop,
+          item.history?.tmdbId,
+          item.history?.mediaType,
+          item.history?.vodYear,
           item.following?.metadataUpdatedAtMs,
-          state.metaOverrides.of(item.history?.vodId ?? item.following?.vodId ?? '')?.key,
+          state.metaOverrides
+              .of(item.history?.vodId ?? item.following?.vodId ?? '')
+              ?.key,
         ]),
     };
     final key = jsonEncode([scope, signatures]);
@@ -1556,7 +1658,8 @@ class HomeHeroSession extends ChangeNotifier {
       final hardReset = scope != _heroScanScope;
       final changed = <String>{
         for (final entry in signatures.entries)
-          if (hardReset || _candidateSignatures[entry.key] != entry.value) entry.key,
+          if (hardReset || _candidateSignatures[entry.key] != entry.value)
+            entry.key,
         for (final old in _candidateSignatures.keys)
           if (!signatures.containsKey(old)) old,
       };
@@ -1606,11 +1709,12 @@ class HomeHeroSession extends ChangeNotifier {
       if (!current()) return;
       Future<(HomeItem, String?)> inspect(HomeItem item) async {
         final signature = _candidateSignatures[item.key];
-        bool itemCurrent() => current() &&
-            _candidateSignatures[item.key] == signature;
+        bool itemCurrent() =>
+            current() && _candidateSignatures[item.key] == signature;
         try {
           await _loadHeroCandidateMeta(item, itemCurrent);
-          if (!itemCurrent() || state.metaPipeline.orderOf(MetaField.backdrop).isEmpty) {
+          if (!itemCurrent() ||
+              state.metaPipeline.orderOf(MetaField.backdrop).isEmpty) {
             return (item, null);
           }
           final enriched = _withArt(item);
@@ -1663,12 +1767,16 @@ class HomeHeroSession extends ChangeNotifier {
             .map((item) => item.key)
             .toList();
         if (!listEquals(currentKeys, batch.map((item) => item.key).toList()) ||
-            batch.any((item) =>
-                _candidateSignatures[item.key] != batchSignatures[item.key])) {
+            batch.any(
+              (item) =>
+                  _candidateSignatures[item.key] != batchSignatures[item.key],
+            )) {
           // Keep probe evidence, but reconsider changed signatures in candidate order.
           continue;
         }
-        final candidatesByKey = {for (final item in _heroCandidates) item.key: item};
+        final candidatesByKey = {
+          for (final item in _heroCandidates) item.key: item,
+        };
         final claimer = HomeWorkClaimer();
         for (final accepted in _heroAcceptedOrder) {
           final item = candidatesByKey[accepted];
@@ -1676,7 +1784,9 @@ class HomeHeroSession extends ChangeNotifier {
         }
         var visibleChange = false;
         for (final (item, url) in checked) {
-          if (_candidateSignatures[item.key] != batchSignatures[item.key]) continue;
+          if (_candidateSignatures[item.key] != batchSignatures[item.key]) {
+            continue;
+          }
           _heroInspected.add(item.key);
           if (url == null || _heroAcceptedOrder.length >= heroMax) continue;
           final latest = candidatesByKey[item.key];
@@ -1705,9 +1815,13 @@ class HomeHeroSession extends ChangeNotifier {
   /// **绝不在这里 `notifyListeners()`**：它由 `build` 调用，同步通知会触发
   /// 「setState during build」。需要通知的写入都发生在 post-frame 回调里。
   void _syncContext(List<HeaderRule> rules) {
-    final key = sha256.convert(utf8.encode(jsonEncode([
-      _startupScopeFor(rules), _state.tmdbConfigRevision,
-    ]))).toString();
+    final key = sha256
+        .convert(
+          utf8.encode(
+            jsonEncode([_startupScopeFor(rules), _state.tmdbConfigRevision]),
+          ),
+        )
+        .toString();
     if (_contextKey == key) return;
     _contextKey = key;
     _recommendationGeneration++;
@@ -1750,7 +1864,9 @@ class HomeHeroSession extends ChangeNotifier {
   }
 
   HomeAiredEpisode? _lastAiredEpisode(TmdbIdentity identity) {
-    final aired = _state.tmdbService.cachedDetail(identity)?['last_episode_to_air'];
+    final aired = _state.tmdbService.cachedDetail(
+      identity,
+    )?['last_episode_to_air'];
     if (aired is! Map) return null;
     final season = aired['season_number'];
     final episode = aired['episode_number'];
@@ -1776,12 +1892,26 @@ class HomeHeroSession extends ChangeNotifier {
     );
     final blocked = _recommendationFeedback.blockedTitles;
     List<RecommendationEntry> recommended(RecommendationRow row) => [
-      for (final entry in _recommendations[row] ?? const <RecommendationEntry>[])
+      for (final entry
+          in _recommendations[row] ?? const <RecommendationEntry>[])
         if (!blocked.contains(recommendationTitleKey(entry.item.title)) &&
             !watched.contains(RecommendationWork.fromEntry(entry)))
           entry,
     ];
-    final feed = _recommendations.isEmpty
+    final accountEntries =
+        _homeTmdb?.row(_homeTmdb!.recommendationKind).items ??
+        const <RecommendationEntry>[];
+    final tvTrendEntries =
+        _homeTmdb?.row(TmdbHomeRecommendationKind.trendingTv).items ??
+        const <RecommendationEntry>[];
+    final trendEntries =
+        _homeTmdb?.row(TmdbHomeRecommendationKind.trending).items ??
+        const <RecommendationEntry>[];
+    final feed =
+        _recommendations.isEmpty &&
+            accountEntries.isEmpty &&
+            trendEntries.isEmpty &&
+            tvTrendEntries.isEmpty
         ? local
         : _merge(
             local,
@@ -1789,7 +1919,12 @@ class HomeHeroSession extends ChangeNotifier {
               history: history,
               followings: followings,
               liveSiteKeys: liveSiteKeys,
-              tmdbRecommendations: recommended(RecommendationRow.tmdb),
+              tmdbRecommendations: accountEntries,
+              tmdbAccountMode:
+                  _homeTmdb!.recommendationKind ==
+                  TmdbHomeRecommendationKind.account,
+              tmdbTrendingTv: tvTrendEntries,
+              tmdbTrending: trendEntries,
               doubanRecommendations: recommended(RecommendationRow.douban),
             ),
           );
@@ -1821,7 +1956,9 @@ class HomeHeroSession extends ChangeNotifier {
         ),
       );
     }
-    final onDemandHistory = history.where((row) => !liveSiteKeys.contains(row.siteKey));
+    final onDemandHistory = history.where(
+      (row) => !liveSiteKeys.contains(row.siteKey),
+    );
     final skipByWork = <(String, String), SkipSegments>{};
     final airedByIdentity = <TmdbIdentity, HomeAiredEpisode?>{};
     final candidates = homeHeroCandidates(
@@ -1829,12 +1966,14 @@ class HomeHeroSession extends ChangeNotifier {
       hot: _hotHeroFallback(hotRails(_hot)),
       history: onDemandHistory,
       followings: _state.followings,
-      lastAiredEpisodeFor: (identity) =>
-          airedByIdentity.putIfAbsent(identity, () => _lastAiredEpisode(identity)),
-      skipSegmentsFor: (row) => skipByWork.putIfAbsent(
-        (row.siteKey, row.vodId),
-        () => _state.skipSegmentsFor(siteKey: row.siteKey, vodId: row.vodId),
+      lastAiredEpisodeFor: (identity) => airedByIdentity.putIfAbsent(
+        identity,
+        () => _lastAiredEpisode(identity),
       ),
+      skipSegmentsFor: (row) => skipByWork.putIfAbsent((
+        row.siteKey,
+        row.vodId,
+      ), () => _state.skipSegmentsFor(siteKey: row.siteKey, vodId: row.vodId)),
     );
     _ensureHdHero(candidates, headerRules);
     final selectedKey = _heroKeys.isEmpty
@@ -1845,7 +1984,9 @@ class HomeHeroSession extends ChangeNotifier {
     _saveSessionImages(candidates, headerRules);
     final nextKeys = [for (final item in heroItems) item.key];
     if (!listEquals(_heroKeys, nextKeys)) {
-      final nextIndex = selectedKey == null ? -1 : nextKeys.indexOf(selectedKey);
+      final nextIndex = selectedKey == null
+          ? -1
+          : nextKeys.indexOf(selectedKey);
       _heroKeys = nextKeys;
       heroIndex.value = nextIndex < 0 ? 0 : nextIndex;
     }
@@ -1853,12 +1994,19 @@ class HomeHeroSession extends ChangeNotifier {
     // 热门接在本机轨道之后（用户 2026-11-19：用过也照样要给热门），并去掉 hero
     // 里已经有的条目。只过滤 hero：热门轨道也不因作品是否有高清宽图而增删。
     final hot = _hotRails(hero: const [], rails: rails);
-    for (final row in [RecommendationRow.tmdb, RecommendationRow.douban]) {
-      final kind = row == RecommendationRow.tmdb ? HomeRailKind.recommendTmdb : HomeRailKind.recommendDouban;
+    for (final row in [RecommendationRow.douban]) {
+      final kind = row == RecommendationRow.tmdb
+          ? HomeRailKind.recommendTmdb
+          : HomeRailKind.recommendDouban;
       final candidateCount = _recommendations[row]?.length ?? 0;
-      final visibleCount = rails.where((rail) => rail.kind == kind).fold<int>(0, (count, rail) => count + rail.items.length);
-      _paginationDecision('projection-${row.name}', '$_recommendationGeneration-$candidateCount-$visibleCount',
-        'event=rail_projection provider=${row.name} generation=$_recommendationGeneration candidateCount=$candidateCount visibleCount=$visibleCount filteredCount=${candidateCount - visibleCount}');
+      final visibleCount = rails
+          .where((rail) => rail.kind == kind)
+          .fold<int>(0, (count, rail) => count + rail.items.length);
+      _paginationDecision(
+        'projection-${row.name}',
+        '$_recommendationGeneration-$candidateCount-$visibleCount',
+        'event=rail_projection provider=${row.name} generation=$_recommendationGeneration candidateCount=$candidateCount visibleCount=$visibleCount filteredCount=${candidateCount - visibleCount}',
+      );
     }
     final hasRails = rails.isNotEmpty || hot.isNotEmpty;
     // 冷启动bootstrap尚未恢复历史时也先预留，不能等异步列表出现才加高。
@@ -1882,7 +2030,10 @@ class HomeHeroSession extends ChangeNotifier {
   /// 推荐撤掉。也不起周期定时器——只有用户回到首页时才检查。
   void _maybeRevalidate() {
     final now = _clock();
-    if (_metaCheckedAt != null && now.difference(_metaCheckedAt!) < _revalidateAfter) return;
+    if (_metaCheckedAt != null &&
+        now.difference(_metaCheckedAt!) < _revalidateAfter) {
+      return;
+    }
     _metaCheckedAt = now;
     _deferReadingText = true;
     _resumeMetaKey = '';
@@ -1900,6 +2051,8 @@ class HomeHeroSession extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _homeTmdb?.removeListener(_onHomeTmdbChanged);
+    _homeTmdb?.dispose();
     if (_listeningFeedback) {
       _listeningFeedback = false;
       _recommendationFeedback.removeListener(_onFeedbackChanged);
