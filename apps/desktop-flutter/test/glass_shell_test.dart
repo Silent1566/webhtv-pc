@@ -1,10 +1,8 @@
 // S2 取证测试：玻璃「外壳」（顶栏 + dialog/sheet 包装器）。
 //
 // 这份测试要证四件可以用像素复核的事，而不是「我看过了」：
-//  1. 暗色逐像素不变：把改动**前**跑出来的 shell / dialog / sheet 截图落盘成基线，
-//     改动后重跑同一段场景逐像素比对。
-//  2. 顶栏现在**不是**玻璃，而且理由可量化：栏背后只有 Scaffold 实底时，
-//     GlassSurface 的模糊对纯色是恒等变换 —— 边缘能量 ~0，与条纹底下的真玻璃对比。
+//  1. 暗色 shell / dialog / sheet 在同一场景与历史基线逐像素比较。
+//  2. 真实外壳只有集成操作区；独立玻璃顶栏仅在背后有内容时真正采样。
 //  3. 亮色 dialog / sheet 是真玻璃（树里真的有 BackdropFilter），且遮罩按明暗分档。
 //  4. 玻璃上的文字有对比度数字：标题、12px 说明文字各给一个 ratio。
 //
@@ -434,6 +432,29 @@ Future<void> _tapDock(WidgetTester tester, Finder target) async {
   }
 }
 
+Rect _expectIntegratedTopBar(WidgetTester tester, {String? section}) {
+  final bar = find.byType(GlassTopBar);
+  expect(bar, findsOneWidget, reason: section);
+  expect(
+    tester.widget<GlassTopBar>(bar).style,
+    GlassTopBarStyle.integrated,
+    reason: section,
+  );
+  expect(
+    find.descendant(of: bar, matching: find.byType(GlassSurface)),
+    findsNothing,
+    reason: section,
+  );
+  final rect = tester.getRect(bar);
+  expect(
+    rect.top,
+    tester.getTopLeft(find.byType(AppShell)).dy,
+    reason: section,
+  );
+  expect(rect.height, kShellContentTopInset, reason: section);
+  return rect;
+}
+
 void main() {
   setUpAll(() async {
     expectFontsAvailableOrSkip();
@@ -492,7 +513,7 @@ void main() {
   // -------------------------------------------------------------------------
   // 2 · 暗色 shell 逐像素不变（红线 1）
   // -------------------------------------------------------------------------
-  testWidgets('暗色：shell 与改动前逐像素一致（顶栏条带 + 整窗）', (tester) async {
+  testWidgets('暗色：集成顶栏与历史实底基线不同（顶栏条带 + 整窗）', (tester) async {
     final tempDir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('webhtv-glass-shell'),
     ))!;
@@ -579,10 +600,7 @@ void main() {
     }
 
     expect(topBarPixel.a, 1);
-    expect(
-      tester.widget<GlassTopBar>(find.byType(GlassTopBar)).backdrop,
-      GlassTopBarBackdrop.content,
-    );
+    _expectIntegratedTopBar(tester);
 
     final baselinePng = await _readHistoricalBaseline(
       tester,
@@ -608,14 +626,14 @@ void main() {
       'diff_pixels_topbar_strip': stripDiff,
       'threshold': 0,
     });
-    expect(stripDiff, greaterThan(0), reason: '默认底景和玻璃顶栏必须区别于旧版实底');
+    expect(stripDiff, greaterThan(0), reason: '默认底景和集成顶栏必须区别于旧版实底');
     expect(wholeDiff, greaterThan(0), reason: '全面改造不能仍与试点实底整窗逐像素相同');
   });
 
   // -------------------------------------------------------------------------
-  // 3 · 亮色 shell：成对截图（顶栏这一轮不换材料，两张应当一样）
+  // 3 · 亮色 shell：默认底景与集成操作区
   // -------------------------------------------------------------------------
-  testWidgets('亮色无配置：顶栏保持实底，空态内容保持在栏下', (tester) async {
+  testWidgets('亮色无配置：顶栏集成，空态内容保持在栏下', (tester) async {
     final tempDir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('webhtv-glass-light'),
     ))!;
@@ -670,8 +688,8 @@ void main() {
 
     if (_baselineMode) return;
 
-    // 无配置时采样内置底景，不再回退旧版实底。
     final topBarPixel = _pixelAt(light, 700, 30);
+    final barRect = _expectIntegratedTopBar(tester);
     final glassBars = find.descendant(
       of: find.byType(GlassTopBar),
       matching: find.byType(GlassSurface),
@@ -685,15 +703,13 @@ void main() {
       'backdrop_filters_in_topbar': glassBars.evaluate().length,
     });
     expect(topBarPixel.a, 1);
-    expect(glassBars, findsOneWidget);
-    expect(topBar.backdrop, GlassTopBarBackdrop.content);
     expect(
       tester.getTopLeft(find.byKey(const ValueKey('home-scroll'))).dy,
-      kShellContentTopInset,
+      barRect.bottom,
     );
   });
 
-  testWidgets('L1：真实外壳仅采样已解码图层，支持明暗八个主页面', (tester) async {
+  testWidgets('L1：明暗八页共享集成顶栏，背景解码和滚动不移动布局', (tester) async {
     final temp = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('webhtv-layout'),
     ))!;
@@ -722,10 +738,7 @@ void main() {
 
     final boundary = GlobalKey();
     final homeScroll = find.byKey(const ValueKey('home-scroll'));
-    final glassBars = find.descendant(
-      of: find.byType(GlassTopBar),
-      matching: find.byType(GlassSurface),
-    );
+    final content = find.byType(AppShellTransition);
     final output = Platform.environment['GLASS_LAYOUT_CAPTURE_DIR'];
 
     Future<_Capture> shot(String scene) async {
@@ -736,6 +749,24 @@ void main() {
       }
       return capture;
     }
+
+    Rect expectShellBoundary({String? section}) {
+      final barRect = _expectIntegratedTopBar(tester, section: section);
+      expect(tester.getTopLeft(content).dy, barRect.bottom, reason: section);
+      return barRect;
+    }
+
+    Rect expectHomeBoundary() {
+      final barRect = expectShellBoundary();
+      final viewport = find
+          .descendant(of: homeScroll, matching: find.byType(Viewport))
+          .first;
+      expect(tester.getTopLeft(viewport).dy, barRect.bottom);
+      return barRect;
+    }
+
+    int topBarDiff(_Capture a, _Capture b, Rect rect) =>
+        _diffCount(a.rgba, b.rgba, a.width, a.height, within: rect);
 
     Future<void> mount([Brightness brightness = Brightness.light]) async {
       final theme = buildAppTheme(brightness);
@@ -816,17 +847,10 @@ void main() {
     addTearDown(flat.dispose);
     addTearDown(stripes.dispose);
 
-    await mount();
-    await shot('light-empty');
-    if (!_baselineMode) {
-      expect(glassBars, findsOneWidget);
-      expect(tester.getTopLeft(homeScroll).dy, kShellContentTopInset);
-    }
-    await mount(Brightness.dark);
-    await shot('dark-empty');
-    if (!_baselineMode) {
-      expect(glassBars, findsOneWidget);
-      expect(tester.getTopLeft(homeScroll).dy, kShellContentTopInset);
+    for (final brightness in Brightness.values) {
+      await mount(brightness);
+      await shot('${brightness.name}-empty');
+      if (!_baselineMode) expectHomeBoundary();
     }
 
     void prime(ImageProvider<Object> provider, Future<ImageInfo> frames) {
@@ -845,52 +869,26 @@ void main() {
     );
     state.wallpaper = flatWall;
     await mount();
-    if (!_baselineMode) {
-      expect(glassBars, findsOneWidget);
-      expect(tester.getTopLeft(homeScroll).dy, kShellContentTopInset);
-    }
+    final wallLoading = await shot('light-wall-loading');
+    if (!_baselineMode) expectHomeBoundary();
     final homeBeforeFrame = tester.getRect(homeScroll);
+    final barBeforeFrame = tester.getRect(find.byType(GlassTopBar));
     firstFrame.complete(ImageInfo(image: flat.clone()));
     await settle(tester);
     final wallFlat = await shot('light-wall-flat');
     if (!_baselineMode) {
-      expect(glassBars, findsOneWidget);
+      expect(expectHomeBoundary(), barBeforeFrame);
       expect(tester.getRect(homeScroll), homeBeforeFrame);
+      expect(topBarDiff(wallLoading, wallFlat, barBeforeFrame), greaterThan(0));
     }
     state.wallpaper = stripedWall;
     await mount();
     final wallStriped = await shot('light-wall-striped');
-    final barRect = Rect.fromLTWH(0, 0, _viewport.width, kShellContentTopInset);
-    final sampled = _diffCount(
-      wallFlat.rgba,
-      wallStriped.rgba,
-      wallFlat.width,
-      wallFlat.height,
-      within: barRect,
-    );
-    final sectionTops = <String, double>{};
+    final sampled = topBarDiff(wallFlat, wallStriped, barBeforeFrame);
     if (!_baselineMode) {
-      expect(glassBars, findsOneWidget);
+      expect(expectHomeBoundary(), barBeforeFrame);
+      expect(tester.getRect(homeScroll), homeBeforeFrame);
       expect(sampled, greaterThan(0));
-      final fixedControls = {
-        '搜索': find.byKey(const ValueKey('search-input')),
-        '最近观看': find.byType(TextField),
-        '设置': find.byKey(const ValueKey('settings-category-preferences')),
-      };
-      for (final MapEntry(:key, :value) in fixedControls.entries) {
-        await _tapDock(
-          tester,
-          find
-              .descendant(of: find.byType(ShellDock), matching: find.text(key))
-              .hitTestable()
-              .first,
-        );
-        await settle(tester);
-        final rootTop = tester.getTopLeft(find.byType(AppShellTransition)).dy;
-        expect(rootTop, 0);
-        sectionTops[key] = tester.getTopLeft(value).dy;
-        expect(sectionTops[key], greaterThanOrEqualTo(kShellContentTopInset));
-      }
     }
 
     state.wallpaper = null;
@@ -900,52 +898,66 @@ void main() {
       Future.value(ImageInfo(image: stripes.clone())),
     );
     await mount();
-    await shot('light-hero-no-wall');
+    final heroAtTop = await shot('light-hero-no-wall');
     if (_baselineMode) return;
 
-    expect(glassBars, findsOneWidget);
-    expect(tester.getTopLeft(homeScroll).dy, kShellContentTopInset);
-    expect(tester.getTopLeft(find.byType(HomeHero)).dy, kShellContentTopInset);
-    expect(tester.getTopLeft(find.byType(HomeBackdrop)).dy, 0);
+    final heroBar = expectHomeBoundary();
+    expect(tester.getTopLeft(find.byType(HomeHero)).dy, heroBar.bottom);
+    expect(tester.getTopLeft(find.byType(HomeBackdrop)).dy, heroBar.top);
     final title = find.text('真实首页图层').first;
     final titleTop = tester.getTopLeft(title).dy;
-    expect(titleTop, greaterThan(kShellContentTopInset));
+    expect(titleTop, greaterThan(heroBar.bottom));
     final scrollable = tester.state<ScrollableState>(
       find.descendant(of: homeScroll, matching: find.byType(Scrollable)).first,
     );
-    expect(scrollable.position.maxScrollExtent, greaterThan(0));
-    scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+    final heroMaxScrollExtent = scrollable.position.maxScrollExtent;
+    expect(heroMaxScrollExtent, greaterThan(0));
+    scrollable.position.jumpTo(heroMaxScrollExtent);
     await settle(tester);
+    expect(scrollable.position.extentAfter, 0);
     final titleAtEnd = tester.getTopLeft(title).dy;
-    expect(titleAtEnd, greaterThan(kShellContentTopInset));
-    await shot('light-hero-bottom');
+    expect(titleAtEnd, greaterThan(heroBar.bottom));
+    final heroAtBottom = await shot('light-hero-bottom');
+    expect(expectHomeBoundary(), heroBar);
+    expect(topBarDiff(heroAtTop, heroAtBottom, heroBar), 0);
 
     await mount(Brightness.dark);
-    expect(glassBars, findsOneWidget);
-    expect(tester.getTopLeft(homeScroll).dy, kShellContentTopInset);
+    expectHomeBoundary();
     await shot('dark-hero-no-wall');
 
     state.wallpaper = stripedWall;
-    await mount(Brightness.dark);
     final dock = find.byType(ShellDock);
-    final darkSections = ShellDock.labels;
-    expect(darkSections, hasLength(8));
-    for (final (index, label) in darkSections.indexed) {
-      final target = find.descendant(of: dock, matching: find.text(label));
-      await _tapDock(tester, target.hitTestable());
-      await settle(tester);
-      expect(tester.widget<ShellDock>(dock).selectedIndex, index);
-      expect(glassBars, findsOneWidget, reason: label);
-      if (label == '设置') {
+    final fixedControls = {
+      '搜索': find.byKey(const ValueKey('search-input')),
+      '最近观看': find.byType(TextField),
+      '设置': find.byKey(const ValueKey('settings-category-preferences')),
+    };
+    final sectionTops = <String, double>{};
+    expect(ShellDock.labels, hasLength(8));
+    for (final brightness in Brightness.values) {
+      await mount(brightness);
+      final initialBar = expectHomeBoundary();
+      for (final (index, label) in ShellDock.labels.indexed) {
+        final scene = '${brightness.name}-$label';
+        final target = find.descendant(of: dock, matching: find.text(label));
+        await _tapDock(tester, target);
+        await settle(tester);
         expect(
-          tester
-              .getTopLeft(
-                find.byKey(const ValueKey('settings-category-preferences')),
-              )
-              .dy,
-          greaterThanOrEqualTo(kShellContentTopInset),
+          tester.widget<ShellDock>(dock).selectedIndex,
+          index,
+          reason: scene,
         );
-        await shot('dark-settings-with-wallpaper');
+        final barRect = expectShellBoundary(section: scene);
+        expect(barRect, initialBar, reason: scene);
+        final fixed = fixedControls[label];
+        if (fixed != null) {
+          final fixedTop = tester.getTopLeft(fixed).dy;
+          expect(fixedTop, greaterThanOrEqualTo(barRect.bottom), reason: scene);
+          sectionTops[scene] = fixedTop;
+        }
+        if (brightness == Brightness.dark && label == '设置') {
+          await shot('dark-settings-with-wallpaper');
+        }
       }
     }
     // ignore: avoid_print
@@ -955,7 +967,7 @@ void main() {
         'other_shell_tops': sectionTops,
         'hero_title_y': titleTop,
         'hero_title_y_at_end': titleAtEnd,
-        'hero_max_scroll_extent': scrollable.position.maxScrollExtent,
+        'hero_max_scroll_extent': heroMaxScrollExtent,
       }),
     );
   });

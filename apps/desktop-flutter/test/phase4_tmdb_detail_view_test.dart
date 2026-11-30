@@ -10,13 +10,18 @@
 /// 纯逻辑部分见 `phase4_tmdb_detail_model_test.dart`；本文件只锁 UI 行为。
 library;
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:webhtv_pc/core/episode_range.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/core/tmdb_media.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
 
 const String _imageBase = 'https://images.tmdb.org/t/p/w342';
@@ -148,10 +153,42 @@ Future<void> _scrollTo(WidgetTester tester, Finder target) async {
 }
 
 Widget _host(Widget child) => MaterialApp(
-  home: Scaffold(
-    body: SingleChildScrollView(child: child),
-  ),
+  home: Scaffold(body: SingleChildScrollView(child: child)),
 );
+
+Future<List<Color>> _samplePixels(
+  WidgetTester tester,
+  Finder scene,
+  List<Offset> points,
+) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(scene);
+  final origin = tester.getTopLeft(scene);
+  return (await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final pixels = (await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      ))!;
+      return points.map((point) {
+        final local = point - origin;
+        final index = (local.dy.floor() * image.width + local.dx.floor()) * 4;
+        return Color.fromARGB(
+          pixels.getUint8(index + 3),
+          pixels.getUint8(index),
+          pixels.getUint8(index + 1),
+          pixels.getUint8(index + 2),
+        );
+      }).toList();
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
+double _contrast(Color a, Color b) {
+  final luminances = [a.computeLuminance(), b.computeLuminance()]..sort();
+  return (luminances.last + .05) / (luminances.first + .05);
+}
 
 /// 取某个 key 对应的 [PosterImage] 的 URL（证明「真的渲染了图片」）。
 ///
@@ -180,7 +217,9 @@ void main() {
       final data = _data();
       expect(data.backdropUrls.length, greaterThan(1), reason: '前置：多张背景图');
 
-      await tester.pumpWidget(_host(TmdbBackdropSlideshow(urls: data.backdropUrls)));
+      await tester.pumpWidget(
+        _host(TmdbBackdropSlideshow(urls: data.backdropUrls)),
+      );
       await tester.pump();
 
       expect(
@@ -251,11 +290,7 @@ void main() {
         matching: find.byType(Image),
         matchRoot: true,
       );
-      expect(
-        images,
-        findsOneWidget,
-        reason: '只应有一层图：叠层方案会在交界处留下消不掉的竖直硬边',
-      );
+      expect(images, findsOneWidget, reason: '只应有一层图：叠层方案会在交界处留下消不掉的竖直硬边');
       expect(
         tester.widget<Image>(images.first).fit,
         BoxFit.cover,
@@ -290,6 +325,54 @@ void main() {
   });
 
   group('头部信息（用户反馈 2：海报 / 导演 / 其他信息）', () {
+    for (final brightness in Brightness.values) {
+      testWidgets(
+        'platform and metadata tags protect small text in $brightness',
+        (tester) async {
+          final theme = buildAppTheme(brightness);
+          final scheme = theme.colorScheme;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: theme,
+              home: const Scaffold(
+                body: TmdbDetailHeader(
+                  height: 400,
+                  paintImage: false,
+                  data: TmdbDetailData(
+                    title: '示例作品',
+                    releaseDate: '2024-03-01',
+                    runtime: 45,
+                    genres: ['剧情'],
+                  ),
+                  platformLabel: 'CCTV-8 / 优酷',
+                ),
+              ),
+            ),
+          );
+          for (final name in ['platform', 'year', 'runtime', 'genres']) {
+            final chip = find.byKey(ValueKey('tmdb-detail-$name'));
+            final decoration =
+                tester.widget<Container>(chip).decoration! as BoxDecoration;
+            final fill = decoration.color!;
+            expect(fill, scheme.surfaceContainerHighest, reason: name);
+            expect(fill, isNot(scheme.primaryContainer));
+            final label = tester.widget<Text>(
+              find.descendant(of: chip, matching: find.byType(Text)),
+            );
+            final ink = label.style!.color!;
+            expect(ink, scheme.onSurface);
+            for (final artwork in [Colors.black, Colors.white]) {
+              expect(
+                _contrast(ink, Color.alphaBlend(fill, artwork)),
+                greaterThanOrEqualTo(4.5),
+                reason: name,
+              );
+            }
+          }
+        },
+      );
+    }
+
     testWidgets('渲染海报、标题、语言标签、评分、时长、季集数、类型', (tester) async {
       await tester.pumpWidget(
         _host(
@@ -341,25 +424,25 @@ void main() {
       await tester.pump();
 
       expect(
-        _posterUrlOf(
-          tester,
-          const ValueKey('tmdb-episode-card-线路一-still-1'),
-        ),
+        _posterUrlOf(tester, const ValueKey('tmdb-episode-card-线路一-still-1')),
         '$_imageBase/s1e1.jpg',
         reason: '每集必须有对应的剧照图片',
       );
       expect(
-        _posterUrlOf(
-          tester,
-          const ValueKey('tmdb-episode-card-线路一-still-2'),
-        ),
+        _posterUrlOf(tester, const ValueKey('tmdb-episode-card-线路一-still-2')),
         '$_imageBase/s1e2.jpg',
       );
       expect(find.text('S1E1'), findsOneWidget);
       expect(find.text('E1 开端'), findsOneWidget);
       expect(find.textContaining('2024-03-01'), findsOneWidget);
-      expect(find.byKey(const ValueKey('tmdb-episode-card-线路一-0')), findsOneWidget);
-      expect(find.byKey(const ValueKey('tmdb-episode-card-线路一-1')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('tmdb-episode-card-线路一-0')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('tmdb-episode-card-线路一-1')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('点击卡片回调携带渲染下标（保证点哪集播哪集）', (tester) async {
@@ -391,9 +474,7 @@ void main() {
           const SizedBox(
             width: 600,
             child: TmdbEpisodeStrip(
-              cards: [
-                TmdbEpisodeCard(number: 1, title: '第1集'),
-              ],
+              cards: [TmdbEpisodeCard(number: 1, title: '第1集')],
             ),
           ),
         ),
@@ -443,9 +524,7 @@ void main() {
     testWidgets('点击第 N 张打开查看器并定位到第 N 张，可翻页', (tester) async {
       final data = _data();
       await tester.pumpWidget(
-        _host(
-          SizedBox(width: 1200, child: TmdbDetailSections(data: data)),
-        ),
+        _host(SizedBox(width: 1200, child: TmdbDetailSections(data: data))),
       );
       await tester.pump();
 
@@ -536,9 +615,7 @@ void main() {
       );
       await _scrollTo(tester, section);
       expect(section, findsOneWidget);
-      final entry = find.byKey(
-        const ValueKey('tmdb-recommendation-movie:550'),
-      );
+      final entry = find.byKey(const ValueKey('tmdb-recommendation-movie:550'));
       await _scrollTo(tester, entry);
       await tester.tap(entry);
       expect(tapped?.tmdbId, 550);
@@ -573,9 +650,7 @@ void main() {
     testWidgets('查看器支持左右方向键翻页与 Esc 关闭', (tester) async {
       final data = _data();
       await tester.pumpWidget(
-        _host(
-          SizedBox(width: 1200, child: TmdbDetailSections(data: data)),
-        ),
+        _host(SizedBox(width: 1200, child: TmdbDetailSections(data: data))),
       );
       await tester.pump();
       await _scrollTo(
@@ -614,10 +689,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: SizedBox(
-              width: 900,
-              child: TmdbDetailHeader(data: _data()),
-            ),
+            body: SizedBox(width: 900, child: TmdbDetailHeader(data: _data())),
           ),
         ),
       );
@@ -804,6 +876,151 @@ void main() {
     });
   });
 
+  for (final brightness in Brightness.values) {
+    testWidgets('detail choices retain artwork and selection in $brightness', (
+      tester,
+    ) async {
+      final theme = buildAppTheme(brightness);
+      final scheme = theme.colorScheme;
+      final artwork = brightness == Brightness.dark
+          ? Colors.white
+          : Colors.black;
+      const sceneKey = ValueKey('choice-test-scene');
+      const lines = [
+        VodPlayLine(flag: 'primary', episodes: []),
+        VodPlayLine(flag: 'backup', episodes: []),
+      ];
+      const ranges = [
+        EpisodeRange(label: '01', start: 0, end: 1, selected: true),
+        EpisodeRange(label: '02', start: 1, end: 2, selected: false),
+      ];
+      var activeLine = lines.first.flag;
+      var activeRange = 0;
+      var enabled = true;
+      late StateSetter update;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: RepaintBoundary(
+              key: sceneKey,
+              child: ColoredBox(
+                color: artwork,
+                child: StatefulBuilder(
+                  builder: (context, setState) {
+                    update = setState;
+                    return Column(
+                      children: [
+                        TmdbLineSelector(
+                          lines: lines,
+                          selectedFlag: activeLine,
+                          onChanged: enabled
+                              ? (line) => setState(() => activeLine = line.flag)
+                              : null,
+                        ),
+                        TmdbEpisodeStrip(
+                          cards: const [
+                            TmdbEpisodeCard(number: 1, title: 'One'),
+                            TmdbEpisodeCard(number: 2, title: 'Two'),
+                          ],
+                          ranges: ranges,
+                          rangeIndex: activeRange,
+                          onRangeChanged: enabled
+                              ? (index) => setState(() => activeRange = index)
+                              : null,
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scene = find.byKey(sceneKey);
+      final line = find.byKey(const ValueKey('tmdb-line-primary'));
+      final backup = find.byKey(const ValueKey('tmdb-line-backup'));
+      final first = find.byKey(const ValueKey('tmdb-episode-card-range-0'));
+      final second = find.byKey(const ValueKey('tmdb-episode-card-range-1'));
+      Finder inkOf(Finder chip) =>
+          find.descendant(of: chip, matching: find.byType(Ink));
+      Offset interior(Finder chip) {
+        final bounds = tester.getRect(inkOf(chip));
+        return Offset(bounds.center.dx, bounds.top + 4);
+      }
+
+      BorderSide edge(Finder chip) =>
+          ((tester.widget<Ink>(inkOf(chip)).decoration! as ShapeDecoration)
+                      .shape
+                  as OutlinedBorder)
+              .side;
+      bool selected(Finder chip) => tester.widget<ChoiceChip>(chip).selected;
+
+      final inactive = [backup, second];
+      final active = [line, first];
+      final pixels = await _samplePixels(tester, scene, [
+        ...inactive.map(interior),
+        ...active.map(interior),
+      ]);
+      final unfocused = pixels[2];
+      final neutral = Color.alphaBlend(
+        scheme.surface.withValues(
+          alpha: brightness == Brightness.dark ? .76 : .88,
+        ),
+        artwork,
+      );
+      for (final pixel in pixels.take(inactive.length)) {
+        expect(pixel.r, closeTo(neutral.r, .015));
+        expect(pixel.g, closeTo(neutral.g, .015));
+        expect(pixel.b, closeTo(neutral.b, .015));
+      }
+      for (final (index, chip) in [...inactive, ...active].indexed) {
+        final isActive = index >= inactive.length;
+        expect(selected(chip), isActive);
+        final label = tester.element(
+          find.descendant(of: chip, matching: find.byType(Text)),
+        );
+        final ink = DefaultTextStyle.of(label).style.color!;
+        expect(ink, scheme.onSurface);
+        expect(_contrast(ink, pixels[index]), greaterThanOrEqualTo(4.5));
+        if (isActive) {
+          expect(edge(chip).style, BorderStyle.solid);
+          expect(edge(chip).color, scheme.primary);
+          expect(_contrast(edge(chip).color, pixels[index]), greaterThan(3));
+        } else {
+          expect(edge(chip), BorderSide.none);
+        }
+      }
+      expect(tester.getSize(second).height, 32);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(Focus.of(tester.element(inkOf(line))).hasPrimaryFocus, isTrue);
+      final focused = await _samplePixels(tester, scene, [interior(line)]);
+      expect(focused.single, isNot(unfocused), reason: 'visible focus ink');
+
+      await tester.tap(backup);
+      await tester.tap(second);
+      await tester.pumpAndSettle();
+      expect(selected(backup), isTrue);
+      expect(selected(second), isTrue);
+      expect(find.byKey(const ValueKey('tmdb-episode-card-1')), findsOneWidget);
+
+      update(() => enabled = false);
+      await tester.pumpAndSettle();
+      expect(selected(backup), isTrue);
+      expect(selected(second), isTrue);
+      expect(edge(backup).style, BorderStyle.solid);
+      expect(edge(backup).color, isNot(scheme.primary));
+      expect(edge(line), BorderSide.none);
+      expect(tester.widget<ChoiceChip>(backup).onSelected, isNull);
+      expect(tester.widget<ChoiceChip>(second).onSelected, isNull);
+    });
+  }
+
   group('剧集区块头（`04` §3.1 ⑤：正序倒序 / 列表网格）', () {
     testWidgets('显示集数与线路名，切换按钮回调生效', (tester) async {
       var reversedToggles = 0;
@@ -914,15 +1131,9 @@ void main() {
         ),
       );
       await tester.pump();
-      await _scrollTo(
-        tester,
-        find.byKey(const ValueKey('tmdb-section-crew')),
-      );
+      await _scrollTo(tester, find.byKey(const ValueKey('tmdb-section-crew')));
 
-      expect(
-        find.byKey(const ValueKey('tmdb-section-crew')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('tmdb-section-crew')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('tmdb-crew-wall')),
         findsOneWidget,
@@ -948,7 +1159,9 @@ void main() {
         mediaType: TmdbMediaType.movie,
       );
       await tester.pumpWidget(
-        _host(const SizedBox(width: 1200, child: TmdbDetailSections(data: bare))),
+        _host(
+          const SizedBox(width: 1200, child: TmdbDetailSections(data: bare)),
+        ),
       );
       await tester.pump();
       expect(find.byKey(const ValueKey('tmdb-section-photos')), findsNothing);

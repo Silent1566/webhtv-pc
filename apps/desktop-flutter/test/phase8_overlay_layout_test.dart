@@ -22,11 +22,13 @@ PlayerControlOverlay buildOverlay({
     SizedBox(width: 48, height: 40, key: ValueKey('action')),
   ],
   List<PlayerButtonGroup> actionGroups = const [PlayerButtonGroup.transport],
+  Widget? extraRow,
 }) => PlayerControlOverlay(
   topBar: topBar ?? const SizedBox(height: 56, key: ValueKey('top')),
   progressRow: progressRow,
   actionButtons: actionButtons,
   actionGroups: actionGroups,
+  extraRow: extraRow,
 );
 
 /// 取一条纱的渐变，用于断言颜色与朝向。
@@ -242,39 +244,52 @@ void main() {
   });
 
   group('渐变纱（design/01 §4.3）', () {
-    testWidgets('两条纱：位置、朝向、不透明度、颜色都精确', (tester) async {
-      await tester.pumpWidget(wrap(buildOverlay()));
-      final scrims = find.byType(PlayerOverlayScrim);
-      expect(scrims, findsNWidgets(2), reason: '顶栏一条 + 底栏一条');
+    testWidgets('两栏渐变贴合实际高度，浅画面上也保留对比度', (tester) async {
+      Future<void> verify({Widget? extraRow}) async {
+        await tester.pumpWidget(wrap(buildOverlay(extraRow: extraRow)));
+        final scrims = find.byType(PlayerOverlayScrim);
+        expect(scrims, findsNWidgets(2));
+        final top = tester.getRect(scrims.at(0));
+        final bottom = tester.getRect(scrims.at(1));
+        final topBar = tester.getRect(find.byKey(const ValueKey('top')));
+        final firstBottomChild = extraRow == null
+            ? find.byKey(const ValueKey('progress'))
+            : find.byWidget(extraRow);
+        final contentTop = tester.getTopLeft(firstBottomChild).dy - AppSpace.sm;
+        expect(top.top, 0);
+        expect(top.bottom, topBar.bottom + AppSpace.xl);
+        expect(bottom.top, contentTop - AppSpace.xl);
+        expect(bottom.bottom, viewport.height);
+        expect(top.width, viewport.width);
+        expect(bottom.width, viewport.width);
+        for (final (index, rect, align, end) in [
+          (0, top, Alignment.topCenter, Alignment.bottomCenter),
+          (1, bottom, Alignment.bottomCenter, Alignment.topCenter),
+        ]) {
+          final gradient = gradientOf(tester, scrims.at(index));
+          expect(gradient.begin, align);
+          expect(gradient.end, end);
+          expect(gradient.stops, [
+            0,
+            (rect.height - AppSpace.xl) / rect.height,
+            1,
+          ]);
+          expect(gradient.colors.last.a, 0);
+          final inner = gradient.colors[1];
+          expect(gradient.colors.first.a, greaterThan(inner.a));
+          for (final frame in [Colors.black, Colors.white]) {
+            final background = Color.alphaBlend(
+              inner,
+              frame,
+            ).computeLuminance();
+            final ink = AppPalette.nightInkMuted.computeLuminance();
+            expect((ink + .05) / (background + .05), greaterThanOrEqualTo(4.5));
+          }
+        }
+      }
 
-      // 顶栏纱：贴顶、高 120、从上往下渐隐、最浓处 0.72。
-      expect(tester.getRect(scrims.at(0)), const Rect.fromLTWH(0, 0, 800, 120));
-      final top = tester.widget<PlayerOverlayScrim>(scrims.at(0));
-      expect(top.opacity, 0.72);
-      expect(top.alignment, Alignment.topCenter);
-      final topGradient = gradientOf(tester, scrims.at(0));
-      expect(topGradient.begin, Alignment.topCenter);
-      expect(topGradient.end, Alignment.bottomCenter, reason: '顶栏纱向下渐隐');
-      expect(topGradient.colors, [
-        AppPalette.nightGround.withValues(alpha: 0.72),
-        AppPalette.nightGround.withValues(alpha: 0),
-      ]);
-
-      // 底栏纱：贴底、高 160、从下往上渐隐、最浓处 0.86（更高对比度）。
-      expect(
-        tester.getRect(scrims.at(1)),
-        const Rect.fromLTWH(0, 440, 800, 160),
-      );
-      final bottom = tester.widget<PlayerOverlayScrim>(scrims.at(1));
-      expect(bottom.opacity, 0.86);
-      expect(bottom.alignment, Alignment.bottomCenter);
-      final bottomGradient = gradientOf(tester, scrims.at(1));
-      expect(bottomGradient.begin, Alignment.bottomCenter);
-      expect(bottomGradient.end, Alignment.topCenter, reason: '底栏纱向上渐隐');
-      expect(bottomGradient.colors, [
-        AppPalette.nightGround.withValues(alpha: 0.86),
-        AppPalette.nightGround.withValues(alpha: 0),
-      ]);
+      await verify();
+      await verify(extraRow: const SizedBox(height: 64));
     });
   });
 
@@ -317,15 +332,19 @@ void main() {
       await tester.tapAt(const Offset(400, 300));
       expect(videoTaps, 1, reason: '浮层中部不得吃掉画面的点击');
 
-      // 顶栏纱（0..120）之下、顶栏（0..56）之外的区域同样要穿透。
-      await tester.tapAt(const Offset(400, 100));
-      expect(videoTaps, 2, reason: '纱不得吃掉画面的点击');
+      // 装饰延伸到控件外，但上下边缘都必须继续响应画面点击。
+      final scrims = find.byType(PlayerOverlayScrim);
+      final topFeather = tester.getRect(scrims.at(0)).bottom - AppSpace.sm;
+      final bottomFeather = tester.getRect(scrims.at(1)).top + AppSpace.sm;
+      await tester.tapAt(Offset(400, topFeather));
+      await tester.tapAt(Offset(400, bottomFeather));
+      expect(videoTaps, 3, reason: '纱不得吃掉画面的点击');
 
       // 反过来：浮层自己的按钮必须能点到（浮层没有被整体 IgnorePointer）。
       // 单个 48 宽按钮现在居中：左端 376，中心 376 + 24。
       await tester.tapAt(const Offset(376 + 24, 552 + 20));
       expect(buttonTaps, 1, reason: '动作行按钮必须可点');
-      expect(videoTaps, 2, reason: '按钮吃掉点击，画布不应再收到');
+      expect(videoTaps, 3, reason: '按钮吃掉点击，画布不应再收到');
     });
   });
 
@@ -546,7 +565,7 @@ void main() {
     });
   });
 
-  group('性能优先玻璃（无阴影、无视频滤镜）', () {
+  group('低成本边缘渐变（无阴影、无视频滤镜）', () {
     testWidgets('无阴影、无 elevation：任何 Material / 装饰盒都不例外', (tester) async {
       await tester.pumpWidget(
         wrap(
@@ -589,11 +608,9 @@ void main() {
         2,
         reason: '只保留可读性纱；共享玻璃壳不再绘制装饰高光',
       );
-      expect(find.byType(GlassPane), findsNWidgets(2));
-      for (final pane in tester.widgetList<GlassPane>(find.byType(GlassPane))) {
-        expect(pane.blurBackdrop, isFalse);
-      }
+      expect(find.byType(GlassPane), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byType(ImageFiltered), findsNothing);
       for (final decoration in decorations) {
         expect(
           decoration.boxShadow,

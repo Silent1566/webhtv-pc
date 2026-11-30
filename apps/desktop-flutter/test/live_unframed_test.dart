@@ -19,6 +19,7 @@ import 'package:webhtv_pc/ui/glass_widgets.dart';
 import 'package:webhtv_pc/ui/live_page.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_widgets.dart';
+import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
 
 import 'support/test_fonts.dart';
 
@@ -29,6 +30,7 @@ final _phase = Platform.environment['LIVE_UNFRAMED_PHASE'] ?? 'after';
 // Same in-memory service seams as live_page_interaction_test.dart.
 class _LiveService extends LiveService {
   Completer<LiveLoadResult>? pending;
+  List<LiveGroup> extraGroups = const [];
   int loads = 0;
 
   @override
@@ -51,6 +53,7 @@ class _LiveService extends LiveService {
               ),
             ],
           ),
+          ...extraGroups,
         ],
       ),
       latency: Duration.zero,
@@ -173,22 +176,25 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Future<void> importSource() => state.importConfig(
-    jsonEncode({
-      'sites': [
-        {
-          'key': 'fixture',
-          'name': 'fixture',
-          'type': 1,
-          'api': 'http://fixture/api',
-        },
-      ],
-      'lives': [
-        {'name': '源 A', 'type': 1, 'url': 'http://fixture/a.m3u'},
-      ],
-    }),
-    displayName: 'fixture',
-  );
+  Future<void> importSource({bool multipleSources = false}) =>
+      state.importConfig(
+        jsonEncode({
+          'sites': [
+            {
+              'key': 'fixture',
+              'name': 'fixture',
+              'type': 1,
+              'api': 'http://fixture/api',
+            },
+          ],
+          'lives': [
+            {'name': '源 A', 'type': 1, 'url': 'http://fixture/a.m3u'},
+            if (multipleSources)
+              {'name': '源 B', 'type': 1, 'url': 'http://fixture/b.m3u'},
+          ],
+        }),
+        displayName: 'fixture',
+      );
 
   Future<void> mount(
     WidgetTester tester, {
@@ -197,6 +203,7 @@ void main() {
     double scale = 1,
     bool settle = true,
     bool underlap = true,
+    bool withAppBackdrop = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -205,6 +212,11 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
     final theme = buildAppTheme(brightness);
+    final page = LivePage(
+      state: state,
+      shellUnderlap: underlap,
+      clock: () => DateTime.fromMillisecondsSinceEpoch(30000),
+    );
     await tester.pumpWidget(
       MaterialApp(
         theme: theme.copyWith(
@@ -227,12 +239,12 @@ void main() {
           ),
         ),
         home: Scaffold(
-          backgroundColor: theme.colorScheme.surface,
-          body: LivePage(
-            state: state,
-            shellUnderlap: underlap,
-            clock: () => DateTime.fromMillisecondsSinceEpoch(30000),
-          ),
+          backgroundColor: withAppBackdrop
+              ? Colors.transparent
+              : theme.colorScheme.surface,
+          body: withAppBackdrop
+              ? WallpaperBackdrop(url: null, builder: (_, _) => page)
+              : page,
         ),
       ),
     );
@@ -306,6 +318,95 @@ void main() {
     expect(find.text('已有节目'), findsOneWidget);
     _expectUnframed();
   });
+
+  testWidgets(
+    'live rows mark selection without fill and still paint keyboard focus',
+    (tester) async {
+      live.extraGroups = [
+        LiveGroup(
+          name: '分组 B',
+          channels: [
+            LiveChannel(name: '频道 B', group: '分组 B', urls: []),
+            LiveChannel(
+              name: '频道 C',
+              group: '分组 B',
+              urls: ['http://fixture/c'],
+            ),
+          ],
+        ),
+      ];
+      await importSource(multipleSources: true);
+      await mount(tester, withAppBackdrop: true);
+      final channels = find.byKey(const ValueKey('live-channel-list'));
+      Finder channelText(String name) =>
+          find.descendant(of: channels, matching: find.text(name));
+      Material channelMaterial(String name) => tester.widget<Material>(
+        find.ancestor(
+          of: channelText(name),
+          matching: find.byWidgetPredicate(
+            (w) => w is Material && w.child is InkWell,
+          ),
+        ),
+      );
+      ListTile tile(String text) =>
+          tester.widget<ListTile>(find.widgetWithText(ListTile, text));
+      final theme = Theme.of(tester.element(channels));
+      Text channelLabel(String name) => tester.widget<Text>(channelText(name));
+      final accent = theme.colorScheme.primary;
+      final loadedColor = channelMaterial('频道 A').color;
+      await tester.tap(find.byTooltip('详情与节目单 频道 A'));
+      await tester.pumpAndSettle();
+      await _capture(tester, 'loaded-rows-dark-1024x640-1x');
+      expect(loadedColor, Colors.transparent);
+      expect(find.byType(DefaultGlassBackdrop), findsOneWidget);
+      expect(channelMaterial('频道 A').color, Colors.transparent);
+      expect(channelLabel('频道 A').style?.color, accent);
+      expect(channelMaterial('频道 B').color, Colors.transparent);
+      expect(channelMaterial('频道 C').color, Colors.transparent);
+      expect(tile('源 A').selected, isTrue);
+      expect(tile('源 A').selectedTileColor, Colors.transparent);
+      expect(tile('源 A').selectedColor, accent);
+      expect(tile('源 B').selected, isFalse);
+      expect(tile('源 B').tileColor, Colors.transparent);
+      expect(tile('已有节目').selectedTileColor, Colors.transparent);
+
+      final manager = FocusManager.instance;
+      final previousStrategy = manager.highlightStrategy;
+      manager.highlightStrategy = FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(() => manager.highlightStrategy = previousStrategy);
+      final channelContext = tester.element(channelText('频道 B'));
+      final focus = Focus.of(channelContext);
+      focus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      // InkHighlight's fade quantizes alpha to a byte.
+      final focusColor = theme.focusColor;
+      expect(
+        Material.of(channelContext) as RenderObject,
+        paints..rect(color: focusColor.withAlpha((focusColor.a * 255).round())),
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(focus.hasPrimaryFocus, isTrue);
+      expect(channelMaterial('频道 A').color, Colors.transparent);
+      expect(channelMaterial('频道 B').color, Colors.transparent);
+      expect(channelLabel('频道 A').style?.color, isNot(accent));
+      expect(channelLabel('频道 B').style?.color, accent);
+      expect(find.text('频道 B'), findsNWidgets(2));
+
+      await tester.tap(find.byKey(const ValueKey('live-group-toggle')));
+      await tester.pumpAndSettle();
+      final activeGroup = tester.widget<ListTile>(
+        find.byKey(const ValueKey('live-group-1')),
+      );
+      expect(activeGroup.selected, isTrue);
+      expect(activeGroup.selectedTileColor, Colors.transparent);
+      expect(activeGroup.selectedColor, accent);
+      expect(tile('分组 A').selected, isFalse);
+      expect(tile('分组 A').tileColor, Colors.transparent);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('transparent materials preserve keyboard group and refresh', (
     tester,

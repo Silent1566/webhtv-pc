@@ -11,7 +11,10 @@
 /// 通知是"信息"，不是"警报"，两者的重量必须能一眼分开。
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'glass_dialog.dart' show glassSecondaryInkOf;
 import 'glass_widgets.dart';
@@ -91,7 +94,10 @@ class AppToastAction {
     required this.onPressed,
     this.icon,
     this.key,
+    this.dismissOnPressed = true,
   });
+
+  final bool dismissOnPressed;
 
   /// 按钮文字。
   final String label;
@@ -120,6 +126,8 @@ class AppToast {
     this.detail,
     this.kind = ToastKind.info,
     this.action,
+    this.secondaryActions = const [],
+    this.bottomClearance = 0,
     this.duration = kToastDefaultDuration,
     this.onDismiss,
   });
@@ -138,6 +146,10 @@ class AppToast {
 
   /// 可选动作按钮，渲染在正文与详情**之下**。
   final AppToastAction? action;
+  final List<AppToastAction> secondaryActions;
+
+  /// 底部浮层的避让距离，为 0 时保留通知宿主原有边距。
+  final double bottomClearance;
 
   /// 驻留时长；[Duration.zero] 表示**永不自动关闭**（这个契约独立于类型默认值，
   /// 调用方仍可用它把某条通知钉在屏幕上）。
@@ -160,9 +172,10 @@ class AppToast {
 /// 但把它放在一个独立的 [ChangeNotifier] 上，这样页面代码不必依赖 `AppState`。
 class ToastCenter extends ChangeNotifier {
   final List<AppToast> _toasts = <AppToast>[];
+  final _hiddenIds = <int>{};
   int _nextId = 1;
 
-  /// 当前可见的通知，**从旧到新**。
+  /// 当前栈中的通知（包含暂时隐藏的条目），**从旧到新**。
   ///
   /// 渲染时最后一个离底边最近（新的在下、旧的向上堆），所以顺序即堆叠顺序。
   List<AppToast> get toasts => List<AppToast>.unmodifiable(_toasts);
@@ -176,6 +189,8 @@ class ToastCenter extends ChangeNotifier {
     ToastKind kind = ToastKind.info,
     String? detail,
     AppToastAction? action,
+    List<AppToastAction> secondaryActions = const [],
+    double bottomClearance = 0,
     Duration? duration,
     VoidCallback? onDismiss,
   }) {
@@ -185,6 +200,8 @@ class ToastCenter extends ChangeNotifier {
       detail: detail,
       kind: kind,
       action: action,
+      secondaryActions: secondaryActions,
+      bottomClearance: bottomClearance,
       duration:
           duration ??
           (kind == ToastKind.error
@@ -195,7 +212,9 @@ class ToastCenter extends ChangeNotifier {
     _toasts.add(toast);
     final dropped = <AppToast>[];
     while (_toasts.length > kToastMaxVisible) {
-      dropped.add(_toasts.removeAt(0));
+      final oldest = _toasts.removeAt(0);
+      _hiddenIds.remove(oldest.id);
+      dropped.add(oldest);
     }
     notifyListeners();
     // 被挤出栈的那条：它在界面上已经不存在了，状态层的对应字段也必须收走，
@@ -206,6 +225,15 @@ class ToastCenter extends ChangeNotifier {
     return toast.id;
   }
 
+  /// 只暂时隐藏卡片，不移出队列、不重置倒计时，也不触发 onDismiss。
+  void setHidden(int id, bool hidden) {
+    if (!_toasts.any((toast) => toast.id == id)) return;
+    final changed = hidden ? _hiddenIds.add(id) : _hiddenIds.remove(id);
+    if (changed) notifyListeners();
+  }
+
+  bool _isHidden(int id) => _hiddenIds.contains(id);
+
   /// 关掉一条通知；会触发它自己的 [AppToast.onDismiss]。
   void dismiss(int id) => _remove(id, notifyDismissal: true);
 
@@ -214,6 +242,7 @@ class ToastCenter extends ChangeNotifier {
     if (_toasts.isEmpty) return;
     final closing = List<AppToast>.of(_toasts);
     _toasts.clear();
+    _hiddenIds.clear();
     notifyListeners();
     for (final toast in closing) {
       toast.onDismiss?.call();
@@ -226,6 +255,7 @@ class ToastCenter extends ChangeNotifier {
     final index = _toasts.indexWhere((toast) => toast.id == id);
     if (index < 0) return;
     final removed = _toasts.removeAt(index);
+    _hiddenIds.remove(id);
     notifyListeners();
     if (notifyDismissal) removed.onDismiss?.call();
   }
@@ -242,6 +272,8 @@ int showToast(
   ToastKind kind = ToastKind.info,
   String? detail,
   AppToastAction? action,
+  List<AppToastAction> secondaryActions = const [],
+  double bottomClearance = 0,
   Duration? duration,
   VoidCallback? onDismiss,
 }) {
@@ -250,6 +282,8 @@ int showToast(
     kind: kind,
     detail: detail,
     action: action,
+    secondaryActions: secondaryActions,
+    bottomClearance: bottomClearance,
     duration: duration,
     onDismiss: onDismiss,
   );
@@ -265,6 +299,45 @@ void dismissAllToasts() => toastCenter.dismissAll();
 // 渲染
 // ---------------------------------------------------------------------------
 
+/// 为 [ToastHost] 提供 Alt+N 入口；包住页面与通知宿主，不改变页面自己的 Tab 顺序。
+class ToastKeyboardScope extends StatefulWidget {
+  const ToastKeyboardScope({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<ToastKeyboardScope> createState() => _ToastKeyboardScopeState();
+}
+
+class _ToastKeyboardScopeState extends State<ToastKeyboardScope> {
+  static const _shortcut = SingleActivator(
+    LogicalKeyboardKey.keyN,
+    alt: true,
+    includeRepeats: false,
+  );
+
+  final _cards = <int, _ToastCardState>{};
+
+  KeyEventResult _onKeyEvent(FocusNode _, KeyEvent event) {
+    if (!_shortcut.accepts(event, HardwareKeyboard.instance)) {
+      return KeyEventResult.ignored;
+    }
+    for (final toast in toastCenter.toasts.reversed) {
+      if (_cards[toast.id]?._focusFirstControl() ?? false) {
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    onKeyEvent: _onKeyEvent,
+    child: widget.child,
+  );
+}
+
 /// 通知的渲染宿主。
 ///
 /// **全局只能挂一次**，且要挂在 `MaterialApp.builder` 那种位于 `Navigator` 之上
@@ -276,6 +349,25 @@ void dismissAllToasts() => toastCenter.dismissAll();
 class ToastHost extends StatelessWidget {
   const ToastHost({super.key});
 
+  Widget _buildCard(AppToast toast) {
+    final hidden = toastCenter._isHidden(toast.id);
+    return Offstage(
+      key: ValueKey(toast.id),
+      offstage: hidden,
+      child: ExcludeFocus(
+        excluding: hidden,
+        child: Padding(
+          padding: const EdgeInsets.only(top: AppSpace.sm),
+          child: _ToastCard(
+            key: ValueKey('app-toast-${toast.id}'),
+            toast: toast,
+            hidden: hidden,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -285,31 +377,26 @@ class ToastHost extends StatelessWidget {
         final toasts = toastCenter.toasts;
         if (toasts.isEmpty) return const SizedBox.shrink();
         final media = MediaQuery.of(context);
+        final bottomInset = toasts.fold(
+          kToastInset,
+          (inset, toast) => toastCenter._isHidden(toast.id)
+              ? inset
+              : math.max(inset, toast.bottomClearance),
+        );
         return Padding(
-          // 安全区叠在固定留白之上：窗口贴边时通知不能被任务栏切掉。
+          // 安全区叠在栈的留白之外：窗口贴边时通知不能被任务栏切掉。
           padding: EdgeInsets.fromLTRB(
             AppSpace.lg,
             AppSpace.lg,
             kToastInset + media.padding.right,
-            kToastInset + media.padding.bottom,
+            bottomInset + media.padding.bottom,
           ),
           child: Align(
             alignment: Alignment.bottomRight,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (final toast in toasts)
-                  Padding(
-                    padding: const EdgeInsets.only(top: AppSpace.sm),
-                    child: _ToastCard(
-                      // 必须按 id 打 key：丢弃最旧的一条时，若按位置复用 Element，
-                      // 倒计时控制器会跟着"位置"而不是"这条通知"，倒计时就错位了。
-                      key: ValueKey('app-toast-${toast.id}'),
-                      toast: toast,
-                    ),
-                  ),
-              ],
+              children: [for (final toast in toasts) _buildCard(toast)],
             ),
           ),
         );
@@ -319,9 +406,10 @@ class ToastHost extends StatelessWidget {
 }
 
 class _ToastCard extends StatefulWidget {
-  const _ToastCard({super.key, required this.toast});
+  const _ToastCard({super.key, required this.toast, required this.hidden});
 
   final AppToast toast;
+  final bool hidden;
 
   @override
   State<_ToastCard> createState() => _ToastCardState();
@@ -336,11 +424,18 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
   /// 三种类型现在都有正的默认时长，所以默认路径下 `null` 不会出现。
   AnimationController? _countdown;
 
+  final _firstControl = FocusNode(debugLabel: 'Toast first control');
+  _ToastKeyboardScopeState? _keyboardScope;
+  bool _mouseInside = false;
+  bool _keyboardActive = false;
   bool _exiting = false;
 
   @override
   void initState() {
     super.initState();
+    final scope = context.findAncestorStateOfType<_ToastKeyboardScopeState>();
+    _keyboardScope = scope;
+    scope?._cards[widget.toast.id] = this;
     _visual = AnimationController(
       vsync: this,
       duration: AppMotion.base,
@@ -365,7 +460,19 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
   }
 
   @override
+  void didUpdateWidget(covariant _ToastCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.hidden && widget.hidden) {
+      _mouseInside = false;
+      _keyboardActive = false;
+      _resumeCountdown();
+    }
+  }
+
+  @override
   void dispose() {
+    _keyboardScope?._cards.remove(widget.toast.id);
+    _firstControl.dispose();
     _countdown?.dispose();
     _curve.dispose();
     _visual.dispose();
@@ -378,12 +485,25 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
     }
   }
 
-  /// 悬停：暂停倒计时（进度条一起停，它们共用同一个控制器）。
-  void _pauseCountdown() => _countdown?.stop();
+  void _setMouseInside(bool inside) {
+    if (widget.hidden) return;
+    _mouseInside = inside;
+    if (inside) {
+      _countdown?.stop();
+    } else {
+      _resumeCountdown();
+    }
+  }
 
-  /// 离开：从停下的位置继续，剩余时间不变。
+  void _onFocusChange(bool hasFocus) {
+    if (hasFocus || !_keyboardActive) return;
+    _keyboardActive = false;
+    _resumeCountdown();
+  }
+
+  /// 鼠标和键盘都离开后接着走剩余时间，不重置倒计时。
   void _resumeCountdown() {
-    if (_exiting) return;
+    if (_exiting || _mouseInside || _keyboardActive) return;
     _countdown?.forward();
   }
 
@@ -397,11 +517,25 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
     toastCenter._remove(widget.toast.id, notifyDismissal: notifyDismissal);
   }
 
-  void _fireAction() {
-    final action = widget.toast.action;
-    if (action == null) return;
-    // 动作按钮不是"关掉它"：按 onDismiss 的约定，这条路径不触发回调。
-    _beginExit(notifyDismissal: false);
+  bool _focusFirstControl() {
+    if (_exiting ||
+        toastCenter._isHidden(widget.toast.id) ||
+        !_firstControl.canRequestFocus ||
+        _firstControl.context == null) {
+      return false;
+    }
+    _keyboardActive = true;
+    _countdown?.stop();
+    _firstControl.requestFocus();
+    return true;
+  }
+
+  void _fireAction(AppToastAction action) {
+    if (_exiting || toastCenter._isHidden(widget.toast.id)) return;
+    if (action.dismissOnPressed) {
+      // 动作按钮不是"关掉它"：按 onDismiss 的约定，这条路径不触发回调。
+      _beginExit(notifyDismissal: false);
+    }
     action.onPressed();
   }
 
@@ -410,6 +544,10 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final toast = widget.toast;
+    final primaryAction = toast.action;
+    final actions = [?primaryAction, ...toast.secondaryActions];
+    final showShortcutHint =
+        _keyboardScope != null && toast.secondaryActions.isNotEmpty;
     final isError = toast.kind == ToastKind.error;
     final semantic = context.semanticColors;
 
@@ -437,7 +575,27 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
       countdown == null ? AppSpace.md : AppSpace.sm,
     );
 
-    return FadeTransition(
+    TextButton actionButton(int index) {
+      final action = actions[index];
+      final color = index == 0 && primaryAction != null ? ink : muted;
+      return TextButton.icon(
+        key: action.key,
+        focusNode: index == 0 ? _firstControl : null,
+        onPressed: () => _fireAction(action),
+        icon: action.icon == null
+            ? null
+            : Icon(action.icon, size: AppSpace.lg, color: color),
+        label: Text(action.label),
+        style: TextButton.styleFrom(
+          foregroundColor: color,
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+          visualDensity: VisualDensity.compact,
+          textStyle: theme.textTheme.labelLarge,
+        ),
+      );
+    }
+
+    final card = FadeTransition(
       opacity: _curve,
       // 上浮入场：从下往上一点点，不做弹跳（AppMotion 的缓动本身是指数缓出）。
       child: SlideTransition(
@@ -446,11 +604,12 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
           end: Offset.zero,
         ).animate(_curve),
         child: MouseRegion(
-          onEnter: (_) => _pauseCountdown(),
-          onExit: (_) => _resumeCountdown(),
+          onEnter: (_) => _setMouseInside(true),
+          onExit: (_) => _setMouseInside(false),
           child: Semantics(
             container: true,
             liveRegion: true,
+            hint: showShortcutHint ? '按 Alt+N 聚焦最新通知' : null,
             child: SizedBox(
               width: kToastMaxWidth,
               child: GlassPane(
@@ -494,37 +653,43 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
                                   ],
                                   // 动作排在正文与详情之后：先把"怎么了"说完，
                                   // 再给"现在做什么"。
-                                  if (toast.action != null) ...[
+                                  if (actions.isNotEmpty) ...[
                                     const SizedBox(height: AppSpace.xs),
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: TextButton.icon(
-                                        key: toast.action!.key,
-                                        onPressed: _fireAction,
-                                        icon: toast.action!.icon == null
-                                            ? null
-                                            : Icon(
-                                                toast.action!.icon,
-                                                size: AppSpace.lg,
-                                                color: ink,
-                                              ),
-                                        label: Text(toast.action!.label),
-                                        style: TextButton.styleFrom(
-                                          foregroundColor: ink,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: AppSpace.sm,
-                                          ),
-                                          visualDensity: VisualDensity.compact,
-                                          textStyle: theme.textTheme.labelLarge,
+                                    if (actions.length == 1)
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: actionButton(0),
+                                      )
+                                    else
+                                      Wrap(
+                                        spacing: AppSpace.xs,
+                                        runSpacing: AppSpace.xs,
+                                        children: [
+                                          for (
+                                            var i = 0;
+                                            i < actions.length;
+                                            i++
+                                          )
+                                            actionButton(i),
+                                        ],
+                                      ),
+                                    if (showShortcutHint) ...[
+                                      const SizedBox(height: AppSpace.xs),
+                                      ExcludeSemantics(
+                                        child: Text(
+                                          'Alt+N 聚焦最新通知',
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(color: muted),
                                         ),
                                       ),
-                                    ),
+                                    ],
                                   ],
                                 ],
                               ),
                             ),
                             IconButton(
                               key: ValueKey('app-toast-close-${toast.id}'),
+                              focusNode: actions.isEmpty ? _firstControl : null,
                               // 这里**不能用 `tooltip:`**：宿主挂在 `MaterialApp.builder`
                               // 里、与 Navigator 平级，因此位于 Overlay **之外**，而
                               // `RawTooltip.build` 无条件断言 `debugCheckHasOverlay`——
@@ -559,6 +724,15 @@ class _ToastCardState extends State<_ToastCard> with TickerProviderStateMixin {
             ),
           ),
         ),
+      ),
+    );
+    if (_keyboardScope == null) return card;
+    return FocusTraversalGroup(
+      policy: WidgetOrderTraversalPolicy(),
+      child: Focus(
+        canRequestFocus: false,
+        onFocusChange: _onFocusChange,
+        child: card,
       ),
     );
   }

@@ -1,15 +1,9 @@
-/// 右下角浮动通知（`lib/ui/toast.dart`）的门禁。
-///
-/// 锁的是用户已经定下的四条行为，每一条单独都能被一种错误实现弄红：
-///
-/// - 自动关闭 vs 错误驻留更久：把 error 也按 info 的 15 秒处理，第 2 条红；
-/// - 悬停暂停：只做视觉上的 hover 效果而不 stop 控制器，第 3 条红；
-/// - 动作按钮在卡片里且能用：把动作放回页面侧，第 4 条红；
-/// - 透明区域不拦截点击：把宿主包成整屏不透明层，第 6 条红。
+/// 右下角浮动通知在生产挂载位置的行为回归。
 library;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 import 'package:webhtv_pc/ui/tokens.dart';
@@ -22,21 +16,38 @@ ValueKey<String> _toastKey(int id) => ValueKey<String>('app-toast-$id');
 ValueKey<String> _closeKey(int id) => ValueKey<String>('app-toast-close-$id');
 
 /// 挂一棵「页面 + 通知宿主」的树，和 `app.dart` 里的挂法一致。
-Future<void> _pumpHost(WidgetTester tester) async {
+Future<void> _pumpHost(
+  WidgetTester tester, {
+  Widget? page,
+  VoidCallback? onUnhandledAltN,
+}) async {
   _pageTaps = 0;
   await tester.pumpWidget(
     MaterialApp(
-      home: Stack(
-        fit: StackFit.expand,
-        children: [
+      builder: (context, child) => Focus(
+        canRequestFocus: false,
+        onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.keyN &&
+              HardwareKeyboard.instance.isAltPressed) {
+            onUnhandledAltN?.call();
+          }
+          return KeyEventResult.ignored;
+        },
+        child: ToastKeyboardScope(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [child ?? const SizedBox.shrink(), const ToastHost()],
+          ),
+        ),
+      ),
+      home:
+          page ??
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _pageTaps++,
             child: const ColoredBox(color: Color(0xFF101010)),
           ),
-          const ToastHost(),
-        ],
-      ),
     ),
   );
 }
@@ -56,6 +67,13 @@ Future<TestGesture> _mouseAt(WidgetTester tester, Offset at) async {
   await mouse.moveTo(at);
   await tester.pump();
   return mouse;
+}
+
+Future<void> _focusNewestToast(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  await tester.pump();
 }
 
 void main() {
@@ -155,15 +173,20 @@ void main() {
     );
   });
 
-  testWidgets('动作按钮渲染在通知内，点击即执行', (tester) async {
+  testWidgets('普通动作保留键，退场期间重复点击只执行一次', (tester) async {
     await _pumpHost(tester);
     var fired = 0;
     var dismissed = 0;
+    const actionKey = ValueKey('detail-swap-source');
     final id = showToast(
       '当前源已失效',
       kind: ToastKind.error,
       detail: '错误码：network',
-      action: AppToastAction(label: '换源', onPressed: () => fired++),
+      action: AppToastAction(
+        label: '换源',
+        key: actionKey,
+        onPressed: () => fired++,
+      ),
       onDismiss: () => dismissed++,
     );
     await _settleEntrance(tester);
@@ -171,13 +194,192 @@ void main() {
     expect(find.text('换源'), findsOneWidget);
     expect(find.text('错误码：network'), findsOneWidget);
 
-    await tester.tap(find.text('换源'));
+    final action = find.byKey(actionKey);
+    await tester.tap(action);
+    await tester.tap(action);
     await tester.pump();
     await tester.pumpAndSettle();
 
     expect(fired, 1);
     expect(find.byKey(_toastKey(id)), findsNothing);
     expect(dismissed, 0, reason: '动作按钮不是"关掉它"，不触发 onDismiss');
+  });
+
+  testWidgets('窄窗大字时动作换行且可用键盘和鼠标触发', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(280, 600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.textScaleFactorTestValue = 2;
+    addTearDown(dispatcher.clearTextScaleFactorTestValue);
+
+    var pageActivations = 0;
+    var unhandledAltN = 0;
+    await _pumpHost(
+      tester,
+      onUnhandledAltN: () => unhandledAltN++,
+      page: Center(
+        child: TextButton(
+          autofocus: true,
+          onPressed: () => pageActivations++,
+          child: const Text('页面按钮'),
+        ),
+      ),
+    );
+    await _focusNewestToast(tester);
+    expect(unhandledAltN, 1);
+    var oldDismissals = 0;
+    final oldId = showToast(
+      '旧通知',
+      duration: Duration.zero,
+      onDismiss: () => oldDismissals++,
+    );
+    const retryKey = ValueKey('toast-retry');
+    const logsKey = ValueKey('toast-logs');
+    const ignoreKey = ValueKey('toast-ignore');
+    var retries = 0;
+    var logOpens = 0;
+    var ignores = 0;
+    var dismissals = 0;
+    final id = showToast(
+      '启动失败',
+      kind: ToastKind.error,
+      duration: Duration.zero,
+      action: AppToastAction(
+        label: '重试',
+        icon: Icons.refresh,
+        key: retryKey,
+        onPressed: () => retries++,
+      ),
+      secondaryActions: [
+        AppToastAction(
+          label: '查看日志',
+          icon: Icons.article_outlined,
+          key: logsKey,
+          dismissOnPressed: false,
+          onPressed: () => logOpens++,
+        ),
+        AppToastAction(label: '忽略', key: ignoreKey, onPressed: () => ignores++),
+      ],
+      onDismiss: () => dismissals++,
+    );
+    await _settleEntrance(tester);
+
+    final retry = find.byKey(retryKey).hitTestable();
+    final logs = find.byKey(logsKey).hitTestable();
+    expect(retry, findsOneWidget);
+    expect(logs, findsOneWidget);
+    final shortcutHint = find.text('Alt+N 聚焦最新通知');
+    expect(shortcutHint, findsOneWidget);
+    final liveRegion = find.ancestor(
+      of: shortcutHint,
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.liveRegion == true,
+      ),
+    );
+    expect(
+      tester.getSemantics(liveRegion).getSemanticsData().hint,
+      '按 Alt+N 聚焦最新通知',
+    );
+    expect(
+      tester.getRect(logs).top,
+      greaterThanOrEqualTo(tester.getRect(retry).bottom),
+    );
+    expect(tester.takeException(), isNull);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(pageActivations, 1);
+
+    await _focusNewestToast(tester);
+    expect(unhandledAltN, 1);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(logOpens, 1);
+    expect(retries, 0);
+    expect(find.byKey(_toastKey(id)), findsOneWidget);
+
+    await tester.tap(find.byKey(ignoreKey), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(ignores, 1);
+    expect(dismissals, 0);
+    expect(find.byKey(_toastKey(id)), findsNothing);
+    expect(find.byKey(_toastKey(oldId)), findsOneWidget);
+
+    await _focusNewestToast(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_toastKey(oldId)), findsNothing);
+    expect(oldDismissals, 1);
+  });
+
+  testWidgets('键盘在通知内操作时停表，离开后沿用鼠标暂停契约', (tester) async {
+    final pageFocus = FocusNode();
+    addTearDown(pageFocus.dispose);
+    await _pumpHost(
+      tester,
+      page: Center(
+        child: TextButton(
+          focusNode: pageFocus,
+          autofocus: true,
+          onPressed: () {},
+          child: const Text('页面按钮'),
+        ),
+      ),
+    );
+    var opened = 0;
+    var dismissed = 0;
+    final id = showToast(
+      '没有可恢复会话',
+      duration: const Duration(seconds: 4),
+      secondaryActions: [
+        AppToastAction(
+          label: '查看日志',
+          dismissOnPressed: false,
+          onPressed: () => opened++,
+        ),
+      ],
+      onDismiss: () => dismissed++,
+    );
+    await _settleEntrance(tester);
+    await tester.pump(const Duration(seconds: 3));
+
+    await _focusNewestToast(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(opened, 1);
+    expect(dismissed, 0);
+
+    final toast = find.byKey(_toastKey(id));
+    final logsCenter = tester.getCenter(find.text('查看日志'));
+    final mouse = await _mouseAt(tester, logsCenter);
+    const outside = Offset(AppSpace.md, AppSpace.md);
+    await mouse.moveTo(outside);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(toast, findsOneWidget, reason: '鼠标移开时，键盘仍在操作通知');
+
+    await mouse.moveTo(logsCenter);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(pageFocus.hasFocus, isTrue, reason: '通知内的 Tab 不应把焦点困在卡片');
+    await tester.pump(const Duration(seconds: 5));
+    expect(toast, findsOneWidget, reason: '键盘离开时，鼠标仍悬停在通知上');
+
+    await mouse.moveTo(outside);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(toast, findsNothing, reason: '两种输入均离开后只走完剩余时间');
+    expect(dismissed, 1);
   });
 
   testWidgets('关闭按钮调用 onDismiss', (tester) async {
@@ -216,10 +418,7 @@ void main() {
     final ids = <int>[];
     for (var i = 0; i < 5; i++) {
       ids.add(
-        showToast(
-          '通知 $i',
-          onDismiss: i == 0 ? () => droppedDismissed++ : null,
-        ),
+        showToast('通知 $i', onDismiss: i == 0 ? () => droppedDismissed++ : null),
       );
     }
     await _settleEntrance(tester);
@@ -236,33 +435,251 @@ void main() {
     expect(newest.bottom, greaterThan(older.bottom));
   });
 
-  // 唯一能抓住"宿主挂错位置"的用例：`_pumpHost` 把 ToastHost 放进 `home:`，
-  // 而 `home:` 在 Navigator/Overlay **之内**，于是任何"控件依赖 Overlay"的写法
-  // 在那里都能过——生产挂法恰恰相反。历史上关闭按钮的 `tooltip:` 就是这么漏的
-  // （`RawTooltip.build` 无条件 `assert(debugCheckHasOverlay)`，一渲染就抛
-  // `No Overlay widget found`，release 剥掉断言才看不见）。
-  testWidgets('按生产结构挂在 MaterialApp.builder（Navigator/Overlay 之外）不抛异常', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => Stack(
-          fit: StackFit.expand,
-          children: [child ?? const SizedBox.shrink(), const ToastHost()],
-        ),
-        home: const Scaffold(body: SizedBox.shrink()),
+  testWidgets('可见栈使用最高底部避让，并在卡片关闭后还原', (tester) async {
+    const height = 600.0;
+    const safeBottom = 18.0;
+    const recoveryClearance = 104.0;
+    const otherClearance = 68.0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(720, height);
+    tester.view.padding = const FakeViewPadding(bottom: safeBottom);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetPadding);
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(dispatcher.clearTextScaleFactorTestValue);
+    await _pumpHost(tester);
+
+    Rect card(int id) => tester.getRect(find.byKey(_toastKey(id)));
+    final ordinary = showToast('常规通知', duration: Duration.zero);
+    await _settleEntrance(tester);
+    final defaultBottom = height - safeBottom - kToastInset;
+    expect(card(ordinary).bottom, defaultBottom);
+
+    final recovery = showToast(
+      '会话恢复',
+      bottomClearance: recoveryClearance,
+      duration: Duration.zero,
+    );
+    final newer = toastCenter.show(
+      '较新的通知',
+      bottomClearance: otherClearance,
+      duration: Duration.zero,
+    );
+    await _settleEntrance(tester);
+    expect(card(newer).bottom, height - safeBottom - recoveryClearance);
+    expect(card(recovery).bottom, lessThan(card(newer).top));
+    expect(card(ordinary).bottom, lessThan(card(recovery).top));
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(_closeKey(recovery)));
+    await tester.pumpAndSettle();
+    expect(card(newer).bottom, height - safeBottom - otherClearance);
+
+    dismissToast(newer);
+    await tester.pump();
+    expect(card(ordinary).bottom, defaultBottom);
+
+    final smaller = showToast(
+      '不缩小默认留白',
+      bottomClearance: kToastInset - 1,
+      duration: Duration.zero,
+    );
+    await _settleEntrance(tester);
+    expect(card(smaller).bottom, defaultBottom);
+  });
+
+  testWidgets('日志对话框只隐藏来源通知，原重叠位置的关闭按钮可点击', (tester) async {
+    late BuildContext pageContext;
+    await _pumpHost(
+      tester,
+      page: Builder(
+        builder: (context) {
+          pageContext = context;
+          return const SizedBox.shrink();
+        },
       ),
     );
-
-    final id = showToast('浮在所有路由与对话框之上');
-    await _settleEntrance(tester);
-
-    expect(
-      tester.takeException(),
-      isNull,
-      reason: '宿主在 Overlay 之外，任何依赖 Overlay 的控件都会在这里露馅',
+    var ordinaryActions = 0;
+    final ordinary = showToast(
+      '常规通知',
+      duration: Duration.zero,
+      action: AppToastAction(
+        label: '常规动作',
+        dismissOnPressed: false,
+        onPressed: () => ordinaryActions++,
+      ),
     );
+    const dialogCloseKey = ValueKey('log-dialog-close');
+    var logOpens = 0;
+    var dismissed = 0;
+    late final int recovery;
+    late final Rect recoveryBounds;
+    recovery = showToast(
+      '会话恢复',
+      bottomClearance: 104,
+      duration: Duration.zero,
+      onDismiss: () => dismissed++,
+      secondaryActions: [
+        AppToastAction(
+          label: '查看日志',
+          dismissOnPressed: false,
+          onPressed: () async {
+            logOpens++;
+            toastCenter.setHidden(recovery, true);
+            try {
+              await showDialog<void>(
+                context: pageContext,
+                builder: (context) => Stack(
+                  children: [
+                    Positioned(
+                      left: recoveryBounds.left + 16,
+                      top: recoveryBounds.top + 4,
+                      child: TextButton(
+                        key: dialogCloseKey,
+                        autofocus: true,
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('关闭日志'),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            } finally {
+              toastCenter.setHidden(recovery, false);
+            }
+          },
+        ),
+      ],
+    );
+    await _settleEntrance(tester);
+    final recoveryCard = find.byKey(_toastKey(recovery));
+    final ordinaryCard = find.byKey(_toastKey(ordinary));
+    recoveryBounds = tester.getRect(recoveryCard);
+    final recoveryState = tester.state(recoveryCard);
+
+    await _focusNewestToast(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(logOpens, 1);
+    final dialogClose = find.byKey(dialogCloseKey);
+    expect(recoveryBounds.contains(tester.getCenter(dialogClose)), isTrue);
+    expect(dialogClose.hitTestable(), findsOneWidget);
+    expect(recoveryCard, findsNothing);
+    expect(ordinaryCard.hitTestable(), findsOneWidget);
+    final viewHeight =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    expect(tester.getRect(ordinaryCard).bottom, viewHeight - kToastInset);
+    expect(dismissed, 0);
+
+    await _focusNewestToast(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(ordinaryActions, 1);
+    expect(logOpens, 1);
+
+    await tester.tap(dialogClose);
+    await tester.pumpAndSettle();
+    expect(dialogClose, findsNothing);
+    expect(tester.state(recoveryCard), same(recoveryState));
+    expect(tester.getRect(recoveryCard).bottom, recoveryBounds.bottom);
+    expect(dismissed, 0);
+  });
+
+  testWidgets('隐藏通知不可聚焦，仍按剩余时间超时', (tester) async {
+    final pageFocus = FocusNode();
+    addTearDown(pageFocus.dispose);
+    var unhandledAltN = 0;
+    await _pumpHost(
+      tester,
+      onUnhandledAltN: () => unhandledAltN++,
+      page: Focus(
+        focusNode: pageFocus,
+        autofocus: true,
+        child: const SizedBox(),
+      ),
+    );
+    var dismissals = 0;
+    final id = showToast(
+      '定时通知',
+      duration: const Duration(seconds: 4),
+      onDismiss: () => dismissals++,
+    );
+    await _settleEntrance(tester);
+    await tester.pump(const Duration(seconds: 3));
+    await _focusNewestToast(tester);
+    await _mouseAt(tester, tester.getCenter(find.byKey(_toastKey(id))));
+    await tester.pump(const Duration(seconds: 5));
     expect(find.byKey(_toastKey(id)), findsOneWidget);
+
+    toastCenter.setHidden(id, true);
+    await tester.pump();
+    expect(find.byKey(_toastKey(id)), findsNothing);
+    expect(dismissals, 0);
+    expect(toastCenter.toasts.single.id, id);
+    pageFocus.requestFocus();
+    await tester.pump();
+    await _focusNewestToast(tester);
+    expect(unhandledAltN, 1);
+
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(toastCenter.toasts.single.id, id);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(AppMotion.base);
+    await tester.pump(AppMotion.base);
+    await tester.pump();
+    expect(toastCenter.toasts, isEmpty);
+    expect(dismissals, 1);
+
+    var updates = 0;
+    void recordUpdate() => updates++;
+    toastCenter.addListener(recordUpdate);
+    addTearDown(() => toastCenter.removeListener(recordUpdate));
+    toastCenter.setHidden(id, false);
+    toastCenter.setHidden(id, true);
+    expect(updates, 0);
+  });
+
+  testWidgets('模态维持 Tab 循环，Alt+N 可明确进入 Overlay 外的通知', (tester) async {
+    late BuildContext pageContext;
+    final dialogFocus = FocusNode();
+    addTearDown(dialogFocus.dispose);
+    await _pumpHost(
+      tester,
+      page: Builder(
+        builder: (context) {
+          pageContext = context;
+          return const SizedBox.shrink();
+        },
+      ),
+    );
+    showDialog<void>(
+      context: pageContext,
+      builder: (_) => AlertDialog(
+        content: TextButton(
+          focusNode: dialogFocus,
+          autofocus: true,
+          onPressed: () {},
+          child: const Text('模态按钮'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final id = showToast('浮在所有路由与对话框之上', duration: Duration.zero);
+    await _settleEntrance(tester);
+    expect(tester.takeException(), isNull);
     expect(find.byKey(_closeKey(id)), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(dialogFocus.hasFocus, isTrue);
+
+    await _focusNewestToast(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_toastKey(id)), findsNothing);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(dialogFocus.hasFocus, isTrue);
   });
 }

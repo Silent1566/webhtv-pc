@@ -193,9 +193,11 @@ class HistoryPage extends StatefulWidget {
     super.key,
     required this.state,
     this.shellUnderlap = false,
+    this.recoveryActions,
   });
 
   final bool shellUnderlap;
+  final Widget? recoveryActions;
 
   final AppState state;
 
@@ -494,6 +496,14 @@ class _HistoryPageState extends State<HistoryPage> {
                         child: const Text('取消'),
                       ),
                     ],
+                  ),
+                ),
+              if (widget.recoveryActions case final actions?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: actions,
                   ),
                 ),
               const SizedBox(height: 1),

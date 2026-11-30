@@ -133,9 +133,10 @@ class _ShellDockState extends State<ShellDock> {
             rimAlpha: 0,
             rimWash: 0,
             sheenAlpha: 0,
+            saturation: .95,
             tintAlpha: scheme.brightness == Brightness.dark
-                ? AppGlass.tintAlphaDark
-                : AppGlass.tintAlphaLight,
+                ? .68
+                : AppGlass.tintAlphaDenseLight,
             padding: EdgeInsets.zero,
             child: Material(
               type: MaterialType.transparency,
@@ -197,21 +198,15 @@ class _ShellDockState extends State<ShellDock> {
   ) {
     final selected = index == widget.selectedIndex;
     final focused = _focused == index;
-    final emphasized = !reduced && (_hovered == index || focused);
+    final hovered = _hovered == index;
+    final emphasized = !reduced && (hovered || focused);
     final foreground = selected ? colors.magnitude : colors.glassInkSecondary;
-    final inkContour = <Shadow>[
-      for (final offset in const [
-        Offset(-1, -1),
-        Offset(0, -1),
-        Offset(1, -1),
-        Offset(-1, 0),
-        Offset(1, 0),
-        Offset(-1, 1),
-        Offset(0, 1),
-        Offset(1, 1),
-      ])
-        Shadow(color: scheme.surface, offset: offset),
-    ];
+    final selectedFill = Color.alphaBlend(
+      colors.magnitude.withValues(alpha: .06),
+      scheme.brightness == Brightness.dark
+          ? scheme.surfaceContainerHigh.withValues(alpha: .88)
+          : scheme.surfaceContainerLow.withValues(alpha: .9),
+    );
     final label = ShellDock.labels[index];
     final badge = index == 6 && widget.updateCount > 0;
     void activate() => widget.onDestinationSelected(index);
@@ -247,44 +242,62 @@ class _ShellDockState extends State<ShellDock> {
               );
               if (focused) _reveal(index);
             },
-            focusColor: colors.magnitude.withValues(alpha: .14),
-            hoverColor: scheme.onSurface.withValues(alpha: .05),
+            focusColor: Colors.transparent,
+            hoverColor: Colors.transparent,
             splashColor: colors.magnitude.withValues(alpha: .12),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+            child: Stack(
+              alignment: Alignment.center,
+              fit: StackFit.expand,
               children: [
-                Badge(
-                  offset: const Offset(4, 2),
-                  isLabelVisible: badge,
-                  label: Text('${widget.updateCount}'),
-                  child: TweenAnimationBuilder<double>(
-                    tween: Tween(end: emphasized ? 1 : 0),
-                    duration: reduced ? Duration.zero : AppMotion.fast,
-                    curve: AppMotion.ease,
-                    builder: (context, value, child) => Transform.translate(
-                      offset: Offset(0, -3 * value),
-                      child: Transform.scale(
-                        scale: 1 + .15 * value,
-                        child: child,
+                if (selected || hovered || focused)
+                  Positioned.fill(
+                    left: 4,
+                    right: 4,
+                    top: 6,
+                    bottom: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? selectedFill
+                            : hovered
+                            ? scheme.onSurface.withValues(alpha: .05)
+                            : null,
+                        borderRadius: BorderRadius.circular(20),
+                        border: focused
+                            ? Border.all(color: colors.magnitude, width: 1.5)
+                            : null,
                       ),
                     ),
-                    child: Icon(
-                      _icons[index],
-                      size: 24,
-                      color: foreground,
-                      shadows: inkContour,
+                  ),
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Badge(
+                      offset: const Offset(4, 2),
+                      isLabelVisible: badge,
+                      label: Text('${widget.updateCount}'),
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(end: emphasized ? 1 : 0),
+                        duration: reduced ? Duration.zero : AppMotion.fast,
+                        curve: AppMotion.ease,
+                        builder: (context, value, child) => Transform.translate(
+                          offset: Offset(0, -3 * value),
+                          child: Transform.scale(
+                            scale: 1 + .15 * value,
+                            child: child,
+                          ),
+                        ),
+                        child: Icon(_icons[index], size: 24, color: foreground),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  softWrap: false,
-                  style: labelStyle.copyWith(
-                    color: foreground,
-                    shadows: inkContour,
-                  ),
+                    const SizedBox(height: 4),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: labelStyle.copyWith(color: foreground),
+                    ),
+                  ],
                 ),
               ],
             ),

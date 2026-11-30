@@ -15,6 +15,7 @@ import 'package:webhtv_pc/services/live_service.dart';
 import 'package:webhtv_pc/state/search_state.dart';
 import 'package:webhtv_pc/ui/following_page.dart';
 import 'package:webhtv_pc/ui/glass_surface.dart';
+import 'package:webhtv_pc/ui/glass_widgets.dart' show GlassPane;
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/app_motion.dart';
@@ -32,6 +33,7 @@ class _State extends AppState {
     : super(log: MemoryOnlyLogService(), liveService: _Lives());
 
   String? wallpaper;
+  String? _browseCategory;
   final fixtureSite = Site(
     key: 'test',
     name: '测试站',
@@ -54,8 +56,31 @@ class _State extends AppState {
   @override
   SiteResult? get homeResult => SiteResult(
     classes: const [VodClass(typeId: 'one', typeName: '电影')],
+    filters: const {
+      'one': [
+        VodFilterGroup(
+          key: 'genre',
+          name: '类型',
+          options: [VodFilterOption(name: '喜剧', value: 'comedy')],
+        ),
+      ],
+    },
     list: fixtureVods,
   );
+  @override
+  String? get selectedTypeId => _browseCategory;
+  @override
+  SiteResult? get categoryResult => homeResult;
+  @override
+  Future<void> loadCategory(
+    String typeId, {
+    int page = 1,
+    Map<String, String>? filters,
+  }) async {
+    _browseCategory = typeId;
+    notifyListeners();
+  }
+
   @override
   void enterCurrentVod() {}
   @override
@@ -147,7 +172,8 @@ Future<void> _tapDock(WidgetTester tester, Finder target) async {
     await mouse.moveTo(tester.getCenter(target));
     await tester.pump();
     await tester.pump(AppMotion.fast);
-    await tester.tap(target);
+    await mouse.down(tester.getCenter(target));
+    await mouse.up();
   } finally {
     await mouse.removePointer();
     await tester.pump();
@@ -164,7 +190,7 @@ void main() {
       await (FontLoader(family)..addFont(Future.value(bytes))).load();
     }
   });
-  testWidgets('七页下穿、固定控件和壁纸门控几何稳定', (tester) async {
+  testWidgets('统一顶栏固定，七页滚动留在各自工具栏下且壁纸不改变布局', (tester) async {
     final temp = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('shell-underlap'),
     ))!;
@@ -209,7 +235,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final captureKey = GlobalKey();
-    final theme = buildAppTheme(Brightness.light);
+    final theme = buildAppTheme(
+      Platform.environment['SHELL_UNDERLAP_DARK'] == '1'
+          ? Brightness.dark
+          : Brightness.light,
+    );
     Future<void> mount() => tester.pumpWidget(
       RepaintBoundary(
         key: captureKey,
@@ -227,52 +257,53 @@ void main() {
     );
     await mount();
     await settle(tester);
-    await tester.tap(find.text('收藏'));
-    await settle(tester);
+    Finder key(String value) => find.byKey(ValueKey(value));
     final bar = find.byType(GlassTopBar);
+    final dock = find.byType(ShellDock);
     final content = find.byType(AppShellTransition);
-    final grid = find.byKey(const ValueKey('favorites-grid'));
-    final viewport = find.descendant(of: grid, matching: find.byType(Viewport));
-    final card = find
-        .byWidgetPredicate(
-          (widget) =>
-              widget.key is ValueKey<String> &&
-              (widget.key as ValueKey<String>).value.startsWith(
-                'favorite-card-',
-              ),
-        )
-        .first;
-    final cardKey = tester.widget(card).key!;
-    final firstCard = find.byKey(cardKey);
-    expect(tester.getTopLeft(content).dy, 0);
-    expect(tester.getTopLeft(viewport).dy, 0);
-    final start = tester.getTopLeft(firstCard).dy;
-    expect(start, greaterThan(kGlassTopBarHeight));
-    final scrollable = tester.state<ScrollableState>(
-      find.descendant(of: grid, matching: find.byType(Scrollable)),
+    final glass = find.descendant(of: bar, matching: find.byType(GlassSurface));
+    final barRect = tester.getRect(bar);
+    expect(barRect.top, tester.getTopLeft(find.byType(AppShell)).dy);
+    expect(barRect.height, kShellContentTopInset);
+
+    void expectFixedHeader(String scene) {
+      expect(bar, findsOneWidget, reason: scene);
+      expect(
+        tester.widget<GlassTopBar>(bar).style,
+        GlassTopBarStyle.integrated,
+      );
+      expect(glass, findsNothing, reason: scene);
+      expect(tester.getRect(bar), barRect, reason: scene);
+      expect(key('topbar-push').hitTestable(), findsOneWidget, reason: scene);
+      expect(tester.getTopLeft(content).dy, barRect.bottom, reason: scene);
+      final clip = find.ancestor(of: content, matching: find.byType(ClipRect));
+      expect(
+        tester.widget<ClipRect>(clip.first).clipBehavior,
+        isNot(Clip.none),
+      );
+    }
+
+    expectFixedHeader('home');
+    final home = find.descendant(
+      of: key('home-scroll'),
+      matching: find.byType(Viewport),
     );
-    scrollable.position.jumpTo(start - 1);
+    expect(tester.getTopLeft(home).dy, barRect.bottom);
+    final homeDockButton = find.descendant(
+      of: key('shell-dock-item-0'),
+      matching: find.byType(InkWell),
+    );
+    tester.widget<InkWell>(homeDockButton).focusNode!.requestFocus();
     await tester.pump();
-    expect(tester.getTopLeft(firstCard).dy, lessThan(kGlassTopBarHeight));
-    expect(tester.getBottomLeft(bar).dy, kGlassTopBarHeight);
-    final hit = tester.hitTestOnBinding(const Offset(705, 24));
-    expect(
-      hit.path.any(
-        (entry) =>
-            entry.target ==
-            tester.renderObject(
-              find.byKey(const ValueKey('shell-top-bar-hit-region')),
-            ),
-      ),
-      isTrue,
-    );
-    expect(
-      hit.path.any((entry) => entry.target == tester.renderObject(viewport)),
-      isFalse,
-    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(tester.widget<ShellDock>(dock).selectedIndex, 1);
+    expectFixedHeader('browse via keyboard');
 
     final shots = Directory(
-      '../../.superpowers/sdd/2026-11-26-style-spike/layout-2/captures',
+      Platform.environment['SHELL_UNDERLAP_CAPTURE_DIR'] ??
+          '../../.superpowers/sdd/2026-11-26-style-spike/layout-2/captures',
     );
     final probes = <String, Object?>{};
     Future<void> capture(String key) async {
@@ -295,7 +326,6 @@ void main() {
       });
     }
 
-    Finder key(String value) => find.byKey(ValueKey(value));
     Finder prefix(String value) => find.byWidgetPredicate(
       (widget) =>
           widget.key is ValueKey<String> &&
@@ -372,15 +402,18 @@ void main() {
       }
     }))!;
     addTearDown(picture.dispose);
-    final glass = find.descendant(of: bar, matching: find.byType(GlassSurface));
     for (final scene in scenarios) {
-      debugPrint('underlap scene: ${scene.id}');
-      final nav = find.descendant(
-        of: find.byType(ShellDock),
-        matching: find.text(scene.label),
+      final nav = find.descendant(of: dock, matching: find.text(scene.label));
+      if (scene.id != 'browse') {
+        await _tapDock(tester, nav);
+        await settle(tester);
+      }
+      expect(
+        tester.widget<ShellDock>(dock).selectedIndex,
+        ShellDock.labels.indexOf(scene.label),
+        reason: scene.id,
       );
-      await _tapDock(tester, nav);
-      await settle(tester);
+      expectFixedHeader(scene.id);
       if (scene.id == 'search') {
         await tester.enterText(scene.fixed, '测试影片');
         await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -392,47 +425,66 @@ void main() {
         await tester.tap(key('settings-category-maintenance').hitTestable());
         await settle(tester);
       }
+      final isBrowse = scene.id == 'browse';
       final fixed = scene.fixed.first;
       final fixedRect = tester.getRect(fixed);
       expect(
         fixedRect.top,
-        greaterThanOrEqualTo(kShellContentTopInset),
+        greaterThanOrEqualTo(barRect.bottom),
         reason: scene.id,
       );
       final area = scene.scroll.first;
-      final viewport = find.descendant(
-        of: area,
-        matching: find.byType(Viewport),
-      );
-      expect(tester.getTopLeft(viewport.first).dy, 0, reason: scene.id);
-      expect(tester.getRect(find.byType(AppShellTransition)).bottom, 540);
+      final viewport = find
+          .descendant(of: area, matching: find.byType(Viewport))
+          .first;
+      final viewportRect = tester.getRect(viewport);
+      final contentRect = tester.getRect(content);
+      final toolbar = switch (scene.id) {
+        'browse' => key('browse-refresh'),
+        'live' => key('live-group-toggle'),
+        _ => fixed,
+      };
+      if (scene.id == 'settings') {
+        expect(viewportRect.left, greaterThanOrEqualTo(fixedRect.right));
+      } else {
+        expect(
+          viewportRect.top,
+          greaterThanOrEqualTo(tester.getRect(toolbar).bottom),
+          reason: scene.id,
+        );
+      }
       expect(
-        tester.getRect(viewport.first).bottom,
-        scene.id == 'search' || scene.id == 'settings' ? 524 : 540,
+        viewportRect.top,
+        greaterThanOrEqualTo(contentRect.top),
         reason: scene.id,
       );
-      final secondaryRow = switch (scene.id) {
-        'live' => find.text('信号 0'),
-        'search' => key('search-site-all'),
+      expect(contentRect.bottom, tester.getRect(find.byType(AppShell)).bottom);
+      expect(
+        viewportRect.bottom,
+        scene.id == 'search' || scene.id == 'settings'
+            ? contentRect.bottom - AppSpace.lg
+            : contentRect.bottom,
+        reason: scene.id,
+      );
+      expect(tester.widget<Viewport>(viewport).clipBehavior, isNot(Clip.none));
+
+      final secondary = switch (scene.id) {
+        'live' => (row: find.text('信号 0'), toolbar: find.byTooltip('刷新当前直播源')),
+        'search' => (row: key('search-site-all'), toolbar: fixed),
         _ => null,
       };
-      if (secondaryRow != null) {
+      if (secondary != null) {
         final secondaryList = find.ancestor(
-          of: secondaryRow,
+          of: secondary.row,
           matching: find.byType(ListView),
         );
         final secondaryViewport = find.descendant(
           of: secondaryList,
           matching: find.byType(Viewport),
         );
-        expect(tester.getTopLeft(secondaryViewport).dy, 0, reason: scene.id);
         expect(
-          tester
-              .widget<ListView>(secondaryList)
-              .padding!
-              .resolve(TextDirection.ltr)
-              .top,
-          greaterThanOrEqualTo(kShellContentTopInset),
+          tester.getTopLeft(secondaryViewport).dy,
+          greaterThanOrEqualTo(tester.getRect(secondary.toolbar).bottom),
           reason: scene.id,
         );
       }
@@ -446,10 +498,17 @@ void main() {
       final itemRect = tester.getRect(stableItem);
       expect(
         itemRect.top,
-        greaterThanOrEqualTo(kShellContentTopInset),
+        greaterThanOrEqualTo(viewportRect.top),
         reason: scene.id,
       );
-      expect(glass, findsOneWidget);
+
+      void expectStableGeometry() {
+        expectFixedHeader(scene.id);
+        expect(tester.getRect(viewport), viewportRect, reason: scene.id);
+        expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      }
+
+      await capture('${scene.id}-no-wallpaper');
       final url = 'https://fixture.test/${scene.id}.png';
       final provider = NetworkImage(url);
       final frame = Completer<ImageInfo>();
@@ -462,54 +521,112 @@ void main() {
       state.wallpaper = url;
       await mount();
       await settle(tester);
-      expect(glass, findsOneWidget);
-      expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      expectStableGeometry();
       expect(tester.getRect(stableItem), itemRect, reason: scene.id);
       frame.complete(ImageInfo(image: picture.clone()));
       await settle(tester);
-      expect(glass, findsOneWidget, reason: scene.id);
-      expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      expectStableGeometry();
       expect(tester.getRect(stableItem), itemRect, reason: scene.id);
       await capture('${scene.id}-top');
+
       final max = scroll.position.maxScrollExtent;
       expect(max, greaterThan(0), reason: scene.id);
-      final needed = itemRect.top - kShellContentTopInset + 32;
+      final needed = itemRect.top - viewportRect.top + itemRect.height / 2;
       scroll.position.jumpTo(needed.clamp(0, max).toDouble());
       await tester.pump();
-      final crossed = tester.getTopLeft(stableItem).dy;
-      expect(crossed, lessThan(kShellContentTopInset), reason: scene.id);
-      expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      final crossedRect = tester.getRect(stableItem);
+      expect(crossedRect.top, lessThan(viewportRect.top), reason: scene.id);
+      expect(
+        crossedRect.bottom,
+        greaterThan(viewportRect.top),
+        reason: scene.id,
+      );
+      final viewportObject = tester.renderObject(viewport);
+      final hiddenItem = tester.hitTestOnBinding(
+        Offset(crossedRect.center.dx, (crossedRect.top + viewportRect.top) / 2),
+      );
+      expect(
+        hiddenItem.path.any((entry) => entry.target == viewportObject),
+        isFalse,
+        reason: scene.id,
+      );
+      final headerHit = tester.hitTestOnBinding(barRect.center);
+      expect(
+        headerHit.path.map((entry) => entry.target),
+        contains(tester.renderObject(key('shell-top-bar-hit-region'))),
+        reason: scene.id,
+      );
+      expect(
+        headerHit.path.map((entry) => entry.target),
+        isNot(contains(viewportObject)),
+      );
+      expectStableGeometry();
       await capture('${scene.id}-underlap');
       scroll.position.jumpTo(max);
       await settle(tester);
       final bottom = scroll.position.pixels;
       expect(scroll.position.extentAfter, 0, reason: scene.id);
-      expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      expectStableGeometry();
       expect(fixed.hitTestable(), findsOneWidget, reason: scene.id);
-      final lastItem = scene.id == 'settings'
-          ? key('settings-spider-debug-log')
-          : scene.item.last;
+      final lastItem = switch (scene.id) {
+        'browse' => key('vod-card-${state.fixtureVods.last.vodId}'),
+        'settings' => key('settings-spider-debug-log'),
+        _ => scene.item.last,
+      };
       final lastRect = tester.getRect(lastItem);
-      expect(
-        lastRect.top,
-        greaterThanOrEqualTo(kShellContentTopInset),
-        reason: scene.id,
-      );
+      final visibleTail = lastRect.intersect(viewportRect);
+      expect(visibleTail.isEmpty, isFalse, reason: scene.id);
       expect(
         lastRect.bottom,
-        lessThanOrEqualTo(tester.getRect(find.byType(ShellDock)).top),
+        lessThanOrEqualTo(tester.getRect(dock).top),
         reason: scene.id,
+      );
+      final offset = visibleTail.center - lastRect.center;
+      expect(
+        lastItem.hitTestable(
+          at: Alignment(
+            2 * offset.dx / lastRect.width,
+            2 * offset.dy / lastRect.height,
+          ),
+        ),
+        findsOneWidget,
+        reason:
+            '${scene.id}: the visible tail must remain reachable above the Dock',
       );
       state.wallpaper = null;
       await mount();
       await settle(tester);
-      expect(glass, findsOneWidget, reason: scene.id);
+      expectStableGeometry();
       expect(scroll.position.pixels, bottom, reason: scene.id);
-      expect(tester.getRect(fixed), fixedRect, reason: scene.id);
+      if (isBrowse) {
+        await tester.tap(key('browse-tab-one'));
+        await settle(tester);
+        final toggle = key('category-filter-menu');
+        expect(toggle.hitTestable(), findsOneWidget);
+        final collapsedTop = tester.getTopLeft(viewport.first).dy;
+        await tester.tap(toggle);
+        await settle(tester);
+        final chip = find.text('喜剧');
+        expect(chip.hitTestable(), findsOneWidget);
+        expect(
+          find.ancestor(of: chip, matching: find.byType(GlassPane)),
+          findsNothing,
+        );
+        expect(
+          tester.getTopLeft(viewport.first).dy,
+          greaterThan(tester.getBottomLeft(chip).dy),
+        );
+        await capture('browse-filters-open');
+        await tester.tap(toggle);
+        await settle(tester);
+        expect(chip, findsNothing);
+        expect(tester.getTopLeft(viewport.first).dy, collapsedTop);
+      }
       probes[scene.id] = {
         'fixedTop': fixedRect.top,
         'initialItemTop': itemRect.top,
-        'scrolledItemTop': crossed,
+        'viewportTop': viewportRect.top,
+        'scrolledItemTop': crossedRect.top,
         'maxScroll': bottom,
         'lastItemBottom': lastRect.bottom,
         'gateGeometryStable': true,

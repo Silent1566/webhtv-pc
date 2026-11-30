@@ -11,7 +11,6 @@ import 'package:webhtv_pc/services/session_recovery_store.dart';
 import 'package:webhtv_pc/services/ui_preferences_store.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
-import 'package:webhtv_pc/ui/recovery_banner.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/settings_row_navigation.dart';
@@ -235,7 +234,7 @@ void main() {
       );
     }
 
-    test('上次是别的 pid → 暴露 pendingRecovery；忽略后删除标记', () async {
+    test('上次是别的 pid → 暴露 pendingRecovery；忽略旧提示后保留当前会话标记', () async {
       writeForeignMarker();
       final state = AppState(paths: paths, log: LogService());
       addTearDown(state.dispose);
@@ -245,7 +244,10 @@ void main() {
       expect(state.pendingRecovery!.playback!.vodId, 'v');
       await state.dismissRecovery();
       expect(state.pendingRecovery, isNull);
-      expect(state.sessionRecovery!.readMarker(), isNull);
+      expect(
+        state.sessionRecovery!.readMarker()?.pid,
+        SessionRecoveryStore.currentPid,
+      );
     });
 
     test('标记 pid 是自己 → 不算崩溃（同进程重复 bootstrap）', () async {
@@ -280,59 +282,6 @@ void main() {
 
       state.endSessionCleanly();
       expect(state.sessionRecovery!.readMarker(), isNull);
-    });
-  });
-
-  group('崩溃恢复横幅', () {
-    testWidgets('显示文案与三个动作，回调可触发', (tester) async {
-      final marker = SessionMarker(
-        version: SessionMarker.formatVersion,
-        pid: 999999,
-        startedAtMs: DateTime(2026, 10, 22, 8).millisecondsSinceEpoch,
-        appVersion: '0.1.0',
-        playback: const SessionPlaybackContext(
-          siteKey: 's',
-          vodId: 'v',
-          vodName: '剧',
-          flag: '线路一',
-          episodeName: 'E1',
-          episodeId: 'E1',
-          positionMs: 1000,
-          durationMs: 2000,
-          updatedAtMs: 1,
-        ),
-      );
-      SessionPlaybackContext? resumed;
-      var dismissed = false;
-      tester.view.physicalSize = const Size(1200, 400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildAppTheme(Brightness.dark),
-          home: Scaffold(
-            body: RecoveryBanner(
-              marker: marker,
-              hasCrashLog: true,
-              onResume: (value) => resumed = value,
-              onShowLog: () {},
-              onDismiss: () => dismissed = true,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(
-        find.byKey(const ValueKey('recovery-banner-text')),
-        findsOneWidget,
-      );
-      expect(find.textContaining('上次运行未正常退出'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('recovery-resume')));
-      expect(resumed?.vodId, 'v');
-      await tester.tap(find.byKey(const ValueKey('recovery-dismiss')));
-      expect(dismissed, isTrue);
-      expect(find.byKey(const ValueKey('recovery-show-log')), findsOneWidget);
     });
   });
 

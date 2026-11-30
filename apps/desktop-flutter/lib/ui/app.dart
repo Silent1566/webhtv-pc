@@ -48,7 +48,6 @@ import 'library_pages.dart';
 import 'live_page.dart';
 import 'origin_panel.dart';
 import 'playback_resume.dart';
-import 'recovery_banner.dart';
 import 'player_page.dart';
 import 'push_detail_page.dart';
 import 'push_dialog.dart';
@@ -359,22 +358,24 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
             child: WallpaperBackdrop(
               url: _state.config?.wallpaper,
               builder: (context, _) => DesktopWindowFrame(
-                child: Stack(
-                  // 通知宿主是 `builder` 的第二个孩子：它因此位于 **Navigator 之上**，
-                  // 任何 push 出来的路由与弹出层都盖不住它——"浮在所有页面与对话框之上"
-                  // 只有这一个位置成立。
-                  //
-                  // `StackFit.expand`：`child` 原本拿到的是整屏紧约束，Stack 默认会把
-                  // 非定位子节点放松，那会让 Navigator 的尺寸取决于内容。
-                  fit: StackFit.expand,
-                  children: [
-                    ShellNavigationHost(
-                      child: AppMotionScope(
-                        child: child ?? const SizedBox.shrink(),
+                child: ToastKeyboardScope(
+                  child: Stack(
+                    // 通知宿主是 `builder` 的第二个孩子：它因此位于 **Navigator 之上**，
+                    // 任何 push 出来的路由与弹出层都盖不住它——"浮在所有页面与对话框之上"
+                    // 只有这一个位置成立。
+                    //
+                    // `StackFit.expand`：`child` 原本拿到的是整屏紧约束，Stack 默认会把
+                    // 非定位子节点放松，那会让 Navigator 的尺寸取决于内容。
+                    fit: StackFit.expand,
+                    children: [
+                      ShellNavigationHost(
+                        child: AppMotionScope(
+                          child: child ?? const SizedBox.shrink(),
+                        ),
                       ),
-                    ),
-                    const ToastHost(),
-                  ],
+                      const ToastHost(),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -513,6 +514,8 @@ class _AppShellState extends State<AppShell> {
 
   /// 上一次已经推成通知的「发现新版本」tag（见 [_syncToasts]）。
   String? _shownUpdateNotice;
+  SessionMarker? _shownRecovery;
+  int? _recoveryToastId;
 
   @override
   void initState() {
@@ -679,6 +682,106 @@ class _AppShellState extends State<AppShell> {
         );
       }
     }
+    _syncRecoveryToast();
+  }
+
+  void _syncRecoveryToast() {
+    if (_boundaryAccepted != true) return;
+    final marker = _state.pendingRecovery;
+    if (identical(_shownRecovery, marker)) return;
+    final previousToast = _recoveryToastId;
+    _shownRecovery = marker;
+    _recoveryToastId = null;
+    if (previousToast != null) dismissToast(previousToast);
+    if (marker == null) return;
+
+    final playback = marker.playback;
+    final hasCrashLog = _state.recoveryCrashLog != null;
+    _recoveryToastId = showToast(
+      '上次运行未正常退出',
+      kind: ToastKind.error,
+      bottomClearance: kShellDockContentClearance + AppSpace.sm,
+      detail: playback == null
+          ? '没有可恢复的播放进度。'
+          : [
+              playback.vodName,
+              playback.episodeName,
+            ].where((part) => part.trim().isNotEmpty).join(' · '),
+      action: playback == null
+          ? null
+          : AppToastAction(
+              key: const ValueKey('recovery-resume'),
+              label: '继续上次播放',
+              icon: Icons.play_arrow_outlined,
+              onPressed: () {
+                if (_recoveryIsCurrent(marker)) {
+                  unawaited(_resumeRecovered(playback));
+                }
+              },
+            ),
+      secondaryActions: [
+        if (hasCrashLog)
+          AppToastAction(
+            key: const ValueKey('recovery-show-log'),
+            label: '崩溃日志',
+            dismissOnPressed: false,
+            onPressed: () {
+              if (_recoveryIsCurrent(marker)) unawaited(_showCrashLog());
+            },
+          ),
+        AppToastAction(
+          key: const ValueKey('recovery-dismiss'),
+          label: '忽略',
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) unawaited(_state.dismissRecovery());
+          },
+        ),
+      ],
+    );
+  }
+
+  bool _recoveryIsCurrent(SessionMarker marker) =>
+      mounted &&
+      identical(_state.pendingRecovery, marker) &&
+      (ModalRoute.isCurrentOf(context) ?? true);
+
+  Widget? _historyRecoveryActions() {
+    final marker = _state.pendingRecovery;
+    final playback = marker?.playback;
+    if (_boundaryAccepted != true || marker == null || playback == null) {
+      return null;
+    }
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpace.xs,
+      children: [
+        TextButton.icon(
+          key: const ValueKey('history-recovery-resume'),
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) {
+              unawaited(_resumeRecovered(playback));
+            }
+          },
+          icon: const Icon(Icons.restart_alt_outlined, size: 18),
+          label: const Text('继续上次播放'),
+        ),
+        if (_state.recoveryCrashLog != null)
+          TextButton(
+            key: const ValueKey('history-recovery-show-log'),
+            onPressed: () {
+              if (_recoveryIsCurrent(marker)) unawaited(_showCrashLog());
+            },
+            child: const Text('崩溃日志'),
+          ),
+        TextButton(
+          key: const ValueKey('history-recovery-dismiss'),
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) unawaited(_state.dismissRecovery());
+          },
+          child: const Text('忽略恢复'),
+        ),
+      ],
+    );
   }
 
   /// 首次启动展示使用边界提示，确认结果写入配置目录（§22.4）。
@@ -688,11 +791,8 @@ class _AppShellState extends State<AppShell> {
     );
     final exists = await marker.exists();
     if (!mounted) return;
-    if (exists) {
-      setState(() => _boundaryAccepted = true);
-      return;
-    }
-    setState(() => _boundaryAccepted = false);
+    setState(() => _boundaryAccepted = exists);
+    if (exists) _syncToasts();
   }
 
   Future<void> _acceptBoundary() async {
@@ -706,6 +806,7 @@ class _AppShellState extends State<AppShell> {
     }
     if (!mounted) return;
     setState(() => _boundaryAccepted = true);
+    _syncToasts();
     _state.log.info('用户已确认使用边界提示', scope: 'compliance');
   }
 
@@ -1105,6 +1206,12 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     _state.removeListener(_onStateChanged);
+    final recoveryToastId = _recoveryToastId;
+    if (recoveryToastId != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => dismissToast(recoveryToastId),
+      );
+    }
     super.dispose();
   }
 
@@ -1347,29 +1454,39 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _showCrashLog() async {
     final text = _state.recoveryCrashLog;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => GlassAlertDialog(
-        constraints: const BoxConstraints(maxWidth: 688),
-        title: const Text('崩溃日志（最近一段）'),
-        content: SizedBox(
-          width: 640,
-          height: 360,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              text ?? '没有可用的崩溃日志。',
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+    final recoveryToastId = _recoveryToastId;
+    if (recoveryToastId != null) {
+      toastCenter.setHidden(recoveryToastId, true);
+    }
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => GlassAlertDialog(
+          constraints: const BoxConstraints(maxWidth: 688),
+          title: const Text('崩溃日志（最近一段）'),
+          content: SizedBox(
+            width: 640,
+            height: 360,
+            child: SingleChildScrollView(
+              child: SelectableText(
+                text ?? '没有可用的崩溃日志。',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      if (recoveryToastId != null) {
+        toastCenter.setHidden(recoveryToastId, false);
+      }
+    }
   }
 
   @override
@@ -1397,14 +1514,6 @@ class _AppShellState extends State<AppShell> {
           onManage: _openConfigPage,
           onDismiss: _state.dismissRestoredConfigSourceWarning,
         ),
-      if (_state.pendingRecovery != null)
-        RecoveryBanner(
-          marker: _state.pendingRecovery!,
-          hasCrashLog: _state.recoveryCrashLog != null,
-          onResume: _resumeRecovered,
-          onShowLog: _showCrashLog,
-          onDismiss: () => _state.dismissRecovery(),
-        ),
     ];
 
     if (_section != ShellSection.home) _homeHeroBackdrop = null;
@@ -1430,54 +1539,43 @@ class _AppShellState extends State<AppShell> {
               final hasArtwork = heroBackdrop != null || hasWallpaper;
               return Stack(
                 children: [
-                  // backdrop 和页面先画，顶栏在最后采样并拥有整个条带的命中。
+                  // 只允许固定背景延伸到顶栏；滚动内容从顶栏之后开始。
                   Positioned.fill(child: IgnorePointer(child: heroBackdrop)),
                   Positioned.fill(
                     child: ShellDockInsets(
                       bottom: kShellDockContentClearance,
                       child: LayoutBuilder(
                         builder: (context, constraints) {
-                          final noticeInset = startupNotifications.isEmpty
-                              ? 0.0
-                              : kShellContentTopInset;
                           return Padding(
-                            padding: EdgeInsets.only(top: noticeInset),
+                            padding: const EdgeInsets.only(
+                              top: kShellContentTopInset,
+                            ),
                             child: Column(
                               children: [
-                                ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    maxHeight:
-                                        (constraints.maxHeight - noticeInset) /
-                                        3,
-                                  ),
-                                  child: SingleChildScrollView(
-                                    primary: false,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: startupNotifications,
+                                if (startupNotifications.isNotEmpty)
+                                  ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      maxHeight:
+                                          ((constraints.maxHeight -
+                                                      kShellContentTopInset) /
+                                                  3)
+                                              .clamp(0.0, double.infinity),
+                                    ),
+                                    child: SingleChildScrollView(
+                                      primary: false,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: startupNotifications,
+                                      ),
                                     ),
                                   ),
-                                ),
                                 Expanded(
                                   child: ClipRect(
-                                    child: LayoutBuilder(
-                                      builder: (context, page) {
-                                        // Pages retain their own shell inset;
-                                        // reclaim it above this clipped body.
-                                        final height =
-                                            page.maxHeight + noticeInset;
-                                        return OverflowBox(
-                                          alignment: Alignment.bottomCenter,
-                                          minHeight: height,
-                                          maxHeight: height,
-                                          child: AppShellTransition(
-                                            sectionIndex: _section.index,
-                                            child: _buildContent(
-                                              hasArtwork: hasArtwork,
-                                            ),
-                                          ),
-                                        );
-                                      },
+                                    child: AppShellTransition(
+                                      sectionIndex: _section.index,
+                                      child: _buildContent(
+                                        hasArtwork: hasArtwork,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -1497,6 +1595,7 @@ class _AppShellState extends State<AppShell> {
                       key: const ValueKey('shell-top-bar-hit-region'),
                       behavior: HitTestBehavior.opaque,
                       child: ShellHeader(
+                        integrated: true,
                         brandMark: _BrandMark(logo: _state.config?.logo),
                         title: ShellDock.labels[_section.index],
                         configName: _state.activeRecord?.name,
@@ -1505,9 +1604,7 @@ class _AppShellState extends State<AppShell> {
                         version: appVersion,
                         webHomeLoadError: _state.webHomeLoadError,
                         diagnosticsSummary: _state.importDiagnosticsSummary,
-                        backdrop: hasArtwork
-                            ? GlassTopBarBackdrop.content
-                            : GlassTopBarBackdrop.flatSurface,
+                        backdrop: GlassTopBarBackdrop.flatSurface,
                         onOpenConfig: _openConfigSwitcher,
                         sitePickerButtonKey: _sitePickerButtonKey,
                         onOpenSitePicker: () => _openSitePicker(
@@ -1552,55 +1649,52 @@ class _AppShellState extends State<AppShell> {
   Widget _buildContent({required bool hasArtwork}) {
     switch (_section) {
       case ShellSection.home:
-        return Padding(
-          padding: const EdgeInsets.only(top: kShellContentTopInset),
-          child: HomePage(
-            state: _state,
-            hasShellArtwork: hasArtwork,
-            onHeroBackdropChanged: (backdrop) {
-              if (!mounted ||
-                  _section != ShellSection.home ||
-                  _homeHeroBackdrop == backdrop) {
-                return;
-              }
-              setState(() => _homeHeroBackdrop = backdrop);
-            },
-            onOpenBrowse: () => setState(() {
-              _section = ShellSection.browse;
-              _enterBrowse();
-            }),
-            onOpenHistory: () =>
-                setState(() => _section = ShellSection.history),
-            onOpenFollowing: () =>
-                setState(() => _section = ShellSection.following),
-            onImportConfig: _openConfigPage,
-            onSearch: _searchFor,
-          ),
+        return HomePage(
+          state: _state,
+          hasShellArtwork: hasArtwork,
+          onHeroBackdropChanged: (backdrop) {
+            if (!mounted ||
+                _section != ShellSection.home ||
+                _homeHeroBackdrop == backdrop) {
+              return;
+            }
+            setState(() => _homeHeroBackdrop = backdrop);
+          },
+          onOpenBrowse: () => setState(() {
+            _section = ShellSection.browse;
+            _enterBrowse();
+          }),
+          onOpenHistory: () => setState(() => _section = ShellSection.history),
+          onOpenFollowing: () =>
+              setState(() => _section = ShellSection.following),
+          onImportConfig: _openConfigPage,
+          onSearch: _searchFor,
         );
       case ShellSection.browse:
-        return BrowsePage(state: _state, shellUnderlap: true);
+        return BrowsePage(state: _state, integratedHeader: true);
       case ShellSection.live:
-        return LivePage(state: _state, shellUnderlap: true);
+        return LivePage(state: _state);
       case ShellSection.search:
         return SearchPage(
           // 换词必须换 State：`initialKeyword` 只在 initState 读一次。
           key: ValueKey('search-${_pendingSearchKeyword ?? ''}'),
           state: _state,
           initialKeyword: _pendingSearchKeyword,
-          shellUnderlap: true,
         );
       case ShellSection.history:
-        return HistoryPage(state: _state, shellUnderlap: true);
+        return HistoryPage(
+          state: _state,
+          recoveryActions: _historyRecoveryActions(),
+        );
       case ShellSection.favorites:
-        return FavoritesPage(state: _state, shellUnderlap: true);
+        return FavoritesPage(state: _state);
       case ShellSection.following:
-        return FollowingPage(state: _state, shellUnderlap: true);
+        return FollowingPage(state: _state);
       case ShellSection.settings:
         return SettingsPage(
           key: _settingsEntryKey,
           state: _state,
           initialCategory: _settingsInitialCategory,
-          shellUnderlap: true,
         );
     }
   }

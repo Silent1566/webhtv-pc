@@ -261,59 +261,56 @@ class _PlayerDropdownEntryState<T> extends State<_PlayerDropdownEntry<T>> {
   );
 }
 
-/// 顶栏纱的高度。
-///
-/// 56（`AppBar` 高度）+ 64 的过渡带：纱到 120 处正好淡到全透明，
-/// 画面从顶栏下沿开始重新露出来。写成常量而不是跟着 `topBar` 量，
-/// 是因为量尺寸意味着浮层要读子项的固有高度——那正是要避免的耦合。
-const double _topScrimExtent = 120;
+const double _playerBarFeather = AppSpace.xl;
 
-/// 底栏纱的高度。
-///
-/// 底栏内容 92（32 进度行 + 4 缝 + 40 动作行 + 上下各 8 内边距）压在
-/// 0.86 的最浓处，再往上 68 的过渡带：滑杆两侧的文字必须落在足够深的纱上。
-const double _bottomScrimExtent = 160;
-
-/// 浮层的渐变纱。
-///
-/// 用固定深色而不是 `Theme.of(context).colorScheme.surface`：
-/// 播放器背景是**视频帧**，不是应用底色。主题给的 surface 在亮色主题下是浅色，
-/// 浅色纱压在高饱和画面上会让文字对比度崩掉
-/// （改造前 `player_page.dart` 的注释已经记录了这个问题，实测约 3.5:1）。
-///
-/// 播放器页整体走恒定暗色主题（`design/01` §4.3），
-/// 所以这里的固定深色与页面主题是一致的。
+/// Keeps video controls readable and fades just beyond their painted bounds.
 class PlayerOverlayScrim extends StatelessWidget {
-  const PlayerOverlayScrim({
-    super.key,
-    required this.alignment,
-    required this.opacity,
-  });
+  const PlayerOverlayScrim({super.key, required this.alignment});
 
-  /// 纱最浓的一侧：顶栏用 [Alignment.topCenter]，底栏用 [Alignment.bottomCenter]。
   final Alignment alignment;
 
-  /// 最浓处的不透明度。
-  ///
-  /// 顶栏 0.72、底栏 0.86（`design/01` §4.3）。底栏更高，因为它承载
-  /// 文字与滑杆；顶栏更低，因为从画面到纱的过渡要软，硬边会像贴了一条黑带。
-  final double opacity;
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final height = constraints.maxHeight;
+      final barEnd = (height - _playerBarFeather) / height;
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: alignment,
+            end: -alignment,
+            colors: [
+              AppPalette.nightGround.withValues(alpha: .90),
+              AppPalette.nightGround.withValues(alpha: .80),
+              AppPalette.nightGround.withValues(alpha: 0),
+            ],
+            stops: [0, barEnd, 1],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _PlayerBarSurface extends StatelessWidget {
+  const _PlayerBarSurface({required this.alignment, required this.child});
+
+  final Alignment alignment;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final fromTop = alignment == Alignment.topCenter;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          // 最浓的一侧是 [alignment]，另一端淡到全透明。
-          begin: alignment,
-          end: fromTop ? Alignment.bottomCenter : Alignment.topCenter,
-          colors: [
-            AppPalette.nightGround.withValues(alpha: opacity),
-            AppPalette.nightGround.withValues(alpha: 0),
-          ],
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          top: fromTop ? 0 : -_playerBarFeather,
+          bottom: fromTop ? -_playerBarFeather : 0,
+          child: IgnorePointer(child: PlayerOverlayScrim(alignment: alignment)),
         ),
-      ),
+        child,
+      ],
     );
   }
 }
@@ -1088,10 +1085,15 @@ class PlayerBufferingIndicator extends StatelessWidget {
   Widget build(BuildContext context) {
     final label = percent;
     final theme = Theme.of(context);
+    const shadows = [
+      Shadow(color: Colors.black, offset: Offset(-1, 0)),
+      Shadow(color: Colors.black, offset: Offset(1, 0)),
+      Shadow(color: Colors.black, offset: Offset(0, -1)),
+      Shadow(color: Colors.black, offset: Offset(0, 1)),
+    ];
     return IgnorePointer(
       child: Center(
-        child: GlassPane(
-          blurBackdrop: false,
+        child: Padding(
           padding: const EdgeInsets.all(AppSpace.md),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1109,6 +1111,7 @@ class PlayerBufferingIndicator extends StatelessWidget {
                         style: theme.textTheme.labelSmall?.copyWith(
                           color: theme.colorScheme.onSurface,
                           fontFeatures: kTabularFigures,
+                          shadows: shadows,
                         ),
                       ),
                   ],
@@ -1121,6 +1124,7 @@ class PlayerBufferingIndicator extends StatelessWidget {
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: theme.colorScheme.onSurface,
                   fontFeatures: kTabularFigures,
+                  shadows: shadows,
                 ),
               ),
             ],
@@ -1171,46 +1175,12 @@ class PlayerControlOverlay extends StatelessWidget {
       // `Stack` 的默认值，这里显式写出来：它不是可选装饰，而是行为约定。
       clipBehavior: Clip.hardEdge,
       children: [
-        // 顶栏纱：从顶部渐隐。纯装饰，不接收指针。
         Positioned(
           top: 0,
           left: 0,
           right: 0,
-          child: IgnorePointer(
-            child: SizedBox(
-              height: _topScrimExtent,
-              child: const PlayerOverlayScrim(
-                alignment: Alignment.topCenter,
-                opacity: 0.72,
-              ),
-            ),
-          ),
-        ),
-        // 底栏纱：从底部渐隐。底栏承载文字与滑杆，需要更高对比度。
-        Positioned(
-          bottom: 0,
-          left: 0,
-          right: 0,
-          child: IgnorePointer(
-            child: SizedBox(
-              height: _bottomScrimExtent,
-              child: const PlayerOverlayScrim(
-                alignment: Alignment.bottomCenter,
-                opacity: 0.86,
-              ),
-            ),
-          ),
-        ),
-        // 顶栏。放在两条纱之后 = 画在纱之上。
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: GlassPane(
-            blurBackdrop: false,
-            borderRadius: const BorderRadius.vertical(
-              bottom: Radius.circular(AppRadius.lg),
-            ),
+          child: _PlayerBarSurface(
+            alignment: Alignment.topCenter,
             child: SizedBox(width: double.infinity, child: topBar),
           ),
         ),
@@ -1225,42 +1195,31 @@ class PlayerControlOverlay extends StatelessWidget {
           left: 0,
           right: 0,
           child: _BottomBarHitArea(
-            child: GlassPane(
-              blurBackdrop: false,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(AppRadius.lg),
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpace.md,
-                vertical: AppSpace.sm,
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  // **必须 stretch**：`Column` 的默认 `crossAxisAlignment` 是
-                  // `center`，那样两个孩子都只拿到松散宽度——进度行（一个
-                  // `SizedBox(height: 32)` 之类的空盒子）会缩成 0 宽并被水平居中。
-                  // `design/03` §5.4 要求「进度行是独立的 Row，始终占满宽度」。
-                  //
-                  // 动作行的**内容**居中是这个 `Column` 之外的事（见
-                  // [PlayerOverlayActionRow] 的 `LayoutBuilder` + `minWidth`）：
-                  // 靠这里松弛居中做不到——那样动作行的盒子本身会缩成内容宽，
-                  // 溢出时连滚动视口都不存在了。所以这里保持 stretch，
-                  // 让动作行自己拿到通栏宽度、自己决定内容怎么排。
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (extraRow != null) ...[
-                      extraRow!,
+            child: _PlayerBarSurface(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpace.md,
+                  vertical: AppSpace.sm,
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (extraRow != null) ...[
+                        extraRow!,
+                        const SizedBox(height: AppSpace.xs),
+                      ],
+                      progressRow,
                       const SizedBox(height: AppSpace.xs),
+                      PlayerOverlayActionRow(
+                        buttons: actionButtons,
+                        groups: actionGroups,
+                      ),
                     ],
-                    progressRow,
-                    const SizedBox(height: AppSpace.xs),
-                    PlayerOverlayActionRow(
-                      buttons: actionButtons,
-                      groups: actionGroups,
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
