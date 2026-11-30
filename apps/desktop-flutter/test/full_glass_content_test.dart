@@ -1274,6 +1274,7 @@ void main() {
       ),
     );
     _expectUnframed(find.text('观看时长'));
+    await _capture(tester, root, 'viewing-report');
   });
 
   testWidgets(

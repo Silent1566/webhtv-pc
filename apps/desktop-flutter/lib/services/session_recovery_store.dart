@@ -88,8 +88,11 @@ class SessionRecoveryStore {
     }
   }
 
-  /// 用户已处理崩溃提示：删除标记，避免每次都提示。
-  void acknowledgeRecovery() => endSessionCleanly();
+  /// 用户处理的是上一次的提示，当前进程的标记仍须保留。
+  void acknowledgeRecovery() {
+    final marker = readMarker();
+    if (marker != null && marker.pid != currentPid) endSessionCleanly();
+  }
 
   /// 追加一条崩溃日志（有界：超出上限时保留尾部）。
   void appendCrash(String entry) {

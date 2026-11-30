@@ -3325,7 +3325,7 @@ class AppState extends ChangeNotifier
 
   SessionRecoveryStore? get sessionRecovery => _sessionRecovery;
 
-  /// 用户已处理崩溃提示（继续播放或忽略）：删除标记。
+  /// 用户已处理上次的恢复提示（继续播放或忽略）。
   Future<void> dismissRecovery() async {
     _sessionRecovery?.acknowledgeRecovery();
     if (_pendingRecovery == null) return;

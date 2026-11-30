@@ -91,9 +91,10 @@ Future<void> _save(WidgetTester tester, String name) async {
     final image = await boundary.toImage(pixelRatio: 1);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     final dir = Directory(
-      _borderlessCapture
-          ? '../../.local/global-borderless-captures/player'
-          : '../../.local/glass-full-captures/glass-player',
+      Platform.environment['PLAYER_GLASS_CAPTURE_DIR'] ??
+          (_borderlessCapture
+              ? '../../.local/global-borderless-captures/player'
+              : '../../.local/glass-full-captures/glass-player'),
     );
     await dir.create(recursive: true);
     await File('${dir.path}/$name-${_before ? 'before' : 'after'}.png')
@@ -161,12 +162,11 @@ void main() {
     for (final size in [const Size(1280, 800), const Size(1024, 640)]) {
       final scenario =
           '${brightness.name}-${size.width.toInt()}x${size.height.toInt()}';
-      testWidgets('transport glass preserves center passthrough $scenario', (
-        tester,
-      ) async {
+      testWidgets('transport bars stay unframed $scenario', (tester) async {
         var plays = 0;
         await _mount(tester, _transport(() => plays++), brightness, size);
-        _noVideoSampling(tester, minimumPanes: 2);
+        _noVideoSampling(tester, minimumPanes: 0);
+        if (!_before) expect(find.byType(GlassPane), findsNothing);
         await tester.tap(find.byTooltip('播放'));
         expect(plays, 1);
         expect(tester.takeException(), isNull);
@@ -303,12 +303,22 @@ void main() {
       );
       await tester.tap(find.byTooltip('更多'));
       await settlePlayerPage(tester, times: 2);
-      _noVideoSampling(tester, minimumPanes: 4);
-      expect(find.text('画面比例与缩放'), findsOneWidget);
-      await tester.tap(find.text('画面比例与缩放'));
+      final aspectAction = find.text('画面比例与缩放');
+      expect(aspectAction, findsOneWidget);
+      expect(
+        find.ancestor(of: aspectAction, matching: find.byType(GlassPane)),
+        findsWidgets,
+      );
+      _noVideoSampling(tester);
+      await tester.tap(aspectAction);
       await settlePlayerPage(tester, times: 2);
-      expect(find.byType(BottomSheet), findsOneWidget);
-      _noVideoSampling(tester, minimumPanes: 4);
+      final aspect = find.byType(BottomSheet);
+      expect(aspect, findsOneWidget);
+      expect(
+        find.descendant(of: aspect, matching: find.byType(GlassPane)),
+        findsWidgets,
+      );
+      _noVideoSampling(tester);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await settlePlayerPage(tester, times: 2);
       expect(find.byType(BottomSheet), findsNothing);
@@ -318,8 +328,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester.tap(find.byTooltip('字幕轨'));
       await settlePlayerPage(tester, times: 2);
-      expect(find.text('搜索字幕…'), findsOneWidget);
-      _noVideoSampling(tester, minimumPanes: 4);
+      final subtitleAction = find.text('搜索字幕…');
+      expect(subtitleAction, findsOneWidget);
+      expect(
+        find.ancestor(of: subtitleAction, matching: find.byType(GlassPane)),
+        findsWidgets,
+      );
+      _noVideoSampling(tester);
       await tester.tapAt(const Offset(15, 70));
       await settlePlayerPage(tester, times: 2);
       expect(find.byType(BottomSheet), findsNothing);

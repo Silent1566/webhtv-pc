@@ -16,7 +16,6 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/detail_ratings.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
@@ -24,6 +23,9 @@ import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/ui/detail_ratings_section.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
+import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
+
+import 'support/test_fonts.dart';
 
 const _poster = 'https://fixture.test/poster.png';
 const _backdrop = 'https://fixture.test/backdrop.png';
@@ -106,15 +108,23 @@ TmdbDetailData _data() => TmdbDetailData(
   status: 'Ended',
 );
 
-Widget _host(Widget child, {required Brightness brightness, Key? captureKey}) {
+Widget _host(
+  Widget child, {
+  required Brightness brightness,
+  Key? captureKey,
+  bool withFixtureBackdrop = false,
+}) {
   final theme = buildAppTheme(brightness);
+  final page = Scaffold(body: SingleChildScrollView(child: child));
   return MaterialApp(
     theme: theme.copyWith(
       textTheme: theme.textTheme.apply(fontFamily: 'FixtureCJK'),
     ),
     home: RepaintBoundary(
       key: captureKey,
-      child: Scaffold(body: SingleChildScrollView(child: child)),
+      child: withFixtureBackdrop
+          ? WallpaperBackdrop(url: null, builder: (_, _) => page)
+          : page,
     ),
   );
 }
@@ -133,25 +143,12 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() async {
-    final font = File('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc');
-    final root =
-        Platform.environment['FLUTTER_ROOT'] ??
-        '/tmp/webhtv-linux-sdk/flutter-3.47.5';
-    final icons = File(
-      '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
-    );
-    if (icons.existsSync()) {
-      await (FontLoader(
-        'MaterialIcons',
-      )..addFont(icons.readAsBytes().then(ByteData.sublistView))).load();
-    }
-    if (font.existsSync()) {
-      await (FontLoader(
-        'FixtureCJK',
-      )..addFont(font.readAsBytes().then(ByteData.sublistView))).load();
-    }
-  });
+  final output =
+      Platform.environment['DETAIL_RATINGS_CAPTURE_DIR'] ??
+      '../../.local/detail-ratings';
+  final captureHero =
+      Platform.environment['DETAIL_RATINGS_CAPTURE_HERO'] == '1';
+  setUpAll(loadFixtureFonts);
 
   setUp(() {
     debugNetworkImageHttpClientProvider = () => _FixtureClient();
@@ -210,13 +207,16 @@ void main() {
               ),
               brightness: brightness,
               captureKey: boundary,
+              withFixtureBackdrop: captureHero,
             ),
           );
           // 滚到**两个阶段都存在**的锚点（空态卡片）：hero 恒为整屏高，
           // 不滚的话截图里只有背景图，Before/After 会一模一样。
-          await Scrollable.ensureVisible(
-            tester.element(find.byKey(const ValueKey('tmdb-episodes-empty'))),
-          );
+          if (!captureHero) {
+            await Scrollable.ensureVisible(
+              tester.element(find.byKey(const ValueKey('tmdb-episodes-empty'))),
+            );
+          }
           await _settle(tester);
           expect(tester.takeException(), isNull);
           if ((Platform.environment['DETAIL_RATINGS_CAPTURE_PHASE'] ?? '')
@@ -231,10 +231,7 @@ void main() {
             final bytes = await image.toByteData(
               format: ui.ImageByteFormat.png,
             );
-            final file = File(
-              '../../.local/detail-ratings/'
-              '$phase-$width-${brightness.name}.png',
-            );
+            final file = File('$output/$phase-$width-${brightness.name}.png');
             await file.parent.create(recursive: true);
             await file.writeAsBytes(bytes!.buffer.asUint8List());
             image.dispose();

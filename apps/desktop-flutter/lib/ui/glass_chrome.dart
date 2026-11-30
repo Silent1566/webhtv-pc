@@ -34,17 +34,19 @@ enum GlassTopBarBackdrop {
   flatSurface,
 }
 
-/// 外壳顶栏仅在有已解码底图时采样，其他场景保留实底。
+enum GlassTopBarStyle { standard, floating, integrated }
+
+/// 外壳顶栏仅在有已解码底图且使用玻璃样式时采样。
 class GlassTopBar extends StatelessWidget {
   const GlassTopBar({
     super.key,
     required this.child,
     this.backdrop = GlassTopBarBackdrop.flatSurface,
-    this.floating = false,
+    this.style = GlassTopBarStyle.standard,
   });
 
   final Widget child;
-  final bool floating;
+  final GlassTopBarStyle style;
 
   /// 栏背后有什么（见 [GlassTopBarBackdrop]）。由外壳按**这一帧的事实**声明：
   /// 有可视层才是 [GlassTopBarBackdrop.content]，没有就是
@@ -54,7 +56,11 @@ class GlassTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (floating) {
+    if (style != GlassTopBarStyle.standard) {
+      final content = Theme(
+        data: glassChromeControlTheme(Theme.of(context)),
+        child: child,
+      );
       final samplesContent = backdrop == GlassTopBarBackdrop.content;
       return SizedBox(
         height: kGlassTopBarHeight,
@@ -63,23 +69,22 @@ class GlassTopBar extends StatelessWidget {
             horizontal: AppSpace.lg,
             vertical: AppSpace.sm,
           ),
-          child: GlassSurface(
-            radius: AppRadius.lg,
-            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
-            rimAlpha: 0,
-            sheenAlpha: 0,
-            blurSigma: samplesContent ? null : 0,
-            saturation: samplesContent ? null : 1,
-            tintAlpha: samplesContent
-                ? (Theme.of(context).brightness == Brightness.dark
-                      ? AppGlass.tintAlphaDenseDark
-                      : null)
-                : 1,
-            child: Theme(
-              data: glassChromeControlTheme(Theme.of(context)),
-              child: child,
-            ),
-          ),
+          child: style == GlassTopBarStyle.integrated
+              ? content
+              : GlassSurface(
+                  radius: 20,
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+                  rimAlpha: 0,
+                  sheenAlpha: 0,
+                  blurSigma: samplesContent ? null : 0,
+                  saturation: samplesContent ? .85 : 1,
+                  tintAlpha: !samplesContent
+                      ? 1
+                      : scheme.brightness == Brightness.dark
+                      ? .70
+                      : AppGlass.tintAlphaDenseLight,
+                  child: content,
+                ),
         ),
       );
     }

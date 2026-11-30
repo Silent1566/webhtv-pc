@@ -6,7 +6,7 @@ import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/ui/config_source_status_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/ui/app.dart';
-import 'package:webhtv_pc/ui/glass_chrome.dart' show kShellContentTopInset;
+import 'package:webhtv_pc/ui/glass_chrome.dart' show GlassTopBar;
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/config_pages.dart';
 import 'package:webhtv_pc/ui/theme.dart';
@@ -293,10 +293,11 @@ void main() {
         reason: 'The banner must reserve space above content, not cover it',
       );
       expect(contentWithWarning.top, greaterThan(warning.top));
-      final shellTop = tester.getTopLeft(find.byType(Scaffold)).dy;
+      final topBar = find.byType(GlassTopBar);
+      final topBarRect = tester.getRect(topBar);
       expect(
         warning.top,
-        shellTop + kShellContentTopInset,
+        topBarRect.bottom,
         reason: 'Keep the banner immediately below the top bar',
       );
       await tester.tap(find.byKey(const ValueKey('config-source-manage')));
@@ -318,15 +319,16 @@ void main() {
         dockWithWarning,
         reason: 'Startup notifications must not move or resize the dock',
       );
+      expect(tester.getRect(topBar), topBarRect);
       expect(
         tester.getRect(find.byType(AppShellTransition)),
         Rect.fromLTRB(
           contentWithWarning.left,
-          shellTop,
+          topBarRect.bottom,
           contentWithWarning.right,
           contentWithWarning.bottom,
         ),
-        reason: 'Dismissing the banner must restore the full content height',
+        reason: 'Dismissing the banner must restore the content height below the fixed top bar',
       );
     },
   );
@@ -343,7 +345,8 @@ void main() {
         );
         final dock = tester.getRect(find.byType(ShellDock));
         final content = tester.getRect(contentViewport());
-        final shellTop = tester.getTopLeft(find.byType(Scaffold)).dy;
+        final topBar = find.byType(GlassTopBar);
+        final topBarRect = tester.getRect(topBar);
         final section = tester
             .widget<ShellDock>(find.byType(ShellDock))
             .selectedIndex;
@@ -353,7 +356,8 @@ void main() {
         expect(warning.left, content.left);
         expect(warning.right, content.right);
         expect(warning.overlaps(content), isFalse);
-        expect(content.top, greaterThan(warning.top));
+        expect(warning.top, topBarRect.bottom);
+        expect(content.top, greaterThanOrEqualTo(warning.bottom));
         await tester.tap(find.text('去点播逛逛'));
         await tester.pumpAndSettle();
         expect(
@@ -390,10 +394,16 @@ void main() {
           findsNothing,
         );
         expect(tester.getRect(find.byType(ShellDock)), dock);
+        expect(tester.getRect(topBar), topBarRect);
         expect(
           tester.getRect(find.byType(AppShellTransition)),
-          Rect.fromLTRB(content.left, shellTop, content.right, content.bottom),
-          reason: 'Dismissing the banner must restore the full content height',
+          Rect.fromLTRB(
+            content.left,
+            topBarRect.bottom,
+            content.right,
+            content.bottom,
+          ),
+          reason: 'Dismissing the banner must restore the content height below the fixed top bar',
         );
         expect(tester.takeException(), isNull);
       },

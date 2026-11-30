@@ -78,82 +78,63 @@ import 'spider_account_page.dart';
 import 'tmdb_widgets.dart';
 import 'toast.dart';
 import 'shell_dock_insets.dart';
+import 'glass_chrome.dart' show glassChromeControlTheme;
 import 'tokens.dart';
-import 'glass_chrome.dart';
 
 class BrowsePage extends StatelessWidget {
   const BrowsePage({
     super.key,
     required this.state,
-    this.shellUnderlap = false,
+    this.integratedHeader = false,
   });
 
-  final bool shellUnderlap;
-
   final AppState state;
+  final bool integratedHeader;
 
   @override
   Widget build(BuildContext context) {
-    if (!shellUnderlap) return _buildPage(null);
-    return LayoutBuilder(
-      builder: (context, page) => _buildPage(page.maxHeight),
-    );
-  }
-
-  Widget _buildPage(double? viewportBottom) {
-    final shellTop = shellUnderlap ? kShellContentTopInset : 0.0;
-    Widget belowBar(Widget child) => Padding(
-      padding: EdgeInsets.only(top: shellTop),
-      child: child,
-    );
     if (!state.hasConfig) {
-      return belowBar(
-        const _EmptyHint(
-          title: '还没有导入配置',
-          message: '请点击顶栏「导入配置」，支持 URL、本地文件和 JSON 文本三种方式。',
-        ),
+      return const _EmptyHint(
+        title: '还没有导入配置',
+        message: '请点击顶栏「导入配置」，支持 URL、本地文件和 JSON 文本三种方式。',
       );
     }
     final site = state.selectedSite;
     if (site == null) {
-      return belowBar(
-        const _EmptyHint(title: '请选择站点', message: '点击顶栏「选择站点」挑选一个可运行的站点。'),
-      );
+      return const _EmptyHint(title: '请选择站点', message: '点击顶栏「选择站点」挑选一个可运行的站点。');
     }
     final availability = state.siteItems
         .where((item) => item.site.key == site.key)
         .map((item) => item.availability)
         .firstWhereOrNull();
     if (availability?.preparing == true && state.homeResult == null) {
-      return belowBar(
-        _EmptyHint(
-          title: '正在准备当前站点',
-          message: availability!.reason ?? '准备完成后会自动加载内容。',
-        ),
+      return _EmptyHint(
+        title: '正在准备当前站点',
+        message: availability!.reason ?? '准备完成后会自动加载内容。',
       );
     }
     if (availability != null &&
         !availability.preparing &&
         !availability.available) {
-      return belowBar(
-        _UnsupportedSiteHint(
-          site: site,
-          availability: availability,
-          onRetry: () => state.loadHome(site),
-        ),
+      return _UnsupportedSiteHint(
+        site: site,
+        availability: availability,
+        onRetry: () => state.loadHome(site),
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(height: shellTop),
-        // 分类条固定（页面级上下文，永远可达），筛选条与网格一起滚动。
-        _BrowseTabBar(state: state, site: site),
+        _BrowseTabBar(
+          state: state,
+          site: site,
+          integratedHeader: integratedHeader,
+        ),
         Expanded(
           child: Material(
             type: MaterialType.transparency,
-            child: _VodGrid(state: state, viewportBottom: viewportBottom),
+            child: _VodGrid(state: state),
           ),
         ),
       ],
@@ -183,7 +164,13 @@ const double _posterCaptionHeight = 40;
 /// 2. 侧栏还带 `type=4 · key=02544b32…` 这类**内部调试字段**，不该出现在 UI 上；
 /// 3. 分类是页面级上下文，横排在内容区顶部可以用满宽度，窗口缩放时也不挤压网格。
 class _BrowseTabBar extends StatefulWidget {
-  const _BrowseTabBar({required this.state, required this.site});
+  const _BrowseTabBar({
+    required this.state,
+    required this.site,
+    required this.integratedHeader,
+  });
+
+  final bool integratedHeader;
 
   final AppState state;
   final Site site;
@@ -230,7 +217,11 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
           type: MaterialType.transparency,
           child: Container(
             height: 46,
-            padding: const EdgeInsets.only(left: 8, right: 4, bottom: 1),
+            padding: EdgeInsets.only(
+              left: widget.integratedHeader ? AppSpace.xs : AppSpace.sm,
+              right: widget.integratedHeader ? AppSpace.lg : AppSpace.xs,
+              bottom: 1,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -304,7 +295,11 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
           curve: AppMotion.ease,
           alignment: Alignment.topCenter,
           child: open
-              ? _FilterPanel(state: state, groups: filters)
+              ? _FilterPanel(
+                  state: state,
+                  groups: filters,
+                  showSurface: !widget.integratedHeader,
+                )
               : const SizedBox.shrink(),
         ),
       ],
@@ -449,14 +444,20 @@ class _FilterToggleButton extends StatelessWidget {
 /// 分类条正下方的**内联筛选面板**容器：贴齐内容区左右内边距、横铺满整个宽度。
 ///
 /// 视觉目标是「媒体库的筛选工作台」而不是一个弹窗：
-/// - 染底区分层级，不画边线或投影；它是页面的一块区域，不是浮在页面之上的东西；
+/// - 与点播顶区整合时共用页面背景；独立呈现时用染底区分层级，不画边线或投影；
 /// - 维度多时面板自身纵向滚动，最大高度 = `max(窗口高 × 0.45, 340px)`：宽屏下
 ///   「年份 + 字母」这类大维度排成 1~3 行就够，不需要吃掉半屏；窗口最小尺寸
 ///   （1024×640，见 `app.dart` 的 `minimumSize`）下这也只占 340px，网格仍有余量；
 /// - 上下内边距 `AppSpace.md`、左右 `AppSpace.lg`（= 海报网格的 16px 内边距，
 ///   面板里的第一枚 chip 与第一列海报左边缘对齐）。
 class _FilterPanel extends StatelessWidget {
-  const _FilterPanel({required this.state, required this.groups});
+  const _FilterPanel({
+    required this.state,
+    required this.groups,
+    required this.showSurface,
+  });
+
+  final bool showSurface;
 
   final AppState state;
   final List<VodFilterGroup> groups;
@@ -465,35 +466,34 @@ class _FilterPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final maxHeight = math.max(MediaQuery.sizeOf(context).height * 0.45, 340.0);
     final active = state.categoryFilters;
-    return GlassPane(
-      child: Material(
-        type: MaterialType.transparency,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          // 只有 chip 区滚动，"已生效 + 重置"这一条钉在面板底部：维度多到要滚动时
-          // 重置按钮不能跟着滚出视野（那是用户筛不出结果时的唯一退路）。
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpace.lg,
-                    AppSpace.md,
-                    AppSpace.lg,
-                    AppSpace.md,
-                  ),
-                  child: _FilterPanelBody(state: state, groups: groups),
+    final body = Material(
+      type: MaterialType.transparency,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        // 只有 chip 区滚动，"已生效 + 重置"这一条钉在面板底部：维度多到要滚动时
+        // 重置按钮不能跟着滚出视野（那是用户筛不出结果时的唯一退路）。
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpace.lg,
+                  AppSpace.md,
+                  AppSpace.lg,
+                  AppSpace.md,
                 ),
+                child: _FilterPanelBody(state: state, groups: groups),
               ),
-              if (active.isNotEmpty)
-                _FilterResetBar(state: state, groups: groups),
-            ],
-          ),
+            ),
+            if (active.isNotEmpty)
+              _FilterResetBar(state: state, groups: groups),
+          ],
         ),
       ),
     );
+    return showSurface ? GlassPane(child: body) : body;
   }
 }
 
@@ -846,11 +846,9 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
-/// 海报网格区（§17.1 海报网格）：筛选条 + 海报网格 + 滚动加载页脚。
+/// 海报网格及滚动加载页脚，视口从分类和筛选区下方开始。
 class _VodGrid extends StatelessWidget {
-  const _VodGrid({required this.state, required this.viewportBottom});
-
-  final double? viewportBottom;
+  const _VodGrid({required this.state});
 
   final AppState state;
 
@@ -874,93 +872,62 @@ class _VodGrid extends StatelessWidget {
     // 分页页脚只在分类上下文里出现：首页结果没有分页语义。
     final paged = state.selectedTypeId != null && vods.isNotEmpty;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // 错误与通知不再在页面内拼横幅：它们由 `app.dart` 的全局投影推成右下角
-        // 通知（见 `ui/toast.dart`），页面只负责海报网格本身。
-        Expanded(
-          child: Stack(
-            // 等待条贴在**视口顶部**而不是追加在滚动内容里：原实现是 slivers
-            // 的最后一项（网格之后），网格填满视口时它落在视口外，首页刷新
-            // 期间（`loadHome` 保留旧列表）用户看不到任何变化。
-            children: [
-              ShellScrollUnderlap(
-                viewportBottom: viewportBottom,
-                builder: (context, constraints, leading) {
-                  // 整个网格共用一次列宽/DPR 计算，卡片重建时只读取已存的解码宽度。
-                  final metrics = _gridMetrics(context, constraints.maxWidth);
-                  return NotificationListener<ScrollNotification>(
-                    onNotification: _onScroll,
-                    child: CustomScrollView(
-                      slivers: [
-                        // 筛选条**不再常驻**。
-                        //
-                        // 它原来占内容区顶部 150~200px（多维度时更多），把海报挤下去，
-                        // 而多数时候用户并不筛选（用户反馈 2026-10-13：「筛选区域不再
-                        // 默认展示」）。现在它归分类条上的「筛选」按钮，点击后**悬浮**
-                        // 显示——不占布局、不推挤网格。
-                        if (vods.isEmpty)
-                          SliverPadding(
-                            padding: EdgeInsets.only(top: leading),
-                            sliver: SliverFillRemaining(
-                              hasScrollBody: false,
-                              child: _emptyState(
-                                loading: loading,
-                                hasClasses: hasClasses,
-                              ),
-                            ),
-                          )
-                        else
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              _posterGridPadding,
-                              14 + leading,
-                              _posterGridPadding,
-                              8,
-                            ),
-                            sliver: SliverGrid(
-                              gridDelegate: metrics.delegate,
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) => _VodCard(
-                                  key: ValueKey(
-                                    'vod-card-${vods[index].vodId}',
-                                  ),
-                                  vod: vods[index],
-                                  posterCacheWidth: metrics.posterCacheWidth,
-                                  onTap: () =>
-                                      _openDetail(context, vods[index]),
-                                ),
-                                childCount: vods.length,
-                              ),
-                            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final metrics = _gridMetrics(context, constraints.maxWidth);
+        return Stack(
+          children: [
+            NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: CustomScrollView(
+                slivers: [
+                  if (vods.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _emptyState(
+                        loading: loading,
+                        hasClasses: hasClasses,
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        _posterGridPadding,
+                        14,
+                        _posterGridPadding,
+                        8,
+                      ),
+                      sliver: SliverGrid(
+                        gridDelegate: metrics.delegate,
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => _VodCard(
+                            key: ValueKey('vod-card-${vods[index].vodId}'),
+                            vod: vods[index],
+                            posterCacheWidth: metrics.posterCacheWidth,
+                            onTap: () => _openDetail(context, vods[index]),
                           ),
-                        if (paged)
-                          SliverToBoxAdapter(
-                            child: _ScrollFooter(state: state),
-                          ),
-                        SliverToBoxAdapter(
-                          child: SizedBox(
-                            height: shellDockBottomInsetOf(context),
-                          ),
+                          childCount: vods.length,
                         ),
-                      ],
+                      ),
                     ),
-                  );
-                },
+                  if (paged)
+                    SliverToBoxAdapter(child: _ScrollFooter(state: state)),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: shellDockBottomInsetOf(context)),
+                  ),
+                ],
               ),
-              // 覆盖层：不占布局、不遮挡海报（只有 2px），旧列表照常可见。
-              if (loading && vods.isNotEmpty)
-                const Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 0,
-                  child: _BrowseBusyBar(),
-                ),
-            ],
-          ),
-        ),
-      ],
+            ),
+            if (loading && vods.isNotEmpty)
+              const Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: _BrowseBusyBar(),
+              ),
+          ],
+        );
+      },
     );
   }
 

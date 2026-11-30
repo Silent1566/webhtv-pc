@@ -549,6 +549,9 @@ class _SourceList extends StatelessWidget {
                 return ListTile(
                   dense: true,
                   selected: selectedHere,
+                  tileColor: Colors.transparent,
+                  selectedTileColor: Colors.transparent,
+                  selectedColor: Theme.of(context).colorScheme.primary,
                   leading: Icon(_iconForType(source.type), size: 18),
                   title: Tooltip(
                     message: source.name,
@@ -739,7 +742,9 @@ class _PlaylistViewState extends State<_PlaylistView> {
           key: ValueKey('live-group-$index'),
           dense: true,
           selected: selected,
-          selectedTileColor: theme.colorScheme.surfaceContainerHigh,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
+          selectedColor: theme.colorScheme.primary,
           leading: Icon(
             selected ? Icons.folder_open : Icons.folder_outlined,
             size: 18,
@@ -1069,9 +1074,7 @@ class _ChannelRow extends StatelessWidget {
     final theme = Theme.of(context);
     final canPlay = channel.urls.any((url) => url.trim().isNotEmpty);
     return Material(
-      color: selected
-          ? theme.colorScheme.surfaceContainerHigh
-          : theme.colorScheme.surface,
+      color: Colors.transparent,
       child: InkWell(
         onTap: canPlay ? onPlay : onPreview,
         child: Padding(
@@ -1108,6 +1111,7 @@ class _ChannelRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
+                          color: selected ? theme.colorScheme.primary : null,
                           fontWeight: selected
                               ? AppWeight.title
                               : AppWeight.body,
@@ -1367,6 +1371,8 @@ class _ProgramList extends StatelessWidget {
         return ListTile(
           dense: true,
           selected: live,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
           leading: live
               ? Icon(Icons.play_circle_fill, size: 18, color: color)
               : null,
@@ -1423,7 +1429,9 @@ class _LineList extends StatelessWidget {
         child: ListTile(
           dense: true,
           selected: selectedLine == index,
-          selectedTileColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
+          selectedColor: Theme.of(context).colorScheme.primary,
           title: Text('线路 ${index + 1}'),
           subtitle: Text(
             urls[index],

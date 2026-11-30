@@ -12,6 +12,7 @@ import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/desktop_window_frame.dart';
+import 'package:webhtv_pc/ui/glass_chrome.dart' show GlassTopBarStyle;
 import 'package:webhtv_pc/ui/glass_widgets.dart';
 import 'package:webhtv_pc/ui/glass_surface.dart';
 import 'package:webhtv_pc/ui/glass_dialog.dart';
@@ -191,22 +192,29 @@ void main() {
       );
       expect(captionMaterial.type, MaterialType.transparency);
       expect(captionMaterial.elevation, 0);
-      final top = find.descendant(
-        of: find.byType(GlassTopBar),
-        matching: find.byType(GlassSurface),
+      final topBar = find.descendant(
+        of: find.byType(AppShell),
+        matching: find.byType(GlassTopBar),
+      );
+      expect(topBar, findsOneWidget);
+      expect(
+        tester.widget<GlassTopBar>(topBar).style,
+        GlassTopBarStyle.integrated,
+      );
+      expect(
+        find.descendant(of: topBar, matching: find.byType(GlassSurface)),
+        findsNothing,
       );
       final dockSurface = find.descendant(
         of: find.byType(ShellDock),
         matching: find.byType(GlassSurface),
       );
-      for (final region in [top, dockSurface]) {
-        expect(region, findsOneWidget);
-        expect(
-          tester.widget<GlassSurface>(region).rimAlpha,
-          0,
-          reason: 'shell chrome must not draw the framed white edge',
-        );
-      }
+      expect(dockSurface, findsOneWidget);
+      expect(
+        tester.widget<GlassSurface>(dockSurface).rimAlpha,
+        0,
+        reason: 'shell chrome must not draw the framed white edge',
+      );
       expect(
         find.descendant(
           of: find.byType(AppShell),

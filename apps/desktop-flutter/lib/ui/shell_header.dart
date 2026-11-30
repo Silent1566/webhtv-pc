@@ -16,12 +16,14 @@ class ShellHeader extends StatelessWidget {
     required this.onOpenPush,
     required this.canSelectSite,
     required this.version,
+    this.integrated = false,
     this.configName,
     this.siteName,
     this.webHomeLoadError,
     this.diagnosticsSummary,
   });
 
+  final bool integrated;
   final Widget brandMark;
   final String title;
   final GlassTopBarBackdrop backdrop;
@@ -33,11 +35,14 @@ class ShellHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => GlassTopBar(
-    floating: true,
+    style: integrated ? GlassTopBarStyle.integrated : GlassTopBarStyle.floating,
     backdrop: backdrop,
     child: LayoutBuilder(
       builder: (context, constraints) {
         final theme = Theme.of(context);
+        final secondaryInk =
+            theme.extension<AppSemanticColors>()?.glassInkSecondary ??
+            theme.colorScheme.onSurfaceVariant;
         final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
         final showTitle = constraints.maxWidth >= 760 * scale;
         final showDetails = constraints.maxWidth >= 1080 * scale;
@@ -48,6 +53,7 @@ class ShellHeader extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
           visualDensity: VisualDensity.standard,
           textStyle: theme.textTheme.labelLarge,
+          shape: const StadiumBorder(),
         );
         return TextButtonTheme(
           data: TextButtonThemeData(
@@ -60,7 +66,7 @@ class ShellHeader extends StatelessWidget {
               SizedBox(width: showTitle ? AppSpace.md : AppSpace.xs),
               if (showTitle) ...[
                 Text(title, style: theme.textTheme.titleMedium),
-                const SizedBox(width: AppSpace.xl),
+                const SizedBox(width: AppSpace.lg),
               ],
               Expanded(
                 child: Row(
@@ -75,10 +81,9 @@ class ShellHeader extends StatelessWidget {
                           child: TextButton.icon(
                             onPressed: onOpenConfig,
                             icon: const Icon(Icons.swap_horiz, size: 18),
-                            label: Text(
+                            label: _pickerLabel(
                               configLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              showChevron: showTitle && configName != null,
                             ),
                           ),
                         ),
@@ -94,10 +99,9 @@ class ShellHeader extends StatelessWidget {
                             key: sitePickerButtonKey,
                             onPressed: canSelectSite ? onOpenSitePicker : null,
                             icon: const Icon(Icons.dns_outlined, size: 18),
-                            label: Text(
+                            label: _pickerLabel(
                               siteLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              showChevron: showTitle && canSelectSite,
                             ),
                           ),
                         ),
@@ -147,7 +151,7 @@ class ShellHeader extends StatelessWidget {
                       Icons.info_outline,
                       size: 18,
                       semanticLabel: diagnosticsSummary,
-                      color: theme.colorScheme.onSurfaceVariant,
+                      color: secondaryInk,
                     ),
                   ),
                 ),
@@ -156,7 +160,7 @@ class ShellHeader extends StatelessWidget {
                 Text(
                   'v$version',
                   style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
+                    color: secondaryInk,
                   ),
                 ),
               ],
@@ -166,4 +170,17 @@ class ShellHeader extends StatelessWidget {
       },
     ),
   );
+
+  static Widget _pickerLabel(String label, {required bool showChevron}) {
+    final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
+    if (!showChevron) return text;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: text),
+        const SizedBox(width: AppSpace.xs),
+        const Icon(Icons.expand_more, size: 16),
+      ],
+    );
+  }
 }

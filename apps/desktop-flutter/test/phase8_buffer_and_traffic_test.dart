@@ -1,10 +1,15 @@
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/ui/player_controller.dart';
 import 'package:webhtv_pc/ui/player_overlay.dart';
 import 'package:webhtv_pc/ui/theme.dart';
+
+import 'support/test_fonts.dart';
 
 Widget wrap(Widget child) => MaterialApp(
   theme: buildAppTheme(Brightness.dark),
@@ -36,6 +41,80 @@ double _contrastRatio(Color a, Color b) {
 }
 
 void main() {
+  final captures = Platform.environment['PLAYER_LOADING_CAPTURE_DIR'];
+  if (captures != null) setUpAll(loadFixtureFonts);
+
+  for (final (name, background) in [
+    ('dark', Colors.black),
+    ('light', const Color(0xFFF4F6FB)),
+  ]) {
+    testWidgets(
+      'loading indicator leaves the underlying $name frame unpainted',
+      (tester) async {
+        tester.view.physicalSize = const Size(180, 160);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final theme = buildAppTheme(Brightness.dark);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme.copyWith(
+              textTheme: theme.textTheme.apply(fontFamily: 'FixtureCJK'),
+            ),
+            home: const SizedBox.expand(),
+            builder: (_, child) => RepaintBoundary(
+              key: const ValueKey('loading-render'),
+              child: ColoredBox(
+                color: background,
+                child: const PlayerBufferingIndicator(
+                  size: 36,
+                  bytesPerSecond: 62000,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.text('62 KB/s'), findsOneWidget);
+        final spinner = find.byType(CircularProgressIndicator);
+        expect(spinner, findsOneWidget);
+        final ring = tester.getRect(spinner);
+        final x = (ring.right + 4).round();
+        final y = ring.center.dy.round();
+        final render = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('loading-render')),
+        );
+        final painted = await tester.runAsync(() async {
+          final image = await render.toImage();
+          try {
+            if (captures != null) {
+              final png = (await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              ))!;
+              final output = File('$captures/$name.png');
+              await output.parent.create(recursive: true);
+              await output.writeAsBytes(
+                png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+              );
+            }
+            final pixels = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            final i = (y * image.width + x) * 4;
+            return Color.fromARGB(
+              pixels.getUint8(i + 3),
+              pixels.getUint8(i),
+              pixels.getUint8(i + 1),
+              pixels.getUint8(i + 2),
+            );
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(painted, background);
+      },
+    );
+  }
+
   group('formatByteRate：屏显网速的格式化（纯函数）', () {
     test('MB/s 段：保留一位小数', () {
       expect(formatByteRate(12.8 * 1000 * 1000), '12.8 MB/s');
