@@ -98,6 +98,7 @@ import '../core/player_buttons.dart';
 import '../core/outbound_proxy.dart';
 import '../core/parse_failover.dart';
 import '../core/player_options.dart';
+import '../core/edited_hls_timeline.dart';
 import '../core/player_tracks.dart';
 import '../core/protocol.dart';
 import '../core/proxy_policy.dart';
@@ -11948,6 +11949,9 @@ class AppState extends ChangeNotifier
   /// Positive signature evidence owned by the active local proxy session/target.
   MediaFormat? proxyObservedFormatFor(String playbackUrl) =>
       _proxy.observedFormatFor(playbackUrl);
+
+  EditedHlsTimelineLookup? observeEditedHlsTimelineFor(String url) =>
+      _proxy.observeEditedHlsTimelineFor(url);
 
   /// A prospective session owns its own token until the foreground consumes it.
   EpisodePreload? prepareEpisodePreload({

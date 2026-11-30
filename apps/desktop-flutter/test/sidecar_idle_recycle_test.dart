@@ -294,8 +294,21 @@ void main() {
       );
       final request = await gate.take('/home');
       expect(host.cancel('cancel-me'), isTrue);
+      // The HTTP gate and cancel pipe have no shared ordering. A reply on the
+      // same FIFO IPC stream proves Python has handled the earlier cancel.
+      expect(
+        await host
+            .call(
+              SpiderMethod.heartbeat,
+              requestId: 'cancel-received-barrier',
+              deadline: _waitBound,
+            )
+            .timeout(_waitBound),
+        {'ok': true},
+      );
       time.advance(const Duration(minutes: 20));
       expect(host.process.isRunning, isTrue);
+      expect(time.activeCount, 0);
       await gate.reply(request, {'list': []});
       await failure;
       expect(host.process.isRunning, isTrue);

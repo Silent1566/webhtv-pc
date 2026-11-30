@@ -55,6 +55,7 @@ class _RecordingIO extends MediaIO {
   _RecordingIO(super.original, super.journal);
 
   final calls = <String>[];
+  bool completeDuringSeek = false;
 
   @override
   Future<void> pause() async {
@@ -72,6 +73,12 @@ class _RecordingIO extends MediaIO {
   Future<void> seek(Duration position) async {
     calls.add('seek');
     await super.seek(position);
+    if (completeDuringSeek) {
+      state = state.copyWith(completed: true, playing: false);
+      original.completedController.add(true);
+      original.playingController.add(false);
+      await Future<void>.value();
+    }
   }
 
   /// 把引擎置成"播放中"：页面据此认定拖动前在播。
@@ -176,11 +183,7 @@ void main() {
     test('拖动前本就暂停：松手不许 resume', () {
       final gate = PlayerDragPauseGate();
       expect(gate.begin(playing: false), isFalse, reason: '本来就没在播，不必暂停');
-      expect(
-        gate.end(),
-        isFalse,
-        reason: '松手一律 play() 等于替一个暂停着的用户点了播放',
-      );
+      expect(gate.end(), isFalse, reason: '松手一律 play() 等于替一个暂停着的用户点了播放');
     });
 
     test('拖动中重复 begin 不覆盖已记录的播放状态', () {
@@ -293,11 +296,10 @@ void main() {
       );
       await tester.pump();
 
-      expect(
-        events,
-        ['start', 'end'],
-        reason: '点一下进度条 = 一次导航，暂停随即恢复（既定语义，不是漏判）',
-      );
+      expect(events, [
+        'start',
+        'end',
+      ], reason: '点一下进度条 = 一次导航，暂停随即恢复（既定语义，不是漏判）');
       expect(seeks, greaterThan(0), reason: '点击确实 seek 了一次');
     });
   });
@@ -330,9 +332,13 @@ void main() {
       const off = PlayerOptions(dragPause: false);
       expect(off.copyWith(cache: false).dragPause, isFalse, reason: '未传即沿用原值');
       expect(off.copyWith(dragPause: true).dragPause, isTrue);
-      expect(const PlayerOptions(dragPause: false).normalized().dragPause, isFalse);
       expect(
-        const PlayerOptions(dragPause: false) == const PlayerOptions(dragPause: true),
+        const PlayerOptions(dragPause: false).normalized().dragPause,
+        isFalse,
+      );
+      expect(
+        const PlayerOptions(dragPause: false) ==
+            const PlayerOptions(dragPause: true),
         isFalse,
         reason: '该字段必须参与相等判定，否则设置页与浮层看不到变化',
       );
@@ -340,6 +346,27 @@ void main() {
   });
 
   group('PlayerPage 接线', () {
+    testWidgets(
+      'completion during drag seek must not implicitly replay the episode',
+      (tester) async {
+        final f = fixture();
+        final mounted = await mountRecorder(
+          tester,
+          PlayerPage(state: f.state, request: f.session.request),
+        );
+        final io = mounted.io;
+        io.emitPlaying();
+        await flush(tester);
+        io.completeDuringSeek = true;
+        final gesture = await halfDrag(tester);
+        await gesture.up();
+        await flush(tester);
+        expect(io.calls, ['pause', 'seek']);
+        await unmount(tester);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     testWidgets('VOD 播放中拖动：拖动期间暂停，松手续播', (tester) async {
       final f = fixture();
       final mounted = await mountRecorder(
@@ -355,18 +382,16 @@ void main() {
       expect(mounted.player.state.playing, isTrue, reason: '前置：VOD 在播');
 
       final gesture = await halfDrag(tester);
-      expect(
-        io.calls,
-        ['pause'],
-        reason: '拖动一开始就暂停；而且一格都没 seek——逐格 seek 会把画面按在 seeking=yes 上',
-      );
+      expect(io.calls, [
+        'pause',
+      ], reason: '拖动一开始就暂停；而且一格都没 seek——逐格 seek 会把画面按在 seeking=yes 上');
       await gesture.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['pause', 'seek', 'play'],
-        reason: '松手只发一次 seek，再按拖动前的状态续播（顺序 seek → play）',
-      );
+      expect(io.calls, [
+        'pause',
+        'seek',
+        'play',
+      ], reason: '松手只发一次 seek，再按拖动前的状态续播（顺序 seek → play）');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
@@ -395,11 +420,7 @@ void main() {
         isEmpty,
         reason: '拖动期间一次引擎 seek 都不许发（根因就是这些 seek 排队）',
       );
-      expect(
-        io.calls,
-        ['pause'],
-        reason: '拖动期间页面只记目标：即时动作只有暂停',
-      );
+      expect(io.calls, ['pause'], reason: '拖动期间页面只记目标：即时动作只有暂停');
 
       final duringDrag = timeLabels(tester);
       expect(
@@ -415,11 +436,11 @@ void main() {
         1,
         reason: '松手恰好一次 seek，不多不少',
       );
-      expect(
-        io.calls,
-        ['pause', 'seek', 'play'],
-        reason: '先 seek 再 play：先播再跳会闪回旧位置',
-      );
+      expect(io.calls, [
+        'pause',
+        'seek',
+        'play',
+      ], reason: '先 seek 再 play：先播再跳会闪回旧位置');
       expect(
         timeLabels(tester),
         duringDrag,
@@ -468,18 +489,10 @@ void main() {
       await flush(tester);
 
       final gesture = await halfDrag(tester);
-      expect(
-        io.calls,
-        isEmpty,
-        reason: '本来就没在播，拖动不必再暂停，也还不该 seek',
-      );
+      expect(io.calls, isEmpty, reason: '本来就没在播，拖动不必再暂停，也还不该 seek');
       await gesture.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['seek'],
-        reason: '松手 seek 一次；play() 等于替一个暂停着的用户点了播放',
-      );
+      expect(io.calls, ['seek'], reason: '松手 seek 一次；play() 等于替一个暂停着的用户点了播放');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
@@ -552,11 +565,11 @@ void main() {
       expect(io.calls, ['pause'], reason: '回看拖动也要先暂停，拖动期间同样不 seek');
       await gesture.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['pause', 'seek', 'play'],
-        reason: '松手一次 seek，再回到拖动前的状态',
-      );
+      expect(io.calls, [
+        'pause',
+        'seek',
+        'play',
+      ], reason: '松手一次 seek，再回到拖动前的状态');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
@@ -574,11 +587,9 @@ void main() {
 
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await flush(tester);
-      expect(
-        io.calls,
-        ['seek'],
-        reason: '只有用户拖滑杆才暂停；seekBy 走 _controller.seek（一次落地），不经过 gate',
-      );
+      expect(io.calls, [
+        'seek',
+      ], reason: '只有用户拖滑杆才暂停；seekBy 走 _controller.seek（一次落地），不经过 gate');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
@@ -604,18 +615,10 @@ void main() {
       expect(slider.onSeekEnd, isNotNull, reason: '恒挂载：任何一次拖动都有 end 走到');
 
       final gesture = await halfDrag(tester);
-      expect(
-        io.calls,
-        isEmpty,
-        reason: '关掉开关只关掉"暂停"，拖动中照样不 seek、不暂停',
-      );
+      expect(io.calls, isEmpty, reason: '关掉开关只关掉"暂停"，拖动中照样不 seek、不暂停');
       await gesture.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['seek'],
-        reason: '松手恰好一次 seek——seek 频率与这个开关无关；且不 play',
-      );
+      expect(io.calls, ['seek'], reason: '松手恰好一次 seek——seek 频率与这个开关无关；且不 play');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
@@ -638,11 +641,10 @@ void main() {
       await toggleDragPause(tester);
       await gesture.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['pause', 'seek'],
-        reason: '这次拖动已经不算数（不许强行 play()），但用户选的位置仍要 seek 一次',
-      );
+      expect(io.calls, [
+        'pause',
+        'seek',
+      ], reason: '这次拖动已经不算数（不许强行 play()），但用户选的位置仍要 seek 一次');
 
       // 再开回来：如果上一次的 `_wasPlaying` 残留下来，这一次 begin() 会被
       // 判成重复 → 不再暂停（功能静默失效），松手却还会 play()。
@@ -655,11 +657,11 @@ void main() {
       expect(io.calls, ['pause'], reason: '下一次拖动必须仍然暂停（gate 没被残留状态废掉）');
       await second.up();
       await flush(tester);
-      expect(
-        io.calls,
-        ['pause', 'seek', 'play'],
-        reason: '并且松手 seek 一次后恢复播放——不是"不暂停却强行 play"',
-      );
+      expect(io.calls, [
+        'pause',
+        'seek',
+        'play',
+      ], reason: '并且松手 seek 一次后恢复播放——不是"不暂停却强行 play"');
 
       await unmount(tester);
       expect(tester.takeException(), isNull);
