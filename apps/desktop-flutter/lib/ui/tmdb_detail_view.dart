@@ -3486,12 +3486,9 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
         key: const ValueKey('tmdb-person-page'),
         appBar: AppBar(
           backgroundColor: Colors.transparent,
-          flexibleSpace: const IgnorePointer(
-            child: GlassPane(
-              borderRadius: BorderRadius.zero,
-              child: SizedBox.expand(),
-            ),
-          ),
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
           title: Text(person.name),
         ),
         body: switch (_phase) {

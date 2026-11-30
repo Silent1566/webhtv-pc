@@ -115,6 +115,57 @@ void main() {
     },
   );
 
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'caption controls reveal backdrop at rest in ${brightness.name}',
+      (tester) async {
+        mockWindow(tester);
+        final boundary = GlobalKey();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(brightness)
+                .copyWith(scaffoldBackgroundColor: Colors.transparent),
+            builder: (context, child) => RepaintBoundary(
+              key: boundary,
+              child: ColoredBox(
+                color: const Color(0xFF345678),
+                child: DesktopWindowFrame(child: child!),
+              ),
+            ),
+            home: const SizedBox.expand(key: _navigatorBody),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final buttonRects = [
+          for (final label in ['最小化', '最大化', '关闭'])
+            tester.getRect(find.byTooltip(label)),
+        ];
+        await tester.runAsync(() async {
+          final render =
+              boundary.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+          final image = await render.toImage();
+          try {
+            final pixels = (await image.toByteData())!;
+            for (final rect in buttonRects) {
+              final offset =
+                  ((rect.top + 4).toInt() * image.width +
+                      rect.center.dx.toInt()) *
+                  4;
+              expect(
+                [for (var i = 0; i < 4; i++) pixels.getUint8(offset + i)],
+                [0x34, 0x56, 0x78, 0xFF],
+                reason: '窗口按钮在静止状态下不应遮住底景',
+              );
+            }
+          } finally {
+            image.dispose();
+          }
+        });
+      },
+    );
+  }
+
   testWidgets('starts in maximized state and listens for maximize changes', (
     tester,
   ) async {
@@ -191,6 +242,11 @@ void main() {
     await notify(tester, 'leave-full-screen');
     expect(find.byTooltip('最小化'), findsOneWidget);
     expect(tester.getSize(body).height, lessThan(800));
+    expect(
+      MediaQuery.sizeOf(tester.element(body)),
+      tester.getSize(body),
+      reason: '页面视口必须排除自绘标题栏，避免全屏 Hero 越过窗口底部',
+    );
 
     fullscreen = true;
     await notify(tester, 'enter-full-screen');
@@ -234,6 +290,42 @@ void main() {
     expect(tester.getSize(body), Size(1024, 640 - captionHeight));
     expect(tester.getRect(find.byTooltip('关闭')).right, lessThanOrEqualTo(1024));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('body viewport tracks resize without losing media preferences', (
+    tester,
+  ) async {
+    mockWindow(tester);
+    final scaler = TextScaler.linear(1.5);
+    const padding = EdgeInsets.fromLTRB(2, 4, 6, 8);
+    const viewInsets = EdgeInsets.only(bottom: 20);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: scaler,
+            padding: padding,
+            viewInsets: viewInsets,
+            accessibleNavigation: true,
+            disableAnimations: true,
+          ),
+          child: DesktopWindowFrame(child: child!),
+        ),
+        home: const SizedBox.expand(key: _navigatorBody),
+      ),
+    );
+    for (final size in [const Size(1280, 800), const Size(1024, 640)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final body = find.byKey(_navigatorBody);
+      final media = MediaQuery.of(tester.element(body));
+      expect(media.size, tester.getSize(body));
+      expect(media.textScaler, same(scaler));
+      expect(media.padding, padding);
+      expect(media.viewInsets, viewInsets);
+      expect(media.accessibleNavigation, isTrue);
+      expect(media.disableAnimations, isTrue);
+    }
   });
 
   testWidgets('native fullscreen event wins over an in-flight startup read', (
