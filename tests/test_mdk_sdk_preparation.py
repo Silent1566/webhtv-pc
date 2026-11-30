@@ -551,6 +551,36 @@ class BuildWiringTests(unittest.TestCase):
             self.assertIn('FVP_DEPS_SHA256', text)
             self.assertIn('string(JSON', text)
 
+    def test_every_native_workflow_job_prepares_the_pinned_mdk_sdk(self):
+        cases = (
+            ('desktop-ci.yml', '  build-windows:\n', '  build-linux:\n',
+             'prepare_mdk_sdk.ps1', 'flutter build windows'),
+            ('desktop-ci.yml', '  build-linux:\n', '  e2e-linux-trial:\n',
+             'bash scripts/prepare_mdk_sdk.sh', 'flutter build linux --release'),
+            ('desktop-ci.yml', '  e2e-linux-trial:\n', None,
+             'bash scripts/prepare_mdk_sdk.sh', 'flutter build linux --debug'),
+            ('desktop-release.yml', '  build-windows:\n', '  build-linux:\n',
+             'prepare_mdk_sdk.ps1', 'flutter build windows'),
+            ('desktop-release.yml', '  build-linux:\n', None,
+             'bash scripts/prepare_mdk_sdk.sh', 'flutter build linux --release'),
+        )
+        for workflow, start, end, prepare, build in cases:
+            with self.subTest(workflow=workflow, job=start.strip()):
+                text = (ROOT / '.github/workflows' / workflow).read_text(encoding='utf-8')
+                begin = text.index(start)
+                finish = text.index(end, begin + len(start)) if end else len(text)
+                job = text[begin:finish]
+                self.assertIn(prepare, job, 'job must stage the locked SDK')
+                self.assertLess(job.index(prepare), job.index(build))
+
+    def test_native_job_cache_tracks_the_sdk_pin_and_prepared_archive(self):
+        for workflow in ('desktop-ci.yml', 'desktop-release.yml'):
+            with self.subTest(workflow=workflow):
+                text = (ROOT / '.github/workflows' / workflow).read_text(encoding='utf-8')
+                self.assertIn('.local/mdk-sdk', text)
+                self.assertIn('scripts/mdk-sdk.lock.json', text)
+                self.assertIn('scripts/prepare_mdk_sdk.ps1', text)
+                self.assertIn('scripts/prepare_mdk_sdk.sh', text)
     def test_prepare_scripts_cover_both_hosts(self):
         self.assertTrue(PS_SCRIPT.is_file())
         self.assertTrue(SH_SCRIPT.is_file())
