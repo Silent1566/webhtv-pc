@@ -72,7 +72,7 @@ if [ ! -f "$LOCK_FILE" ]; then echo "MDK SDK lock file not found: $LOCK_FILE" >&
 command -v python3 >/dev/null 2>&1 || { echo 'python3 is required to read the MDK SDK pin file' >&2; exit 1; }
 
 lock_get() {
-  python3 - "$LOCK_FILE" "$1" "$2" <<'PY'
+  python3 - "$LOCK_FILE" "$1" <<'PY'
 import json, sys
 lock = json.load(open(sys.argv[1], encoding='utf-8'))
 value = lock

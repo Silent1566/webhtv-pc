@@ -581,6 +581,11 @@ class BuildWiringTests(unittest.TestCase):
                 self.assertIn('scripts/mdk-sdk.lock.json', text)
                 self.assertIn('scripts/prepare_mdk_sdk.ps1', text)
                 self.assertIn('scripts/prepare_mdk_sdk.sh', text)
+    def test_bash_lock_reader_accepts_a_single_json_key(self):
+        text = SH_SCRIPT.read_text(encoding='utf-8')
+        helper = text.split('lock_get() {', 1)[1].split('\n}', 1)[0]
+        self.assertIn('python3 - "$LOCK_FILE" "$1"', helper)
+        self.assertNotIn('\"$2\"', helper)
     def test_prepare_scripts_cover_both_hosts(self):
         self.assertTrue(PS_SCRIPT.is_file())
         self.assertTrue(SH_SCRIPT.is_file())
