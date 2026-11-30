@@ -24,6 +24,7 @@ import 'common.dart';
 import 'image_header_scope.dart';
 import 'live_playback_session.dart';
 import 'player_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 import 'toast.dart';
@@ -533,9 +534,13 @@ class _SourceList extends StatelessWidget {
           child: ShellScrollUnderlap(
             viewportBottom: viewportBottom,
             builder: (context, _, leading) => ListView.builder(
-              padding: viewportBottom == null
+              padding:
+                  viewportBottom == null && shellDockBottomInsetOf(context) == 0
                   ? null
-                  : EdgeInsets.only(top: leading),
+                  : EdgeInsets.only(
+                      top: leading,
+                      bottom: shellDockBottomInsetOf(context),
+                    ),
               itemCount: sources.length,
               itemBuilder: (context, index) {
                 final source = sources[index];
@@ -544,6 +549,9 @@ class _SourceList extends StatelessWidget {
                 return ListTile(
                   dense: true,
                   selected: selectedHere,
+                  tileColor: Colors.transparent,
+                  selectedTileColor: Colors.transparent,
+                  selectedColor: Theme.of(context).colorScheme.primary,
                   leading: Icon(_iconForType(source.type), size: 18),
                   title: Tooltip(
                     message: source.name,
@@ -734,7 +742,9 @@ class _PlaylistViewState extends State<_PlaylistView> {
           key: ValueKey('live-group-$index'),
           dense: true,
           selected: selected,
-          selectedTileColor: theme.colorScheme.surfaceContainerHigh,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
+          selectedColor: theme.colorScheme.primary,
           leading: Icon(
             selected ? Icons.folder_open : Icons.folder_outlined,
             size: 18,
@@ -874,9 +884,14 @@ class _PlaylistViewState extends State<_PlaylistView> {
                         child: ShellScrollUnderlap(
                           viewportBottom: widget.viewportBottom,
                           builder: (context, _, leading) {
-                            final padding = widget.viewportBottom == null
+                            final padding =
+                                widget.viewportBottom == null &&
+                                    shellDockBottomInsetOf(context) == 0
                                 ? null
-                                : EdgeInsets.only(top: leading);
+                                : EdgeInsets.only(
+                                    top: leading,
+                                    bottom: shellDockBottomInsetOf(context),
+                                  );
                             return _groupDrawerOpen
                                 ? _buildGroupDrawer(theme, padding)
                                 : ListView.builder(
@@ -1059,9 +1074,7 @@ class _ChannelRow extends StatelessWidget {
     final theme = Theme.of(context);
     final canPlay = channel.urls.any((url) => url.trim().isNotEmpty);
     return Material(
-      color: selected
-          ? theme.colorScheme.surfaceContainerHigh
-          : theme.colorScheme.surface,
+      color: Colors.transparent,
       child: InkWell(
         onTap: canPlay ? onPlay : onPreview,
         child: Padding(
@@ -1098,6 +1111,7 @@ class _ChannelRow extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
+                          color: selected ? theme.colorScheme.primary : null,
                           fontWeight: selected
                               ? AppWeight.title
                               : AppWeight.body,
@@ -1249,9 +1263,14 @@ class _ChannelDetail extends StatelessWidget {
                 channel: channel,
                 onPlay: onPlay,
                 selectedLine: selectedLine,
-                padding: viewportBottom == null
+                padding:
+                    viewportBottom == null &&
+                        shellDockBottomInsetOf(context) == 0
                     ? null
-                    : EdgeInsets.only(top: leading),
+                    : EdgeInsets.only(
+                        top: leading,
+                        bottom: shellDockBottomInsetOf(context),
+                      ),
               ),
             ),
           ),
@@ -1281,18 +1300,28 @@ class _ChannelDetail extends StatelessWidget {
                 children: [
                   _ProgramList(
                     programs: programs,
-                    padding: viewportBottom == null
+                    padding:
+                        viewportBottom == null &&
+                            shellDockBottomInsetOf(context) == 0
                         ? null
-                        : EdgeInsets.only(top: leading),
+                        : EdgeInsets.only(
+                            top: leading,
+                            bottom: shellDockBottomInsetOf(context),
+                          ),
                     nowMs: nowMs,
                     catchup: catchup,
                     onCatchup: onCatchup,
                   ),
                   _LineList(
                     channel: channel,
-                    padding: viewportBottom == null
+                    padding:
+                        viewportBottom == null &&
+                            shellDockBottomInsetOf(context) == 0
                         ? null
-                        : EdgeInsets.only(top: leading),
+                        : EdgeInsets.only(
+                            top: leading,
+                            bottom: shellDockBottomInsetOf(context),
+                          ),
                     onPlay: onPlay,
                     selectedLine: selectedLine,
                   ),
@@ -1342,6 +1371,8 @@ class _ProgramList extends StatelessWidget {
         return ListTile(
           dense: true,
           selected: live,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
           leading: live
               ? Icon(Icons.play_circle_fill, size: 18, color: color)
               : null,
@@ -1398,7 +1429,9 @@ class _LineList extends StatelessWidget {
         child: ListTile(
           dense: true,
           selected: selectedLine == index,
-          selectedTileColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+          tileColor: Colors.transparent,
+          selectedTileColor: Colors.transparent,
+          selectedColor: Theme.of(context).colorScheme.primary,
           title: Text('线路 ${index + 1}'),
           subtitle: Text(
             urls[index],

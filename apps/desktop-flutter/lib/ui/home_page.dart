@@ -1,4 +1,4 @@
-/// 首页（观测台）：全幅 hero + 三条续播/推荐轨道。
+/// 首页（观测台）：全幅 hero + 续播、追剧、推荐与趋势轨道。
 ///
 /// 分工（见 `docs/phase11/design/01-home-hero.md`）：
 /// - 取数交给 `AppState`，折成 hero/轨道交给 `buildHomeFeed`，画卡片交给
@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import '../core/detail_recommendation.dart';
 import '../core/protocol.dart' show HeaderRule;
 import '../core/home_feed.dart';
+import '../core/tmdb_home_recommendation.dart';
 import '../core/home_hot.dart';
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_title.dart';
@@ -42,7 +43,10 @@ import 'playback_resume.dart';
 import 'recommendation_detail_route.dart';
 import 'recommendation_info_dialog.dart';
 import 'search_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
+import 'common.dart' show SectionHeader;
+import 'ai_content/home_ai_recommendation_section.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({
@@ -193,6 +197,31 @@ class _HomePageState extends State<HomePage> {
     final heroItems = p.heroItems;
     final candidates = p.candidates;
     final hasRails = p.hasRails;
+    final railsByKind = <HomeRailKind, HomeRail>{
+      for (final rail in [...rails, ...hot]) rail.kind: rail,
+    };
+    final allRails = [
+      for (final kind in homeRailDisplayOrder)
+        if (railsByKind[kind] != null) railsByKind[kind]!,
+    ];
+    final accountStatusIndex = allRails.indexWhere(
+      (rail) => rail.kind == HomeRailKind.recommendTmdb,
+    );
+    // AI 是虚拟槽位：插在它后面第一个真实轨道之前；后面没有轨道就落在末尾。
+    final aiAnchor = homeRailDisplayOrder
+        .skipWhile((kind) => kind != HomeRailKind.recommendAi)
+        .skip(1)
+        .where((kind) => railsByKind[kind] != null)
+        .firstOrNull;
+    final aiIndex = aiAnchor == null
+        ? -1
+        : allRails.indexWhere((rail) => rail.kind == aiAnchor);
+    final showAccountStatus =
+        _state.tmdbAccount.isConnected &&
+        _session.tmdbHome.recommendationKind ==
+            TmdbHomeRecommendationKind.account &&
+        _state.tmdbConfig.isReady &&
+        !rails.any((rail) => rail.kind == HomeRailKind.recommendTmdb);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -262,12 +291,28 @@ class _HomePageState extends State<HomePage> {
                               _activate(context, item, primary: false),
                         ),
                 ),
-                for (final rail in [...rails, ...hot])
+                for (final rail in allRails) ...[
+                  if (showAccountStatus &&
+                      accountStatusIndex >= 0 &&
+                      identical(rail, allRails[accountStatusIndex]))
+                    SliverToBoxAdapter(
+                      key: const ValueKey('home-account-status-sliver'),
+                      child: _accountRecommendationStatus(),
+                    ),
+                  if (aiIndex >= 0 && identical(rail, allRails[aiIndex]))
+                    SliverToBoxAdapter(
+                      key: const ValueKey('home-ai-sliver'),
+                      child: _homeAiRecommendations(),
+                    ),
                   SliverToBoxAdapter(
+                    key: ValueKey('home-rail-sliver-${rail.kind.name}'),
                     child: HomeRailView(
                       key: ValueKey(
                         'home-rail-${rail.kind.name}-${switch (rail.kind) {
-                          HomeRailKind.recommendTmdb || HomeRailKind.recommendDouban => _session.recommendationPagingKey,
+                          HomeRailKind.recommendTmdb => _session.tmdbHome.pagingKey(_session.tmdbHome.recommendationKind),
+                          HomeRailKind.trendingTmdbTv => _session.tmdbHome.pagingKey(TmdbHomeRecommendationKind.trendingTv),
+                          HomeRailKind.trendingTmdb => _session.tmdbHome.pagingKey(TmdbHomeRecommendationKind.trending),
+                          HomeRailKind.recommendDouban => _session.recommendationPagingKey,
                           _ => '',
                         }}',
                       ),
@@ -277,6 +322,14 @@ class _HomePageState extends State<HomePage> {
                           () => _session.loadMoreRecommendations(
                             RecommendationRow.tmdb,
                           ),
+                        HomeRailKind.trendingTmdbTv =>
+                          () => _session.tmdbHome.loadMore(
+                            TmdbHomeRecommendationKind.trendingTv,
+                          ),
+                        HomeRailKind.trendingTmdb =>
+                          () => _session.tmdbHome.loadMore(
+                            TmdbHomeRecommendationKind.trending,
+                          ),
                         HomeRailKind.recommendDouban =>
                           () => _session.loadMoreRecommendations(
                             RecommendationRow.douban,
@@ -284,6 +337,14 @@ class _HomePageState extends State<HomePage> {
                         _ => null,
                       },
                       hasMore: switch (rail.kind) {
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .hasMore,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .hasMore,
                         HomeRailKind.recommendTmdb =>
                           _session.recommendationHasMore(
                             RecommendationRow.tmdb,
@@ -297,12 +358,31 @@ class _HomePageState extends State<HomePage> {
                       onPagination: (message) =>
                           _session.recordRailPagination(rail.kind, message),
                       isLoading: () => switch (rail.kind) {
-                        HomeRailKind.recommendTmdb ||
+                        HomeRailKind.recommendTmdb =>
+                          _session.tmdbHome
+                              .row(_session.tmdbHome.recommendationKind)
+                              .loading,
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .loading,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .loading,
                         HomeRailKind.recommendDouban =>
                           _session.recommendationLoading,
                         _ => false,
                       },
                       paginationError: switch (rail.kind) {
+                        HomeRailKind.trendingTmdbTv =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trendingTv)
+                              .error,
+                        HomeRailKind.trendingTmdb =>
+                          _session.tmdbHome
+                              .row(TmdbHomeRecommendationKind.trending)
+                              .error,
                         HomeRailKind.recommendTmdb =>
                           _session.recommendationError(RecommendationRow.tmdb),
                         HomeRailKind.recommendDouban =>
@@ -321,6 +401,8 @@ class _HomePageState extends State<HomePage> {
                       ),
                       onLongPress: switch (rail.kind) {
                         HomeRailKind.recommendTmdb ||
+                        HomeRailKind.trendingTmdbTv ||
+                        HomeRailKind.trendingTmdb ||
                         HomeRailKind.recommendDouban => (item) => unawaited(
                           _showRecommendationInfo(item),
                         ),
@@ -338,12 +420,78 @@ class _HomePageState extends State<HomePage> {
                       },
                     ),
                   ),
-                const SliverToBoxAdapter(child: SizedBox(height: AppSpace.xxl)),
+                ],
+                if (showAccountStatus && accountStatusIndex < 0)
+                  SliverToBoxAdapter(
+                    key: const ValueKey('home-account-status-sliver'),
+                    child: _accountRecommendationStatus(),
+                  ),
+                if (aiIndex < 0)
+                  SliverToBoxAdapter(
+                    key: const ValueKey('home-ai-sliver'),
+                    child: _homeAiRecommendations(),
+                  ),
+                SliverToBoxAdapter(
+                  child: SizedBox(
+                    height: AppSpace.xxl + shellDockBottomInsetOf(context),
+                  ),
+                ),
               ],
             ),
           ],
         );
       },
+    );
+  }
+
+  Widget _homeAiRecommendations() => HomeAiRecommendationSection(
+    key: const ValueKey('home-ai-recommendations'),
+    state: _state,
+    onOpenItem: (item) => unawaited(_openHomeAiRecommendation(item)),
+    onSearchTitle: (title) => unawaited(_searchRecommendation(title)),
+  );
+
+  Future<void> _openHomeAiRecommendation(TmdbItem item) async {
+    if (item.identity == null) {
+      await _searchRecommendation(item.title);
+    } else {
+      await openRecommendationDetail(
+        context,
+        _state,
+        item,
+        site: _state.selectedSite,
+      );
+    }
+    if (mounted) _session.invalidateMetadata();
+  }
+
+  Widget _accountRecommendationStatus() {
+    final row = _session.tmdbHome.row(_session.tmdbHome.recommendationKind);
+    final message = row.loading
+        ? '正在加载我的推荐…'
+        : row.error != null
+        ? '我的推荐暂时无法加载，请稍后重试。'
+        : !row.hasLoaded
+        ? '等待加载我的推荐…'
+        : row.hasMore
+        ? '暂未找到可展示的推荐，可以继续加载。'
+        : 'TMDB 当前账户暂无可展示的电影或剧集推荐。';
+    return Padding(
+      key: const ValueKey('home-tmdb-account-empty'),
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.xl),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader(title: accountRecommendationRailTitle),
+          Text(message, style: Theme.of(context).textTheme.bodyMedium),
+          if (!row.loading && (row.hasMore || row.error != null))
+            TextButton(
+              onPressed: () =>
+                  unawaited(_session.tmdbHome.refresh(force: true)),
+              child: const Text('重新加载'),
+            ),
+        ],
+      ),
     );
   }
 

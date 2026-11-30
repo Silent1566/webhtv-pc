@@ -169,16 +169,97 @@ void main() {
       findsNothing,
       reason: 'Report body and its sections must share the page backdrop',
     );
-    expect(
-      find.descendant(
-        of: find.byType(AppBar),
-        matching: find.byType(GlassPane),
-      ),
-      findsOneWidget,
-    );
   }
 
   setUpAll(loadFixtureFonts);
+
+  testWidgets(
+    'report toolbar stays unframed while the range popup keeps its surface',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final theme = buildAppTheme(Brightness.dark);
+      const origin = ValueKey('report-origin');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.copyWith(
+            appBarTheme: theme.appBarTheme.copyWith(
+              elevation: 2,
+              scrolledUnderElevation: 8,
+              surfaceTintColor: theme.colorScheme.primary,
+            ),
+          ),
+          home: const Scaffold(body: SizedBox(key: origin)),
+        ),
+      );
+      unawaited(
+        Navigator.of(tester.element(find.byKey(origin))).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ViewingReportPage(
+              state: state,
+              historyOverride: viewingReportFixtureRecords,
+              now: viewingReportFixtureNow,
+              metadataOverride: viewingReportFixtureMetadata,
+              aiConfigOverride: const AiConfig(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final toolbar = find.byType(AppBar);
+      void expectUnframedToolbar() {
+        expect(
+          find.descendant(of: toolbar, matching: find.byType(GlassPane)),
+          findsNothing,
+        );
+        final material = tester.widget<Material>(
+          find.descendant(of: toolbar, matching: find.byType(Material)).first,
+        );
+        expect(material.color, Colors.transparent);
+        expect(material.surfaceTintColor, Colors.transparent);
+        expect(material.elevation, 0);
+      }
+
+      expectUnframedToolbar();
+      final scroll = find
+          .descendant(
+            of: find.byKey(const ValueKey('viewing-report-list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final position = tester.state<ScrollableState>(scroll).position;
+      position.jumpTo(160);
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(0));
+      expectUnframedToolbar();
+
+      final range = find.byKey(const ValueKey('viewing-report-range'));
+      await tester.tap(range);
+      await tester.pumpAndSettle();
+      final recent = find.text('最近7天');
+      final popup = tester.widget<Material>(
+        find.ancestor(
+          of: recent,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Material && widget.type == MaterialType.card,
+          ),
+        ),
+      );
+      expect(
+        popup.color,
+        theme.colorScheme.surfaceContainerHigh.withValues(alpha: .97),
+      );
+      await tester.tap(recent);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: range, matching: recent), findsOneWidget);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(find.byKey(origin), findsOneWidget);
+      expect(find.byType(ViewingReportPage), findsNothing);
+    },
+  );
 
   testWidgets(
     'unframed report hint ink meets contrast on exposed light backdrop',

@@ -1,0 +1,82 @@
+[
+  {
+    "file": "before-dark-1280x800.png",
+    "sha256": "2dc7868a217ff7b40ba821b76cf9337a0c7b473ccf1cf25cdad06e620fc90327",
+    "source": ".local/atrium-shell-evidence/integration/before-dark-1280x800.png"
+  },
+  {
+    "file": "before-dark-1024x640.png",
+    "sha256": "b2a23d038ec1cec4145a20ef521e1540f87c2a71ebac83257aba2249aa568700",
+    "source": ".local/atrium-shell-evidence/integration/before-dark-1024x640.png"
+  },
+  {
+    "file": "before-light-1280x800.png",
+    "sha256": "3e270e1287e3c9004c2744d1e1e10d5b85e81084813b55ef7e991a9aa5ca78e6",
+    "source": ".local/atrium-shell-evidence/integration/before-light-1280x800.png"
+  },
+  {
+    "file": "before-light-1024x640.png",
+    "sha256": "af5c0f53a9d5f7d454bfbc19168784a4c9a8ded3a81426c5c0790fc71527e963",
+    "source": ".local/atrium-shell-evidence/integration/before-light-1024x640.png"
+  },
+  {
+    "file": "after-dark-1280x800.png",
+    "sha256": "7de345b39edee9fb6aa12fcb67168bd3be68b93fc0c81dfe7ec6a3b6591f3001",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-1280x800.png"
+  },
+  {
+    "file": "after-dark-1024x640.png",
+    "sha256": "689f39656124cf3947a9737f93878e6fbf1a239f1242fa75de5fe8155bc0410d",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-1024x640.png"
+  },
+  {
+    "file": "after-light-1280x800.png",
+    "sha256": "1a0e9c0b4733243e06b77fb4c94cf38413c93eb7048d9f988370aa269de4cd63",
+    "source": ".local/atrium-shell-evidence/integration/after-light-1280x800.png"
+  },
+  {
+    "file": "after-light-1024x640.png",
+    "sha256": "57c3a1e9389512fc5097d7c073886986a56281b7de89f86f0b425b0888f14486",
+    "source": ".local/atrium-shell-evidence/integration/after-light-1024x640.png"
+  },
+  {
+    "file": "after-dark-hover-badge-1280x800.png",
+    "sha256": "0d696a7ca4dde5083b8f07a3cf13b1d24bd31cab4c75293e2ee9817fce88ef26",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-hover-badge-1280x800.png"
+  },
+  {
+    "file": "after-dark-focus-1280x800.png",
+    "sha256": "43d4308a8e4040e12d4a4433612b488ac9b7c622712261ec225290f2c339b7e0",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-focus-1280x800.png"
+  },
+  {
+    "file": "after-dark-large-text.png",
+    "sha256": "d09e3ff0fb6b4b511273e68fe9fe59138306b3e3d19b4bac086376c079fcdddb",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-large-text.png"
+  },
+  {
+    "file": "after-dark-small-width.png",
+    "sha256": "18538b3122751fb88aeb74f0846d69a3356ce77594d109cb5e5d57ead4ade1bf",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-small-width.png"
+  },
+  {
+    "file": "after-dark-longnames.png",
+    "sha256": "6f203824c0664cc60f2a481c1a6b55c987d2c48f7d7b1b4e053a53084e5ca859",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-longnames.png"
+  },
+  {
+    "file": "after-dark-no-config.png",
+    "sha256": "4bead46ab7b92cb412cf57b7cabd937d71c83972ba6fb9a9ab712209239c0500",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-no-config.png"
+  },
+  {
+    "file": "after-dark-settings-1024x640.png",
+    "sha256": "86b37f90e21e1daaa5c896ed15172ee0536ae64641825c05d536b0eb151a0d54",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-settings-1024x640.png"
+  },
+  {
+    "file": "after-dark-history-last-row-1024x640.png",
+    "sha256": "eeb27021ef3095799463e5789a27f3adffd011874d18614ac7b83fd795dd8520",
+    "source": ".local/atrium-shell-evidence/integration/after-dark-history-last-row-1024x640.png"
+  }
+]

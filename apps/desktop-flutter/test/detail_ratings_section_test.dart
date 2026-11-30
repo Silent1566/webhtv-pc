@@ -1,7 +1,7 @@
 /// 详情页评分与外链的两段展示门禁（用户需求 2026-11-11）。
 ///
 /// 锁四件事：
-/// 1. 评分只作**静态信息**：与 TMDB 标签同样式、同强调底色，不可点击、无外链图标；
+/// 1. 评分只作**静态信息**：中性底色配琥珀星标，不可点击、无外链图标；
 /// 2. **有的才显示**：没有分值、或分值不合法时该来源整条不出现，不画占位；
 /// 3. 外链沉到页尾，只用站名 + 外链图标的描边按钮，不再重复分值；
 /// 4. 两段**共用一次查询**：页面只发一轮请求，换作品才重查。
@@ -122,6 +122,49 @@ void main() {
         );
       }
     });
+
+    for (final brightness in Brightness.values) {
+      testWidgets('score text stays readable over artwork in $brightness', (
+        tester,
+      ) async {
+        final theme = buildAppTheme(brightness);
+        final scheme = theme.colorScheme;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: DetailRatingTags(ratings: _built(), tmdbRating: 8.4),
+            ),
+          ),
+        );
+
+        for (final key in ['tmdb-detail-rating', 'detail-rating-tag-imdb']) {
+          final chip = find.byKey(ValueKey(key));
+          final decoration =
+              tester.widget<Container>(chip).decoration! as BoxDecoration;
+          final fill = decoration.color!;
+          expect(fill, scheme.primaryContainer);
+          expect(fill, isNot(scheme.surfaceContainerHighest));
+          final label = tester.widget<Text>(
+            find.descendant(of: chip, matching: find.byType(Text)),
+          );
+          final ink = label.style!.color!;
+          expect(ink, scheme.onSurface);
+          for (final artwork in [Colors.black, Colors.white]) {
+            final surface = Color.alphaBlend(fill, artwork).computeLuminance();
+            final foreground = ink.computeLuminance();
+            final ratio = foreground > surface
+                ? (foreground + .05) / (surface + .05)
+                : (surface + .05) / (foreground + .05);
+            expect(ratio, greaterThanOrEqualTo(4.5), reason: key);
+          }
+          final star = tester.widget<Icon>(
+            find.descendant(of: chip, matching: find.byIcon(Icons.star)),
+          );
+          expect(star.color, scheme.primary);
+        }
+      });
+    }
 
     testWidgets('评分标签不可点击，也不带外链图标', (tester) async {
       await tester.pumpWidget(

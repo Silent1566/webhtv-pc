@@ -29,6 +29,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/player_page.dart';
@@ -84,7 +85,10 @@ void main() {
     });
     await state.bootstrap();
 
-    final imported = await state.importConfig(configText, displayName: 'phase7-resume');
+    final imported = await state.importConfig(
+      configText,
+      displayName: 'phase7-resume',
+    );
     expect(imported, isTrue, reason: state.lastError?.logLine);
 
     final home = state.homeResult!;
@@ -120,12 +124,18 @@ void main() {
 
     // A 段：真实 UI 路径。先渲染壳层，再走详情页。
     await tester.pumpWidget(
-      MaterialApp(home: AppShell(state: state, startup: const StartupArguments())),
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: AppShell(state: state, startup: const StartupArguments()),
+      ),
     );
     await tester.pumpAndSettle(const Duration(seconds: 5));
 
     await tester.pumpWidget(
-      MaterialApp(home: DetailPage(state: state, vod: vod)),
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light),
+        home: DetailPage(state: state, vod: vod),
+      ),
     );
     await tester.pumpAndSettle(const Duration(seconds: 5));
 
@@ -183,10 +193,7 @@ void main() {
 
     // duration 未知（缓存耗尽的典型形态）也必须拒绝。
     expect(
-      isGenuineEndDuration(
-        duration: Duration.zero,
-        position: farFromEnd,
-      ),
+      isGenuineEndDuration(duration: Duration.zero, position: farFromEnd),
       isFalse,
       reason: 'duration<=0 不得判为真播完',
     );

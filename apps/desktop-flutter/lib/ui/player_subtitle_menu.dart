@@ -150,7 +150,13 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
     );
   }
 
-  Future<void> _showSubtitleMenu() async {
+  Future<void> _showSubtitleMenu({bool fromButton = false}) async {
+    if (_subtitleMenuOpen) return;
+    final origin = fromButton
+        ? panelOriginRect(context, _subtitleMenuAnchor)
+        : null;
+    if (fromButton) _subtitleMenuFocus.requestFocus();
+    _subtitleMenuOpen = true;
     final options = _controller.subtitleOptions;
     // 次字幕的入口与候选都在 core 里判（[canOfferSecondarySubtitle] 要求至少
     // 两条真实字幕轨）：界面只把「引擎报了哪些字幕轨」「主字幕是哪一条」递进去，
@@ -168,11 +174,13 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
             excludeId: primaryId,
           )
         : const <PlayerTrackOption>[];
-    final selected = await showPlayerGlassSheet<Object>(
-      context: context,
-      builder: (context) => SafeArea(
+    ModalRoute<Object?>? menuRoute;
+    Widget content(BuildContext context) {
+      menuRoute = ModalRoute.of<Object?>(context);
+      return SafeArea(
         child: ListView(
           shrinkWrap: true,
+          physics: origin == null ? null : const NeverScrollableScrollPhysics(),
           children: [
             for (final option in options)
               ListTile(
@@ -237,8 +245,42 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
             ),
           ],
         ),
-      ),
-    );
+      );
+    }
+
+    Object? selected;
+    try {
+      selected = origin == null
+          ? await showPlayerGlassSheet<Object>(
+              context: context,
+              builder: content,
+            )
+          : await showOriginGlassPanel<Object>(
+              context: context,
+              origin: origin,
+              blurBackdrop: false,
+              builder: content,
+            );
+    } finally {
+      void releaseMenu() {
+        _subtitleMenuOpen = false;
+        if (mounted &&
+            fromButton &&
+            selected != 'search' &&
+            selected != 'local' &&
+            (ModalRoute.of(context)?.isCurrent ?? false)) {
+          _touchControls();
+          _subtitleMenuFocus.requestFocus();
+        }
+      }
+
+      final route = menuRoute;
+      if (route == null) {
+        releaseMenu();
+      } else {
+        unawaited(route.completed.whenComplete(releaseMenu));
+      }
+    }
     if (selected == null || !mounted) return;
     if (selected == 'search') {
       await _showSubtitleSearch();

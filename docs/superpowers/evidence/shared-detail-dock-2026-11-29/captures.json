@@ -1,0 +1,57 @@
+[
+  {
+    "file": "before-source-dark-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/before-source-dark-1280x800.png",
+    "sha256": "6ba2ee3935c063284a9acf4a3fc1df32c63143ff17b1f4abb306077732d7934e"
+  },
+  {
+    "file": "before-source-light-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/before-source-light-1280x800.png",
+    "sha256": "fe3a88be4952a79531445e4627fd127d24400cf6b72d369d7e96b85ec9e030b5"
+  },
+  {
+    "file": "before-person-dark-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/before-person-dark-1280x800.png",
+    "sha256": "9ec5726ee112d2ea2b677d7cffa9cb270aa39a43d6164a5e9be31b77df471f7b"
+  },
+  {
+    "file": "before-person-light-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/before-person-light-1280x800.png",
+    "sha256": "a9ba43f611ec1404eb455591e11a8be538a91e7e81c0525e1f2460e79f7c0e9e"
+  },
+  {
+    "file": "after-source-dark-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-source-dark-1280x800.png",
+    "sha256": "80442afb6a33d4c7e3b7f0412bf4252fbe8bb411f296734c2d79d26cd83d5c87"
+  },
+  {
+    "file": "after-source-light-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-source-light-1280x800.png",
+    "sha256": "079c22c4fdd854a798167d93ed982a527cb7cfb776bf7cf74e1fb3a01026b90b"
+  },
+  {
+    "file": "after-person-dark-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-person-dark-1280x800.png",
+    "sha256": "d9a3dd3c165c4805925818f17cb3d713a2f090493eb45950042da95764673782"
+  },
+  {
+    "file": "after-person-light-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-person-light-1280x800.png",
+    "sha256": "ebc89a91862c494aa93e15d94211771850602ec3dbde5e310beec09b002b5bed"
+  },
+  {
+    "file": "after-source-dark-hidden-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-source-dark-hidden-1280x800.png",
+    "sha256": "6ba2ee3935c063284a9acf4a3fc1df32c63143ff17b1f4abb306077732d7934e"
+  },
+  {
+    "file": "after-person-dark-hidden-1280x800.png",
+    "source": ".local/detail-dock-evidence/flow/after-person-dark-hidden-1280x800.png",
+    "sha256": "9ec5726ee112d2ea2b677d7cffa9cb270aa39a43d6164a5e9be31b77df471f7b"
+  },
+  {
+    "file": "after-source-dark-compact-tail-1024x640.png",
+    "source": ".local/detail-dock-evidence/flow/after-source-dark-compact-tail-1024x640.png",
+    "sha256": "e7ac4d8b6f9d7d16839b0ed696ad39f9b91fb283050c83bcba9d932ab7c6c44a"
+  }
+]

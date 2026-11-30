@@ -121,13 +121,13 @@ void main() {
     );
     // 挂载期等真实 IO 落地：固定 12 轮在慢 runner 上会泵不到位。
     await settle(tester);
-    expect(find.byType(NavigationRail), findsOneWidget);
+    expect(find.byType(ShellDock), findsOneWidget);
   }
 
   Future<void> select(WidgetTester tester, ShellSection section) async {
     tester
-        .widget<NavigationRail>(find.byType(NavigationRail))
-        .onDestinationSelected!(section.index);
+        .widget<ShellDock>(find.byType(ShellDock))
+        .onDestinationSelected(section.index);
     await tester.pump();
   }
 
@@ -135,7 +135,7 @@ void main() {
     'shell switch is visible and moves only content within a stable shell',
     (tester) async {
       await mount(tester);
-      final rail = tester.getRect(find.byType(NavigationRail));
+      final dock = tester.getRect(find.byType(ShellDock));
       // 顶栏的稳定参照取「推送」：配置维护已收进设置，顶栏只剩切换入口，
       // 这条用例要的是"外壳不动"，不是某个具体按钮的语义。
       final push = tester.getRect(find.byKey(const ValueKey('topbar-push')));
@@ -153,7 +153,7 @@ void main() {
       expect(middle.dx, greaterThan(end.dx));
       expect(first.dy, end.dy, reason: '切页不改变净高度');
       expect(_opacity(tester, target), 1);
-      expect(tester.getRect(find.byType(NavigationRail)), rail);
+      expect(tester.getRect(find.byType(ShellDock)), dock);
       expect(tester.getRect(find.byKey(const ValueKey('topbar-push'))), push);
       expect(tester.takeException(), isNull);
     },

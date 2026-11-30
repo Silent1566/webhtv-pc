@@ -13,6 +13,7 @@ import '../core/episode_range.dart';
 import '../core/episode_aggregation.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
+import 'shell_navigation.dart';
 import 'wallpaper_backdrop.dart';
 import 'backdrop_scrim.dart';
 import 'episode_version_dialog.dart';
@@ -76,82 +77,64 @@ import 'source_swap_sheet.dart';
 import 'spider_account_page.dart';
 import 'tmdb_widgets.dart';
 import 'toast.dart';
+import 'shell_dock_insets.dart';
+import 'glass_chrome.dart' show glassChromeControlTheme;
 import 'tokens.dart';
-import 'glass_chrome.dart';
 
 class BrowsePage extends StatelessWidget {
   const BrowsePage({
     super.key,
     required this.state,
-    this.shellUnderlap = false,
+    this.integratedHeader = false,
   });
 
-  final bool shellUnderlap;
-
   final AppState state;
+  final bool integratedHeader;
 
   @override
   Widget build(BuildContext context) {
-    if (!shellUnderlap) return _buildPage(null);
-    return LayoutBuilder(
-      builder: (context, page) => _buildPage(page.maxHeight),
-    );
-  }
-
-  Widget _buildPage(double? viewportBottom) {
-    final shellTop = shellUnderlap ? kShellContentTopInset : 0.0;
-    Widget belowBar(Widget child) => Padding(
-      padding: EdgeInsets.only(top: shellTop),
-      child: child,
-    );
     if (!state.hasConfig) {
-      return belowBar(
-        const _EmptyHint(
-          title: '还没有导入配置',
-          message: '请点击顶栏「导入配置」，支持 URL、本地文件和 JSON 文本三种方式。',
-        ),
+      return const _EmptyHint(
+        title: '还没有导入配置',
+        message: '请点击顶栏「导入配置」，支持 URL、本地文件和 JSON 文本三种方式。',
       );
     }
     final site = state.selectedSite;
     if (site == null) {
-      return belowBar(
-        const _EmptyHint(title: '请选择站点', message: '点击顶栏「选择站点」挑选一个可运行的站点。'),
-      );
+      return const _EmptyHint(title: '请选择站点', message: '点击顶栏「选择站点」挑选一个可运行的站点。');
     }
     final availability = state.siteItems
         .where((item) => item.site.key == site.key)
         .map((item) => item.availability)
         .firstWhereOrNull();
     if (availability?.preparing == true && state.homeResult == null) {
-      return belowBar(
-        _EmptyHint(
-          title: '正在准备当前站点',
-          message: availability!.reason ?? '准备完成后会自动加载内容。',
-        ),
+      return _EmptyHint(
+        title: '正在准备当前站点',
+        message: availability!.reason ?? '准备完成后会自动加载内容。',
       );
     }
     if (availability != null &&
         !availability.preparing &&
         !availability.available) {
-      return belowBar(
-        _UnsupportedSiteHint(
-          site: site,
-          availability: availability,
-          onRetry: () => state.loadHome(site),
-        ),
+      return _UnsupportedSiteHint(
+        site: site,
+        availability: availability,
+        onRetry: () => state.loadHome(site),
       );
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(height: shellTop),
-        // 分类条固定（页面级上下文，永远可达），筛选条与网格一起滚动。
-        _BrowseTabBar(state: state, site: site),
+        _BrowseTabBar(
+          state: state,
+          site: site,
+          integratedHeader: integratedHeader,
+        ),
         Expanded(
           child: Material(
             type: MaterialType.transparency,
-            child: _VodGrid(state: state, viewportBottom: viewportBottom),
+            child: _VodGrid(state: state),
           ),
         ),
       ],
@@ -181,7 +164,13 @@ const double _posterCaptionHeight = 40;
 /// 2. 侧栏还带 `type=4 · key=02544b32…` 这类**内部调试字段**，不该出现在 UI 上；
 /// 3. 分类是页面级上下文，横排在内容区顶部可以用满宽度，窗口缩放时也不挤压网格。
 class _BrowseTabBar extends StatefulWidget {
-  const _BrowseTabBar({required this.state, required this.site});
+  const _BrowseTabBar({
+    required this.state,
+    required this.site,
+    required this.integratedHeader,
+  });
+
+  final bool integratedHeader;
 
   final AppState state;
   final Site site;
@@ -228,7 +217,11 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
           type: MaterialType.transparency,
           child: Container(
             height: 46,
-            padding: const EdgeInsets.only(left: 8, right: 4, bottom: 1),
+            padding: EdgeInsets.only(
+              left: widget.integratedHeader ? AppSpace.xs : AppSpace.sm,
+              right: widget.integratedHeader ? AppSpace.lg : AppSpace.xs,
+              bottom: 1,
+            ),
             child: Row(
               children: [
                 Expanded(
@@ -302,7 +295,11 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
           curve: AppMotion.ease,
           alignment: Alignment.topCenter,
           child: open
-              ? _FilterPanel(state: state, groups: filters)
+              ? _FilterPanel(
+                  state: state,
+                  groups: filters,
+                  showSurface: !widget.integratedHeader,
+                )
               : const SizedBox.shrink(),
         ),
       ],
@@ -447,14 +444,20 @@ class _FilterToggleButton extends StatelessWidget {
 /// 分类条正下方的**内联筛选面板**容器：贴齐内容区左右内边距、横铺满整个宽度。
 ///
 /// 视觉目标是「媒体库的筛选工作台」而不是一个弹窗：
-/// - 染底区分层级，不画边线或投影；它是页面的一块区域，不是浮在页面之上的东西；
+/// - 与点播顶区整合时共用页面背景；独立呈现时用染底区分层级，不画边线或投影；
 /// - 维度多时面板自身纵向滚动，最大高度 = `max(窗口高 × 0.45, 340px)`：宽屏下
 ///   「年份 + 字母」这类大维度排成 1~3 行就够，不需要吃掉半屏；窗口最小尺寸
 ///   （1024×640，见 `app.dart` 的 `minimumSize`）下这也只占 340px，网格仍有余量；
 /// - 上下内边距 `AppSpace.md`、左右 `AppSpace.lg`（= 海报网格的 16px 内边距，
 ///   面板里的第一枚 chip 与第一列海报左边缘对齐）。
 class _FilterPanel extends StatelessWidget {
-  const _FilterPanel({required this.state, required this.groups});
+  const _FilterPanel({
+    required this.state,
+    required this.groups,
+    required this.showSurface,
+  });
+
+  final bool showSurface;
 
   final AppState state;
   final List<VodFilterGroup> groups;
@@ -463,35 +466,34 @@ class _FilterPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final maxHeight = math.max(MediaQuery.sizeOf(context).height * 0.45, 340.0);
     final active = state.categoryFilters;
-    return GlassPane(
-      child: Material(
-        type: MaterialType.transparency,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          // 只有 chip 区滚动，"已生效 + 重置"这一条钉在面板底部：维度多到要滚动时
-          // 重置按钮不能跟着滚出视野（那是用户筛不出结果时的唯一退路）。
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
-                    AppSpace.lg,
-                    AppSpace.md,
-                    AppSpace.lg,
-                    AppSpace.md,
-                  ),
-                  child: _FilterPanelBody(state: state, groups: groups),
+    final body = Material(
+      type: MaterialType.transparency,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        // 只有 chip 区滚动，"已生效 + 重置"这一条钉在面板底部：维度多到要滚动时
+        // 重置按钮不能跟着滚出视野（那是用户筛不出结果时的唯一退路）。
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpace.lg,
+                  AppSpace.md,
+                  AppSpace.lg,
+                  AppSpace.md,
                 ),
+                child: _FilterPanelBody(state: state, groups: groups),
               ),
-              if (active.isNotEmpty)
-                _FilterResetBar(state: state, groups: groups),
-            ],
-          ),
+            ),
+            if (active.isNotEmpty)
+              _FilterResetBar(state: state, groups: groups),
+          ],
         ),
       ),
     );
+    return showSurface ? GlassPane(child: body) : body;
   }
 }
 
@@ -844,11 +846,9 @@ class _FilterChip extends StatelessWidget {
   }
 }
 
-/// 海报网格区（§17.1 海报网格）：筛选条 + 海报网格 + 滚动加载页脚。
+/// 海报网格及滚动加载页脚，视口从分类和筛选区下方开始。
 class _VodGrid extends StatelessWidget {
-  const _VodGrid({required this.state, required this.viewportBottom});
-
-  final double? viewportBottom;
+  const _VodGrid({required this.state});
 
   final AppState state;
 
@@ -872,88 +872,62 @@ class _VodGrid extends StatelessWidget {
     // 分页页脚只在分类上下文里出现：首页结果没有分页语义。
     final paged = state.selectedTypeId != null && vods.isNotEmpty;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // 错误与通知不再在页面内拼横幅：它们由 `app.dart` 的全局投影推成右下角
-        // 通知（见 `ui/toast.dart`），页面只负责海报网格本身。
-        Expanded(
-          child: Stack(
-            // 等待条贴在**视口顶部**而不是追加在滚动内容里：原实现是 slivers
-            // 的最后一项（网格之后），网格填满视口时它落在视口外，首页刷新
-            // 期间（`loadHome` 保留旧列表）用户看不到任何变化。
-            children: [
-              ShellScrollUnderlap(
-                viewportBottom: viewportBottom,
-                builder: (context, constraints, leading) {
-                  // 整个网格共用一次列宽/DPR 计算，卡片重建时只读取已存的解码宽度。
-                  final metrics = _gridMetrics(context, constraints.maxWidth);
-                  return NotificationListener<ScrollNotification>(
-                    onNotification: _onScroll,
-                    child: CustomScrollView(
-                      slivers: [
-                        // 筛选条**不再常驻**。
-                        //
-                        // 它原来占内容区顶部 150~200px（多维度时更多），把海报挤下去，
-                        // 而多数时候用户并不筛选（用户反馈 2026-10-13：「筛选区域不再
-                        // 默认展示」）。现在它归分类条上的「筛选」按钮，点击后**悬浮**
-                        // 显示——不占布局、不推挤网格。
-                        if (vods.isEmpty)
-                          SliverPadding(
-                            padding: EdgeInsets.only(top: leading),
-                            sliver: SliverFillRemaining(
-                              hasScrollBody: false,
-                              child: _emptyState(
-                                loading: loading,
-                                hasClasses: hasClasses,
-                              ),
-                            ),
-                          )
-                        else
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              _posterGridPadding,
-                              14 + leading,
-                              _posterGridPadding,
-                              8,
-                            ),
-                            sliver: SliverGrid(
-                              gridDelegate: metrics.delegate,
-                              delegate: SliverChildBuilderDelegate(
-                                (context, index) => _VodCard(
-                                  key: ValueKey(
-                                    'vod-card-${vods[index].vodId}',
-                                  ),
-                                  vod: vods[index],
-                                  posterCacheWidth: metrics.posterCacheWidth,
-                                  onTap: () =>
-                                      _openDetail(context, vods[index]),
-                                ),
-                                childCount: vods.length,
-                              ),
-                            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final metrics = _gridMetrics(context, constraints.maxWidth);
+        return Stack(
+          children: [
+            NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: CustomScrollView(
+                slivers: [
+                  if (vods.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _emptyState(
+                        loading: loading,
+                        hasClasses: hasClasses,
+                      ),
+                    )
+                  else
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(
+                        _posterGridPadding,
+                        14,
+                        _posterGridPadding,
+                        8,
+                      ),
+                      sliver: SliverGrid(
+                        gridDelegate: metrics.delegate,
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) => _VodCard(
+                            key: ValueKey('vod-card-${vods[index].vodId}'),
+                            vod: vods[index],
+                            posterCacheWidth: metrics.posterCacheWidth,
+                            onTap: () => _openDetail(context, vods[index]),
                           ),
-                        if (paged)
-                          SliverToBoxAdapter(
-                            child: _ScrollFooter(state: state),
-                          ),
-                      ],
+                          childCount: vods.length,
+                        ),
+                      ),
                     ),
-                  );
-                },
+                  if (paged)
+                    SliverToBoxAdapter(child: _ScrollFooter(state: state)),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: shellDockBottomInsetOf(context)),
+                  ),
+                ],
               ),
-              // 覆盖层：不占布局、不遮挡海报（只有 2px），旧列表照常可见。
-              if (loading && vods.isNotEmpty)
-                const Positioned(
-                  left: 0,
-                  right: 0,
-                  top: 0,
-                  child: _BrowseBusyBar(),
-                ),
-            ],
-          ),
-        ),
-      ],
+            ),
+            if (loading && vods.isNotEmpty)
+              const Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                child: _BrowseBusyBar(),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -1728,8 +1702,12 @@ class _DetailPageState extends State<DetailPage> {
           ModalRoute.isCurrentOf(context) == false) {
         return;
       }
-      trace.mark(stage, fields: 'playableLines=$playableLines '
-          'partial=${widget.state.detailLinesLoading}');
+      trace.mark(
+        stage,
+        fields:
+            'playableLines=$playableLines '
+            'partial=${widget.state.detailLinesLoading}',
+      );
       if (_pageFrameTimings == null) {
         _finishPageFrameTrace('no_engine_frame');
         return;
@@ -3222,7 +3200,9 @@ class _DetailPageState extends State<DetailPage> {
     //
     // 反过来，种子对**别的集**也非空（详情页由 seed 打开时一直带着它）：那时
     // 本站那一集自己的记录才是精确答案，压掉它会让「点另一集」从 0 开始。
-    final seed = allowSeed ? _resumeSeedFor(line, episodeIndex, seedOverride) : null;
+    final seed = allowSeed
+        ? _resumeSeedFor(line, episodeIndex, seedOverride)
+        : null;
     final seedWins =
         seed != null &&
         seedOverridesExactHistory(
@@ -3240,7 +3220,8 @@ class _DetailPageState extends State<DetailPage> {
             flag: line.playbackFlag,
             episodeId: episode.url,
             episodeName: allowSeed && !widget.state.detailLinesLoading
-                ? episode.name : null,
+                ? episode.name
+                : null,
             sourceKey: _pageSourceKey,
           );
     // `targetDurationMs` 传 0：详情页拿不到目标集的真实时长（要 `open()` 成功
@@ -3390,7 +3371,8 @@ class _DetailPageState extends State<DetailPage> {
     );
     if (feedback == null) return;
     _playFeedback = feedback;
-    bool current() => feedback.isCurrent &&
+    bool current() =>
+        feedback.isCurrent &&
         selectionEpoch == _episodeSelectionEpoch &&
         (!partialAtStart || identical(detailAtStart, state.detailLoadTrace));
     if (state.detailLinesLoading) {
@@ -3525,11 +3507,9 @@ class _DetailPageState extends State<DetailPage> {
               tmdb: identity.hasIdentity ? identity : null,
               // 种子随请求一起下去，由播放器拿到目标集真实时长后重算比例
               // （见 `_resumeStartFor` 注释与 `PlaybackRequest.resumeSeed`）。
-              resumeSeed: partialAtStart ? null : _resumeSeedFor(
-                line,
-                episodeIndex,
-                resumeSeedOverride,
-              ),
+              resumeSeed: partialAtStart
+                  ? null
+                  : _resumeSeedFor(line, episodeIndex, resumeSeedOverride),
               // 播放源归属：原来源播放时进度要写回那条记录自己的源。
               //
               // 外部并入线路例外：那条线路的站点属于**当前配置**，把它们记到
@@ -4008,8 +3988,10 @@ class _DetailPageState extends State<DetailPage> {
     //
     // 分集完整命中决定能否续播；集入口失效不应阻止恢复仍存在的历史线路。
     // 用户手动切过线路后，历史不得把选择抢回去。
-    if (belongs && !state.detailLinesLoading &&
-        lines.isNotEmpty && _selectedLineFlag.isEmpty) {
+    if (belongs &&
+        !state.detailLinesLoading &&
+        lines.isNotEmpty &&
+        _selectedLineFlag.isEmpty) {
       // 自动选线路**只认本站记录**（改造前的语义）：跨源目标映射到的是当前
       // 线路，拿它选线路会把 `_selectedLineFlag` 钉死在首条线路上并永久锁死
       // （下面的 `isEmpty` 守卫让真详情到达后不再重解析）。
@@ -4182,298 +4164,319 @@ class _DetailPageState extends State<DetailPage> {
       ),
     ];
 
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
-        preferredSize: Size.fromHeight(
-          AppBarTheme.of(context).toolbarHeight ?? kToolbarHeight,
-        ),
-        child: ValueListenableBuilder<bool>(
-          valueListenable: _backdropReadiness,
-          builder: (context, hasBackdrop, _) {
-            final theme = Theme.of(context);
-            final hasAppArtwork =
-                context.findAncestorWidgetOfExactType<WallpaperBackdrop>() !=
-                null;
-            return Theme(
-              data: hasBackdrop ? glassChromeControlTheme(theme) : theme,
-              child: AppBar(
-                backgroundColor: hasBackdrop || hasAppArtwork
-                    ? Colors.transparent
-                    : theme.colorScheme.surface,
-                surfaceTintColor: Colors.transparent,
-                elevation: 0,
-                scrolledUnderElevation: 0,
-                flexibleSpace: hasBackdrop || hasAppArtwork
-                    ? const IgnorePointer(
-                        child: SizedBox.expand(
-                          child: BackdropScrim(kind: BackdropScrimKind.toolbar),
-                        ),
-                      )
-                    : null,
-                title: Text(headerData.title),
-                leading: IconButton(
-                  tooltip: '返回',
-                  onPressed: _closeDetail,
-                  icon: const Icon(Icons.arrow_back),
-                ),
-                actions: actions,
-              ),
-            );
-          },
-        ),
-      ),
-      body: Stack(
-        children: [
-          // 页面级**固定**背景（用户反馈 2026-10-13：「后续内容也应该显示在图片上」）。
-          //
-          // 为什么放在这里而不是头部里：`Positioned.fill` **脱离滚动**，所以
-          // 整页内容都浮在图上；图片不会随内容滚走、下半页也不会变回纯色。
-          // 头部因此不再自己画图（`paintImage: false`）。
-          Positioned.fill(
-            child: TmdbDetailBackdrop(
-              urls: headerData.backdropUrls,
-              readiness: _backdropReadiness,
-            ),
+    return ShellNavigationPage(
+      child: Scaffold(
+        extendBodyBehindAppBar: true,
+        appBar: PreferredSize(
+          preferredSize: Size.fromHeight(
+            AppBarTheme.of(context).toolbarHeight ?? kToolbarHeight,
           ),
-          if (loading && lines.isEmpty)
-            const Positioned.fill(child: Center(child: LoadingBlock()))
-          else
-            ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                // 详情错误不再在页面里拼横幅：它由 [_syncDetailErrorToast] 推成
-                // 右下角通知，动作（「换源」）随通知一起走——页面内没有第二个
-                // 渲染点，同一条错误只会出现在一处。
-                // 动态背景头部（`04` §3.1 ①）：用 TMDB 海报/剧照当背景，
-                // 未匹配时回退到来源海报，保证头部不空白。
-                // 高度由组件按视口自适应：图片框取整屏，内容贴它的底部
-                // （= 视口底部，窗口与全屏一致；2026-10-23 内容带退场）。
-                TmdbDetailHeader(
-                  // 图片由页面级背景负责（见本 body 的 Stack），头部只画内容。
-                  paintImage: false,
-                  compactWithoutArtwork: compactWithoutArtwork,
-                  data: headerData,
-                  platformLabel: playbackPlatformLabel(
-                    networks: headerData.networks,
-                  ),
-                  heroOverview: headerData.overview,
-                  // 评分多源并列：TMDB 分 + 兜底来源分 + 额外来源分，各取各的不互斥。
-                  ratingTags: Wrap(
-                    spacing: AppSpace.sm,
-                    runSpacing: AppSpace.xs,
-                    children: [
-                      // 三种情况：
-                      // - 有 TMDB 数据：走老链路（TMDB 分 + IMDB/烂番茄等外链）；
-                      // - 无 TMDB 但有外部详情：显示兜底来源的分（如「豆瓣 9.4」）；
-                      // - 都没有：不渲染占位。
-                      if (tmdbData != null)
-                        DetailRatingTags(
-                          ratings: ratingChips,
-                          tmdbRating: headerData.rating,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _backdropReadiness,
+            builder: (context, hasBackdrop, _) {
+              final theme = Theme.of(context);
+              final hasAppArtwork =
+                  context.findAncestorWidgetOfExactType<WallpaperBackdrop>() !=
+                  null;
+              return Theme(
+                data: hasBackdrop ? glassChromeControlTheme(theme) : theme,
+                child: AppBar(
+                  backgroundColor: hasBackdrop || hasAppArtwork
+                      ? Colors.transparent
+                      : theme.colorScheme.surface,
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  scrolledUnderElevation: 0,
+                  flexibleSpace: hasBackdrop || hasAppArtwork
+                      ? const IgnorePointer(
+                          child: SizedBox.expand(
+                            child: BackdropScrim(
+                              kind: BackdropScrimKind.toolbar,
+                            ),
+                          ),
                         )
-                      else if (external != null && headerData.rating > 0)
-                        TagChip(
-                          keyValue: 'detail-external-rating',
-                          label: headerData.ratingLabel,
-                          icon: Icons.star,
-                          emphasized: true,
-                        ),
-                      for (final entry in _extraRatings.entries)
-                        if ((external == null ||
-                                external.identity.kind != entry.key) &&
-                            !renderedRatingSources.contains(
-                              _ratingSourceOf(entry.key),
-                            ))
+                      : null,
+                  title: Text(headerData.title),
+                  leading: IconButton(
+                    tooltip: '返回',
+                    onPressed: _closeDetail,
+                    icon: const Icon(Icons.arrow_back),
+                  ),
+                  actions: actions,
+                ),
+              );
+            },
+          ),
+        ),
+        body: Stack(
+          children: [
+            // 页面级**固定**背景（用户反馈 2026-10-13：「后续内容也应该显示在图片上」）。
+            //
+            // 为什么放在这里而不是头部里：`Positioned.fill` **脱离滚动**，所以
+            // 整页内容都浮在图上；图片不会随内容滚走、下半页也不会变回纯色。
+            // 头部因此不再自己画图（`paintImage: false`）。
+            Positioned.fill(
+              child: TmdbDetailBackdrop(
+                urls: headerData.backdropUrls,
+                readiness: _backdropReadiness,
+              ),
+            ),
+            if (loading && lines.isEmpty)
+              const Positioned.fill(child: Center(child: LoadingBlock()))
+            else
+              ListView(
+                padding: EdgeInsets.only(
+                  bottom: ShellNavigationPage.bottomInsetOf(context),
+                ),
+                children: [
+                  // 详情错误不再在页面里拼横幅：它由 [_syncDetailErrorToast] 推成
+                  // 右下角通知，动作（「换源」）随通知一起走——页面内没有第二个
+                  // 渲染点，同一条错误只会出现在一处。
+                  // 动态背景头部（`04` §3.1 ①）：用 TMDB 海报/剧照当背景，
+                  // 未匹配时回退到来源海报，保证头部不空白。
+                  // 高度由组件按视口自适应：图片框取整屏，内容贴它的底部
+                  // （= 视口底部，窗口与全屏一致；2026-10-23 内容带退场）。
+                  TmdbDetailHeader(
+                    // 图片由页面级背景负责（见本 body 的 Stack），头部只画内容。
+                    paintImage: false,
+                    compactWithoutArtwork: compactWithoutArtwork,
+                    data: headerData,
+                    platformLabel: playbackPlatformLabel(
+                      networks: headerData.networks,
+                    ),
+                    heroOverview: headerData.overview,
+                    // 评分多源并列：TMDB 分 + 兜底来源分 + 额外来源分，各取各的不互斥。
+                    ratingTags: Wrap(
+                      spacing: AppSpace.sm,
+                      runSpacing: AppSpace.xs,
+                      children: [
+                        // 三种情况：
+                        // - 有 TMDB 数据：走老链路（TMDB 分 + IMDB/烂番茄等外链）；
+                        // - 无 TMDB 但有外部详情：显示兜底来源的分（如「豆瓣 9.4」）；
+                        // - 都没有：不渲染占位。
+                        if (tmdbData != null)
+                          DetailRatingTags(
+                            ratings: ratingChips,
+                            tmdbRating: headerData.rating,
+                          )
+                        else if (external != null && headerData.rating > 0)
                           TagChip(
-                            keyValue: 'detail-pipeline-rating-${entry.key.key}',
-                            label:
-                                '${entry.key.label} ${entry.value.toStringAsFixed(1)}',
+                            keyValue: 'detail-external-rating',
+                            label: headerData.ratingLabel,
                             icon: Icons.star,
                             emphasized: true,
                           ),
-                    ],
-                  ),
-                  // 只剩播放入口：简介已改为在 hero 内按剩余高度完整显示，
-                  // 「查看简介」按钮及其对话框按 2026-10-22 用户反馈移除。
-                  heroActions: lines.isEmpty
-                      ? null
-                      : Builder(
-                          key: const ValueKey('detail-hero-play-presentation'),
-                          builder: (context) {
-                            final copy = _heroPlayCopy(lines, vod);
-                            final button = FilledButton.icon(
-                              key: const ValueKey('detail-hero-play'),
-                              onPressed: () => _playFromHero(vod, lines),
-                              icon: const Icon(Icons.play_arrow),
-                              label: Text(copy.label),
-                            );
-                            return copy.tooltip == copy.label
-                                ? button
-                                : Tooltip(
-                                    key: const ValueKey(
-                                      'detail-hero-play-tooltip',
-                                    ),
-                                    message: copy.tooltip,
-                                    child: button,
-                                  );
-                          },
-                        ),
-                ),
-                // 正文统一留 16 边距（hero 不加，才能左右铺满）。
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // TMDB 状态条原在 hero 之上（会被悬浮 app bar 遮住），
-                      // 改到 hero 下方：既不与图标重叠，也更靠近正文。
-                      if (owned)
-                        TmdbStatusBar(
-                          state: tmdb,
-                          // 与空态的「配置 TMDB」共用同一段跳转，不写两遍。
-                          onConfigure: _openTmdbSettings,
-                          onMatch: _openMatchDialog,
-                          onRematch: _openMatchDialog,
-                          onSelectSeason: _openSeasonDialog,
-                          onRetry: () => state.reloadTmdb(),
-                        ),
-                      // 信息表已退场（2026-10-22 用户反馈）：`备注` 去掉，
-                      // `语言` 已进 hero 标签行，两行都不剩，空表不再渲染。
-                      //
-                      // 季度区**整行退场**（2026-11-12 用户反馈）：它与上面状态条
-                      // 右侧的「切换季度」本来就是同一个对话框的两个入口，却多占
-                      // 一整行，还要一条分隔线。现在「第几季」直接写进状态条，
-                      // 切季仍走那个按钮——行没了，能力没丢。
-                      //
-                      // 原来那条 `Divider(height: AppSpace.xxl)` 同时退场：
-                      // 它在深色底上是一条亮线，把季度/线路切成两段。
-                      // 间距按 DESIGN.md 标度：区块之间统一 `AppSpace.xl`。
-                      // 例外：状态条只有 40 高、文字在其中居中，视觉上自带约 10px
-                      // 下留白；这里只补 16，让「状态条 → 线路」看上去与其它区块
-                      // 一样是 ~32（用户 2026-11-12 反馈这一处偏大）。
-                      SizedBox(height: owned ? AppSpace.lg : AppSpace.xl),
-                      // 导航源模式**整段跳过**线路条、「没有可播放的剧集」提示与
-                      // 清空外部线路按钮（用户决策 4：导航站进来不显示线路，
-                      // 实际也没有播放线路），改渲染 TMDB 全集卡片。
-                      // 非导航源模式走下面原样的两条分支，行为一字不改。
-                      if (_navSourceMode)
-                        _buildNavSourceEpisodes(context, _ownedTmdb)
-                      else if (loading && lines.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: AppSpace.xl),
-                          child: LoadingBlock(),
-                        )
-                      // 普通站点但本片没有任何可播放线路：TMDB 已匹配时先等全季聚合
-                      // 落地（转圈），落地后铺全集卡片（用户决策 1）；TMDB 未匹配
-                      // 或摊不出剧集时才退回提示文字 + 换源入口。
-                      else if (noLineAggregating)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: AppSpace.xl),
-                          child: LoadingBlock(),
-                        )
-                      else if (noLineEpisodes.isNotEmpty)
-                        _buildNoLineEpisodes(context, noLineEpisodes)
-                      // 无线路、也无 TMDB 剧集可铺：给空态卡片。它必须解释
-                      // 「为什么不能播」，并同时给出 TMDB 与换源两条出路。
-                      else if (lines.isEmpty)
-                        GlassPane(
-                          blurBackdrop: false,
-                          padding: const EdgeInsets.all(AppSpace.md),
-                          child: _buildNoLineEmptyState(context, noLineTmdb),
-                        ),
-                      if (!_navSourceMode && lines.isNotEmpty) ...[
-                        // 线路选择（`04` §3.1 ④）：点击即切换，剧集卡片随之切换。
-                        // 对齐上游 `@id/flag` —— 上游也只渲染**当前线路**的选集区。
-                        if (state.detailLinesLoading)
-                          Padding(
-                            key: const ValueKey('detail-lines-loading'),
-                            padding: const EdgeInsets.only(bottom: AppSpace.md),
-                            child: Row(children: [
-                              const LoadingBlock(size: 16, center: false),
-                              const SizedBox(width: AppSpace.sm),
-                              Expanded(child: Text(
-                                '其余线路加载中，已加载剧集可播放',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              )),
-                            ]),
+                        for (final entry in _extraRatings.entries)
+                          if ((external == null ||
+                                  external.identity.kind != entry.key) &&
+                              !renderedRatingSources.contains(
+                                _ratingSourceOf(entry.key),
+                              ))
+                            TagChip(
+                              keyValue:
+                                  'detail-pipeline-rating-${entry.key.key}',
+                              label:
+                                  '${entry.key.label} ${entry.value.toStringAsFixed(1)}',
+                              icon: Icons.star,
+                              emphasized: true,
+                            ),
+                      ],
+                    ),
+                    // 只剩播放入口：简介已改为在 hero 内按剩余高度完整显示，
+                    // 「查看简介」按钮及其对话框按 2026-10-22 用户反馈移除。
+                    heroActions: lines.isEmpty
+                        ? null
+                        : Builder(
+                            key: const ValueKey(
+                              'detail-hero-play-presentation',
+                            ),
+                            builder: (context) {
+                              final copy = _heroPlayCopy(lines, vod);
+                              final button = FilledButton.icon(
+                                key: const ValueKey('detail-hero-play'),
+                                onPressed: () => _playFromHero(vod, lines),
+                                icon: const Icon(Icons.play_arrow),
+                                label: Text(copy.label),
+                              );
+                              return copy.tooltip == copy.label
+                                  ? button
+                                  : Tooltip(
+                                      key: const ValueKey(
+                                        'detail-hero-play-tooltip',
+                                      ),
+                                      message: copy.tooltip,
+                                      child: button,
+                                    );
+                            },
                           ),
-                        TmdbLineSelector(
-                          lines: lines,
-                          selectedFlag: _activeLine(lines).flag,
-                          // 「最近播放」标记（`design/02` §5）：只有
-                          // `matched == true` 才标——`matched == false` 涵盖
-                          // 「无历史」与「历史线路在但那一集已消失」两种情形，
-                          // 后者标出来会把用户引到一条没有那一集的线路上。
-                          // 线路 chip 的「最近播放」标的是**本站**上次那条线路；
-                          // 别的源的目标映射在当前线路上，标它等于标错线路。
-                          recentFlag: _ownResumeTarget(lines).matched
-                              ? _ownResumeTarget(lines).flag
-                              : '',
-                          episodeCounts: _episodeCountsByLine(lines),
-                          onChanged: (line) => _selectLine(line, lines),
-                          // 外部线路的来源站点与健康态（行尾色点 + Tooltip）。
-                          externalOrigins: {
-                            for (final entry in _externalRoutes.entries)
-                              entry.key: entry.value.siteName,
-                          },
-                          externalStatus: _externalStatus,
-                          // 换源的常驻次入口：即使没有报错也要能换。
-                          onSwapSource: _openSourceSwap,
-                        ),
-                        // 清空是**显式**动作：外部线路是临时的，用户要能主动退回原线路，
-                        // 而不是只能靠离开详情页来丢弃它。
-                        if (_externalLines.isNotEmpty)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: Padding(
-                              // 下 10 与区块头的下内边距同口径：这条按钮
-                              // 插在「线路」与「选集」之间，不能让选集贴着它。
+                  ),
+                  // 正文统一留 16 边距（hero 不加，才能左右铺满）。
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // TMDB 状态条原在 hero 之上（会被悬浮 app bar 遮住），
+                        // 改到 hero 下方：既不与图标重叠，也更靠近正文。
+                        if (owned)
+                          TmdbStatusBar(
+                            state: tmdb,
+                            // 与空态的「配置 TMDB」共用同一段跳转，不写两遍。
+                            onConfigure: _openTmdbSettings,
+                            onMatch: _openMatchDialog,
+                            onRematch: _openMatchDialog,
+                            onSelectSeason: _openSeasonDialog,
+                            onRetry: () => state.reloadTmdb(),
+                          ),
+                        // 信息表已退场（2026-10-22 用户反馈）：`备注` 去掉，
+                        // `语言` 已进 hero 标签行，两行都不剩，空表不再渲染。
+                        //
+                        // 季度区**整行退场**（2026-11-12 用户反馈）：它与上面状态条
+                        // 右侧的「切换季度」本来就是同一个对话框的两个入口，却多占
+                        // 一整行，还要一条分隔线。现在「第几季」直接写进状态条，
+                        // 切季仍走那个按钮——行没了，能力没丢。
+                        //
+                        // 原来那条 `Divider(height: AppSpace.xxl)` 同时退场：
+                        // 它在深色底上是一条亮线，把季度/线路切成两段。
+                        // 间距按 DESIGN.md 标度：区块之间统一 `AppSpace.xl`。
+                        // 例外：状态条只有 40 高、文字在其中居中，视觉上自带约 10px
+                        // 下留白；这里只补 16，让「状态条 → 线路」看上去与其它区块
+                        // 一样是 ~32（用户 2026-11-12 反馈这一处偏大）。
+                        SizedBox(height: owned ? AppSpace.lg : AppSpace.xl),
+                        // 导航源模式**整段跳过**线路条、「没有可播放的剧集」提示与
+                        // 清空外部线路按钮（用户决策 4：导航站进来不显示线路，
+                        // 实际也没有播放线路），改渲染 TMDB 全集卡片。
+                        // 非导航源模式走下面原样的两条分支，行为一字不改。
+                        if (_navSourceMode)
+                          _buildNavSourceEpisodes(context, _ownedTmdb)
+                        else if (loading && lines.isEmpty)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(
+                              vertical: AppSpace.xl,
+                            ),
+                            child: LoadingBlock(),
+                          )
+                        // 普通站点但本片没有任何可播放线路：TMDB 已匹配时先等全季聚合
+                        // 落地（转圈），落地后铺全集卡片（用户决策 1）；TMDB 未匹配
+                        // 或摊不出剧集时才退回提示文字 + 换源入口。
+                        else if (noLineAggregating)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(
+                              vertical: AppSpace.xl,
+                            ),
+                            child: LoadingBlock(),
+                          )
+                        else if (noLineEpisodes.isNotEmpty)
+                          _buildNoLineEpisodes(context, noLineEpisodes)
+                        // 无线路、也无 TMDB 剧集可铺：给空态卡片。它必须解释
+                        // 「为什么不能播」，并同时给出 TMDB 与换源两条出路。
+                        else if (lines.isEmpty)
+                          GlassPane(
+                            blurBackdrop: false,
+                            padding: const EdgeInsets.all(AppSpace.md),
+                            child: _buildNoLineEmptyState(context, noLineTmdb),
+                          ),
+                        if (!_navSourceMode && lines.isNotEmpty) ...[
+                          // 线路选择（`04` §3.1 ④）：点击即切换，剧集卡片随之切换。
+                          // 对齐上游 `@id/flag` —— 上游也只渲染**当前线路**的选集区。
+                          if (state.detailLinesLoading)
+                            Padding(
+                              key: const ValueKey('detail-lines-loading'),
                               padding: const EdgeInsets.only(
-                                top: AppSpace.xs,
-                                bottom: 10,
+                                bottom: AppSpace.md,
                               ),
-                              child: TextButton(
-                                key: const ValueKey('detail-clear-external'),
-                                onPressed: _clearExternalLines,
-                                child: const Text('清空外部线路'),
+                              child: Row(
+                                children: [
+                                  const LoadingBlock(size: 16, center: false),
+                                  const SizedBox(width: AppSpace.sm),
+                                  Expanded(
+                                    child: Text(
+                                      '其余线路加载中，已加载剧集可播放',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
+                          TmdbLineSelector(
+                            lines: lines,
+                            selectedFlag: _activeLine(lines).flag,
+                            // 「最近播放」标记（`design/02` §5）：只有
+                            // `matched == true` 才标——`matched == false` 涵盖
+                            // 「无历史」与「历史线路在但那一集已消失」两种情形，
+                            // 后者标出来会把用户引到一条没有那一集的线路上。
+                            // 线路 chip 的「最近播放」标的是**本站**上次那条线路；
+                            // 别的源的目标映射在当前线路上，标它等于标错线路。
+                            recentFlag: _ownResumeTarget(lines).matched
+                                ? _ownResumeTarget(lines).flag
+                                : '',
+                            episodeCounts: _episodeCountsByLine(lines),
+                            onChanged: (line) => _selectLine(line, lines),
+                            // 外部线路的来源站点与健康态（行尾色点 + Tooltip）。
+                            externalOrigins: {
+                              for (final entry in _externalRoutes.entries)
+                                entry.key: entry.value.siteName,
+                            },
+                            externalStatus: _externalStatus,
+                            // 换源的常驻次入口：即使没有报错也要能换。
+                            onSwapSource: _openSourceSwap,
                           ),
-                        _buildEpisodes(context, vod, lines),
-                      ],
+                          // 清空是**显式**动作：外部线路是临时的，用户要能主动退回原线路，
+                          // 而不是只能靠离开详情页来丢弃它。
+                          if (_externalLines.isNotEmpty)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: Padding(
+                                // 下 10 与区块头的下内边距同口径：这条按钮
+                                // 插在「线路」与「选集」之间，不能让选集贴着它。
+                                padding: const EdgeInsets.only(
+                                  top: AppSpace.xs,
+                                  bottom: 10,
+                                ),
+                                child: TextButton(
+                                  key: const ValueKey('detail-clear-external'),
+                                  onPressed: _clearExternalLines,
+                                  child: const Text('清空外部线路'),
+                                ),
+                              ),
+                            ),
+                          _buildEpisodes(context, vod, lines),
+                        ],
 
-                      // ⑥⑦⑧⑨ TMDB 附加区块（`04` §3.1）：失败时整块隐藏（不显示空态占位）。
-                      //
-                      // folder 展开**也要**渲染：被点的 folder 条目本身就是一部作品
-                      // （名称/海报/集数备注齐备），只是它没有线路而已（用户反馈
-                      // 「桥接站点还是没有 tmdb 详情页」）。信息表缺失字段由
-                      // `TmdbInfoTable` 自行跳过空值行。
-                      ..._buildTmdbBlocks(context, tmdb, headerData),
-                      // 短评排在相关视频之后、个性推荐之前（用户要求 2026-11-18）：
-                      // 它是「别人怎么看这部片」，属于作品信息的收尾，
-                      // 不该插在 TMDB 资料块中间，也不该压到推荐行下面。
-                      _buildExternalComments(context),
-                      _buildRecommendationBottom(vod),
-                      // 外部链接沉到页面最底部（用户决策 2026-11-11）：它是
-                      // 「去别的站继续查」的出口，不属于任何内容区块，放在推荐行
-                      // 之后才不会打断阅读。
-                      if (owned && tmdb.detail != null)
-                        // 不再套第二层 16/24 内边距：外层已经是左右 16、底 24，
-                        // 再套一次会让「外部链接」比上面所有区块右缩 16px。
-                        DetailRatingsSection(
-                          request: ratingRequest,
-                          ratings: ratings,
-                          onOpen: state.openExternalUrl,
-                          onCopy: copyToClipboard,
-                          keyPrefix: 'detail-ratings',
-                        ),
-                    ],
+                        // ⑥⑦⑧⑨ TMDB 附加区块（`04` §3.1）：失败时整块隐藏（不显示空态占位）。
+                        //
+                        // folder 展开**也要**渲染：被点的 folder 条目本身就是一部作品
+                        // （名称/海报/集数备注齐备），只是它没有线路而已（用户反馈
+                        // 「桥接站点还是没有 tmdb 详情页」）。信息表缺失字段由
+                        // `TmdbInfoTable` 自行跳过空值行。
+                        ..._buildTmdbBlocks(context, tmdb, headerData),
+                        // 短评排在相关视频之后、个性推荐之前（用户要求 2026-11-18）：
+                        // 它是「别人怎么看这部片」，属于作品信息的收尾，
+                        // 不该插在 TMDB 资料块中间，也不该压到推荐行下面。
+                        _buildExternalComments(context),
+                        _buildRecommendationBottom(vod),
+                        // 外部链接沉到页面最底部（用户决策 2026-11-11）：它是
+                        // 「去别的站继续查」的出口，不属于任何内容区块，放在推荐行
+                        // 之后才不会打断阅读。
+                        if (owned && tmdb.detail != null)
+                          // 不再套第二层 16/24 内边距：外层已经是左右 16、底 24，
+                          // 再套一次会让「外部链接」比上面所有区块右缩 16px。
+                          DetailRatingsSection(
+                            request: ratingRequest,
+                            ratings: ratings,
+                            onOpen: state.openExternalUrl,
+                            onCopy: copyToClipboard,
+                            keyPrefix: 'detail-ratings',
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-        ],
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }

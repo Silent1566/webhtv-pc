@@ -1,0 +1,92 @@
+[
+  {
+    "file": "before-grid-dark-1280x800-mid.png",
+    "sha256": "3502d6deaf413c4e11ddeff6733af7e901f2858a23712ad8f3663d4664411ddd",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-dark-1280x800-mid.png"
+  },
+  {
+    "file": "before-grid-dark-1280x800-last.png",
+    "sha256": "2cfff28a97c81a989a7ab713543201f64f902ca04e74c239fd7e551d88b9cb26",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-dark-1280x800-last.png"
+  },
+  {
+    "file": "before-grid-dark-1024x640-mid.png",
+    "sha256": "6ab4c7c91a6a82909853805454bc34fcf17bdb4ec078898227210176be4a5c7f",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-dark-1024x640-mid.png"
+  },
+  {
+    "file": "before-grid-dark-1024x640-last.png",
+    "sha256": "b38f6250c57dc6cc3be4e5714e40d5a4f3440ebf32aa5245c5ea4e42e3aa44c7",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-dark-1024x640-last.png"
+  },
+  {
+    "file": "before-grid-light-1280x800-mid.png",
+    "sha256": "1837b699ad5f4d1ab93f132c49346c8e36b0152e226abaecbee6daa098d1a7fc",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-light-1280x800-mid.png"
+  },
+  {
+    "file": "before-grid-light-1280x800-last.png",
+    "sha256": "aaf7c5d8d5e5db901d94f9a3f259f6b49e199115bbdcf5cbf84b5a76f013b1e1",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-light-1280x800-last.png"
+  },
+  {
+    "file": "before-grid-light-1024x640-mid.png",
+    "sha256": "d166021f93b3d816ae5bf57d7987fefeb3fd2d0670fd8c10b056910b250471db",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-light-1024x640-mid.png"
+  },
+  {
+    "file": "before-grid-light-1024x640-last.png",
+    "sha256": "70338e8fb10d162e05fad616b37924a504451ba7ad6d45f9ea8ae6575f110d9e",
+    "source": ".local/atrium-overlay-evidence/core/before-grid-light-1024x640-last.png"
+  },
+  {
+    "file": "after-grid-dark-1280x800-mid.png",
+    "sha256": "85c7d7aa179609d09ec1a36acf0dcafec24b7e8c7fbcdb41c42519111a8e99c7",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-dark-1280x800-mid.png"
+  },
+  {
+    "file": "after-grid-dark-1280x800-last.png",
+    "sha256": "333583293b3fda4458b11591fb95a08e3f0197491acce365640dc728d2fbcf4c",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-dark-1280x800-last.png"
+  },
+  {
+    "file": "after-grid-dark-1024x640-mid.png",
+    "sha256": "550ae28edc063c373b0118456edfe77361d41d911142464cfb3f9479a8004086",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-dark-1024x640-mid.png"
+  },
+  {
+    "file": "after-grid-dark-1024x640-last.png",
+    "sha256": "5191582b270cca5c007844b7b32134d513d10c619f6451ea3a2bd7b4be215c27",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-dark-1024x640-last.png"
+  },
+  {
+    "file": "after-grid-light-1280x800-mid.png",
+    "sha256": "89b35bbbe543c04c83b942a5c088f84bd64d3a721c419c6c5d472d05dd318a3b",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-light-1280x800-mid.png"
+  },
+  {
+    "file": "after-grid-light-1280x800-last.png",
+    "sha256": "7e41c45055b74d22943a8609cfa3adf70431ebcc0d77c0ce5c9fc6d66f8c0306",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-light-1280x800-last.png"
+  },
+  {
+    "file": "after-grid-light-1024x640-mid.png",
+    "sha256": "6251c8dc8ff293a8f663d54d5a91c66cb99b37d2b2dc06bbbeb7e6b710f4ab65",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-light-1024x640-mid.png"
+  },
+  {
+    "file": "after-grid-light-1024x640-last.png",
+    "sha256": "986db688b69e7288a7855a6032ee55c57014be90a79f7289becd191af3c528e5",
+    "source": ".local/atrium-overlay-evidence/core/after-grid-light-1024x640-last.png"
+  },
+  {
+    "file": "after-contour-normal-hover-badge.png",
+    "sha256": "31dc92f93a5211502524f24395aad0646f7980946062a9616c499dd1e843a1b1",
+    "source": ".local/atrium-overlay-evidence/core/after-contour-normal-hover-badge.png"
+  },
+  {
+    "file": "after-contour-compact2x-hover-badge.png",
+    "sha256": "f663806af7299660b344e80062c5cfadce314f61eab09f25b38af7a0ad59285d",
+    "source": ".local/atrium-overlay-evidence/core/after-contour-compact2x-hover-badge.png"
+  }
+]

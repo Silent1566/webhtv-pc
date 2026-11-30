@@ -1,3 +1,4 @@
+import 'support/tmdb_home_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -42,14 +43,15 @@ class _State extends AppState {
   _State(Directory dir, this.metadata, this.dependencies)
       : super(paths: AppPaths.resolve(overrides: {
           'config': dir.path, 'data': dir.path, 'cache': dir.path, 'state': dir.path,
-        }));
+        }), tmdbAccount: fixtureTmdbAccount(dir),
+          tmdbHomeRecommendations: FixtureTmdbHomeProvider(dependencies));
   final TmdbService metadata;
   final DetailRecommendationDependencies dependencies;
   MetaPipeline pipeline = MetaPipeline.defaults;
   List<String> restrictSites = const [];
   @override
   TmdbConfig get tmdbConfig =>
-      super.tmdbConfig.copyWith(enabledSites: restrictSites);
+      metadata.config.copyWith(enabledSites: restrictSites);
 
   @override
   TmdbService get tmdbService => metadata;

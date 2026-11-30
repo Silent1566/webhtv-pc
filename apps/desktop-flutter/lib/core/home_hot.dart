@@ -17,6 +17,12 @@ import 'home_feed.dart';
 /// 首页分页显式传 `maxItems: null`，保留同一次请求已返回的完整榜单快照。
 const int _hotRailMax = 30;
 
+/// 热门三条的真实数据源：360kan 榜单（`api.web.360kan.com/v1/rank`）。
+///
+/// 写进轨道标题，和推荐行的 `类型 · 来源` 同一个口径——卡面上的分数也是豆瓣分，
+/// 不写来源会被误当成本站数据。
+const String hotRankSource = '360影视';
+
 /// 榜单条目 → 首页卡片。
 ///
 /// [categoryKey] 只进 key，不进文案：三个类目里同名的作品是两件作品，
@@ -57,7 +63,13 @@ List<HomeRail> hotRails(
     if (items.isEmpty) continue;
     // seeAll 恒为 null：热门没有独立页，入口点不开就不放（HomeSeeAll 里也没有
     // 对应值），与推荐行同一个理由。
-    rails.add(HomeRail(kind: spec.kind, title: spec.title, items: items));
+    rails.add(
+      HomeRail(
+        kind: spec.kind,
+        title: '${spec.title} · $hotRankSource',
+        items: items,
+      ),
+    );
   }
   return rails.isEmpty ? const [] : rails;
 }

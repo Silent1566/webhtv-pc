@@ -38,6 +38,7 @@ import 'package:webhtv_pc/services/last_config_store.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
 
 import 'support/fake_sources_bridge.dart';
@@ -179,6 +180,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
+        theme: buildAppTheme(Brightness.light),
         home: AppShell(state: target, startup: const StartupArguments()),
       ),
     );
@@ -217,7 +219,9 @@ void main() {
     expect(state.syncState.deviceHistory, hasLength(1));
   }
 
-  testWidgets('验收 1a：没有 last-config.json 且 is_active 是本地源 → 零探测，照旧加载首页', (tester) async {
+  testWidgets('验收 1a：没有 last-config.json 且 is_active 是本地源 → 零探测，照旧加载首页', (
+    tester,
+  ) async {
     await tester.runAsync(() async {
       expect(
         await state.importConfig(_localConfigJson, displayName: '本地'),
@@ -256,63 +260,57 @@ void main() {
     );
   });
 
-  testWidgets('验收 1b：没有 last-config.json 但 is_active 是桥接源 → 仍按 deviceUuid 探一次；不可达出横幅', (tester) async {
-    await tester.runAsync(() async {
-      final a = await saveBridgeSource('a', '源 A');
-      expect(await state.activateConfigRecord(a), isTrue);
-      await seedDeviceHistory();
-      // 旧版本升级：库里的 is_active 是桥接源，但记忆文件从没存在过。
-      final memory = File(
-        '${paths.dataDir}${Platform.pathSeparator}last-config.json',
+  testWidgets(
+    '验收 1b：没有 last-config.json 但 is_active 是桥接源 → 仍按 deviceUuid 探一次；不可达出横幅',
+    (tester) async {
+      await tester.runAsync(() async {
+        final a = await saveBridgeSource('a', '源 A');
+        expect(await state.activateConfigRecord(a), isTrue);
+        await seedDeviceHistory();
+        // 旧版本升级：库里的 is_active 是桥接源，但记忆文件从没存在过。
+        final memory = File(
+          '${paths.dataDir}${Platform.pathSeparator}last-config.json',
+        );
+        expect(memory.existsSync(), isTrue, reason: '显式激活应写入记忆');
+        memory.deleteSync();
+      });
+      bridge.probeFailure = AppError(
+        AppErrorKind.bridgeUnreachable,
+        '安卓设备不可达：连接被拒绝或超时',
       );
-      expect(memory.existsSync(), isTrue, reason: '显式激活应写入记忆');
-      memory.deleteSync();
-    });
-    bridge.probeFailure = AppError(
-      AppErrorKind.bridgeUnreachable,
-      '安卓设备不可达：连接被拒绝或超时',
-    );
 
-    final cold = await reopen(tester);
-    expect(cold.lastConfigRecord, isNull, reason: '确实没有记忆，走的是兜底推断');
-    expect(cold.activeRecord?.bridgeInterfaceKey, 'a');
-    // 用 attempts 而不是 probeCalls：本文件注入的失败探测不递减 probeCalls，
-    // 而 attempts「失败也算」，才量得出「只探一次」。
-    final probesBefore = bridge.attempts;
+      final cold = await reopen(tester);
+      expect(cold.lastConfigRecord, isNull, reason: '确实没有记忆，走的是兜底推断');
+      expect(cold.activeRecord?.bridgeInterfaceKey, 'a');
+      // 用 attempts 而不是 probeCalls：本文件注入的失败探测不递减 probeCalls，
+      // 而 attempts「失败也算」，才量得出「只探一次」。
+      final probesBefore = bridge.attempts;
 
-    await mountShell(tester, cold);
+      await mountShell(tester, cold);
 
-    expect(
-      bridge.attempts,
-      probesBefore + 1,
-      reason: '兜底恢复同样只探测一次（不扫描、不轮询）',
-    );
-    expect(
-      find.byKey(const ValueKey('bridge-restore-banner')),
-      findsOneWidget,
-      reason: '兜底恢复也必须走同一条横幅路径，否则这类用户升级后毫无提示',
-    );
-    final text = tester
-        .widget<Text>(find.byKey(const ValueKey('bridge-restore-banner-text')))
-        .data!;
-    expect(text, contains('测试电视'), reason: '设备名要按 uuid 从接入历史里查');
-    expect(text, contains(_deviceBase), reason: '探测地址要按 uuid 从接入历史里查');
-    expect(
-      text,
-      contains('bridgeUnreachable'),
-      reason: '失败分类必须原样呈现',
-    );
-    expect(
-      cold.homeResult,
-      isNotNull,
-      reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置',
-    );
-    expect(
-      File('${paths.dataDir}${Platform.pathSeparator}last-config.json').existsSync(),
-      isFalse,
-      reason: '兜底推断不得写记忆：记忆只来自用户显式选择',
-    );
-  });
+      expect(bridge.attempts, probesBefore + 1, reason: '兜底恢复同样只探测一次（不扫描、不轮询）');
+      expect(
+        find.byKey(const ValueKey('bridge-restore-banner')),
+        findsOneWidget,
+        reason: '兜底恢复也必须走同一条横幅路径，否则这类用户升级后毫无提示',
+      );
+      final text = tester
+          .widget<Text>(
+            find.byKey(const ValueKey('bridge-restore-banner-text')),
+          )
+          .data!;
+      expect(text, contains('测试电视'), reason: '设备名要按 uuid 从接入历史里查');
+      expect(text, contains(_deviceBase), reason: '探测地址要按 uuid 从接入历史里查');
+      expect(text, contains('bridgeUnreachable'), reason: '失败分类必须原样呈现');
+      expect(cold.homeResult, isNotNull, reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置');
+      expect(
+        File('${paths.dataDir}${Platform.pathSeparator}last-config.json')
+            .existsSync(),
+        isFalse,
+        reason: '兜底推断不得写记忆：记忆只来自用户显式选择',
+      );
+    },
+  );
 
   testWidgets('验收 2：记忆是本地源时按记忆恢复，零探测', (tester) async {
     final restoredId = await tester.runAsync(() async {
@@ -381,11 +379,7 @@ void main() {
       probesBefore + 1,
       reason: '桥接源必须只探测一次（不扫描、不轮询、不延时重试）',
     );
-    expect(
-      bridge.fetchedInterfaceKeys,
-      ['a'],
-      reason: '只重拉上次用的那个源，不重拉设备上的全部源',
-    );
+    expect(bridge.fetchedInterfaceKeys, ['a'], reason: '只重拉上次用的那个源，不重拉设备上的全部源');
     expect(
       cold.activeSourceKey,
       _bridgeSourceKey('a'),
@@ -440,11 +434,7 @@ void main() {
     final cold = await reopen(tester);
     await mountShell(tester, cold);
 
-    expect(
-      cold.activeRecord?.id,
-      expected,
-      reason: '重启后必须停在用户最后导入并使用的那条配置上',
-    );
+    expect(cold.activeRecord?.id, expected, reason: '重启后必须停在用户最后导入并使用的那条配置上');
     expect(cold.selectedSite?.key, 'new_site');
   });
 
@@ -477,11 +467,7 @@ void main() {
       contains('bridgeUnreachable'),
       reason: '失败分类必须原样呈现，不能折叠成一句「连不上」',
     );
-    expect(
-      cold.homeResult,
-      isNotNull,
-      reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置',
-    );
+    expect(cold.homeResult, isNotNull, reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置');
   });
 
   testWidgets('验收 4b：点「重试」才会再探测一次（不自动轮询）', (tester) async {
@@ -596,12 +582,11 @@ void main() {
       reason: '记录被用户删掉不是故障，不该出现横幅',
     );
     expect(find.byType(SitePickerDialog), findsNothing, reason: '也不该弹任何对话框');
-    final added = log.entries.skip(before).map((entry) => entry.line).join('\n');
-    expect(
-      added,
-      contains('已不存在'),
-      reason: '必须留一条日志说明为什么没恢复',
-    );
+    final added = log.entries
+        .skip(before)
+        .map((entry) => entry.line)
+        .join('\n');
+    expect(added, contains('已不存在'), reason: '必须留一条日志说明为什么没恢复');
     expect(cold.activeRecord?.name, '本地', reason: '静默回落当前配置，不改动它');
     expect(cold.homeResult, isNotNull, reason: '照旧加载首页');
   });

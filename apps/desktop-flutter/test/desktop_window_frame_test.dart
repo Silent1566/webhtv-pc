@@ -96,6 +96,25 @@ void main() {
     expect(find.byKey(_navigatorBody), findsOneWidget);
   });
 
+  testWidgets(
+    'quiet command group preserves 48px caption and separate command hit targets',
+    (tester) async {
+      await pumpFrame(tester);
+      final group = find.byKey(const ValueKey('desktop-window-commands'));
+      expect(group, findsOneWidget);
+      expect(tester.getTopLeft(find.byKey(_navigatorBody)).dy, 48);
+      final groupRect = tester.getRect(group);
+      final closeRect = tester.getRect(find.byTooltip('关闭'));
+      expect(groupRect.contains(closeRect.center), isTrue);
+      expect(closeRect.width, greaterThanOrEqualTo(48));
+      expect(closeRect.height, greaterThanOrEqualTo(48));
+      calls.clear();
+      await tester.tapAt(closeRect.center);
+      expect(calls, ['close']);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('starts in maximized state and listens for maximize changes', (
     tester,
   ) async {
@@ -314,6 +333,10 @@ void main() {
             );
             await tester.pump(const Duration(seconds: 1));
             await tester.pumpAndSettle();
+            await mouse.moveTo(const Offset(400, 140));
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pumpAndSettle();
+            expect(find.text('关闭'), findsNothing);
             await tester.runAsync(() async {
               final render =
                   boundary.currentContext!.findRenderObject()!

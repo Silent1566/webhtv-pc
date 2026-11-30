@@ -12,6 +12,7 @@ import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/desktop_window_frame.dart';
+import 'package:webhtv_pc/ui/glass_chrome.dart' show GlassTopBarStyle;
 import 'package:webhtv_pc/ui/glass_widgets.dart';
 import 'package:webhtv_pc/ui/glass_surface.dart';
 import 'package:webhtv_pc/ui/glass_dialog.dart';
@@ -176,30 +177,44 @@ Future<void> _withRoot(
 
 void main() {
   testWidgets(
-    'shell caption toolbar and rail have no drawn rim or divider',
+    'shell caption toolbar and dock have no drawn rim or divider',
     (tester) => _withRoot(tester, (state, gate, window, boundary) async {
       gate.complete();
       await _pumpRoot(tester);
-      final caption = find.ancestor(
-        of: find.byTooltip('最小化'),
+      final commands = find.byKey(const ValueKey('desktop-window-commands'));
+      expect(commands, findsOneWidget);
+      final captionDecoration =
+          tester.widget<DecoratedBox>(commands).decoration as BoxDecoration;
+      expect(captionDecoration.border, isNull);
+      expect(captionDecoration.boxShadow, isNull);
+      final captionMaterial = tester.widget<Material>(
+        find.ancestor(of: commands, matching: find.byType(Material)).first,
+      );
+      expect(captionMaterial.type, MaterialType.transparency);
+      expect(captionMaterial.elevation, 0);
+      final topBar = find.descendant(
+        of: find.byType(AppShell),
+        matching: find.byType(GlassTopBar),
+      );
+      expect(topBar, findsOneWidget);
+      expect(
+        tester.widget<GlassTopBar>(topBar).style,
+        GlassTopBarStyle.integrated,
+      );
+      expect(
+        find.descendant(of: topBar, matching: find.byType(GlassSurface)),
+        findsNothing,
+      );
+      final dockSurface = find.descendant(
+        of: find.byType(ShellDock),
         matching: find.byType(GlassSurface),
       );
-      final top = find.descendant(
-        of: find.byType(GlassTopBar),
-        matching: find.byType(GlassSurface),
+      expect(dockSurface, findsOneWidget);
+      expect(
+        tester.widget<GlassSurface>(dockSurface).rimAlpha,
+        0,
+        reason: 'shell chrome must not draw the framed white edge',
       );
-      final rail = find.descendant(
-        of: find.byType(AppSideBar),
-        matching: find.byType(GlassSurface),
-      );
-      for (final region in [caption, top, rail]) {
-        expect(region, findsOneWidget);
-        expect(
-          tester.widget<GlassSurface>(region).rimAlpha,
-          0,
-          reason: 'shell chrome must not draw the framed white edge',
-        );
-      }
       expect(
         find.descendant(
           of: find.byType(AppShell),
@@ -207,7 +222,11 @@ void main() {
         ),
         findsNothing,
       );
-      expect(tester.getSize(find.byType(NavigationRail)).width, 76);
+      final dock = tester.getRect(find.byType(ShellDock));
+      final shell = tester.getRect(find.byType(AppShell));
+      expect(dock.bottom, shell.bottom - kShellDockBottomGap);
+      expect(dock.center.dx, shell.center.dx);
+      expect(find.byType(NavigationRail), findsNothing);
       expect(find.byTooltip('关闭'), findsOneWidget);
       expect(tester.takeException(), isNull);
     }),

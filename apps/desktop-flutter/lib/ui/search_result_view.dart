@@ -21,6 +21,7 @@ import '../core/search_result_filter.dart';
 import '../state/search_state.dart';
 import 'poster_image.dart';
 import 'common.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 
@@ -741,16 +742,46 @@ class _SearchResultViewState extends State<SearchResultView> {
     return _buildResultPane(visible, footer: footer);
   }
 
-  /// 海报墙 + 固定页脚。
-  ///
-  /// 页脚必须在 `Expanded` **外面**：`ListView` 是懒构建的，把页脚塞进列表
-  /// 末尾时，第一屏高度不够就根本不会创建它，「加载更多」永远不出现。
+  /// 独立面板保留固定页脚；壳层的页脚随海报墙滚动，末尾再留 Dock 空间。
+  /// 页脚与海报墙放进同一个 Column，保证离屏时也已构建、可定位。
   Widget _buildResultPane(
     List<Vod> vods, {
     required Widget footer,
     Widget? placeholder,
   }) {
     final active = _activeEntry;
+    if (shellDockBottomInsetOf(context) > 0) {
+      return ShellScrollUnderlap(
+        viewportBottom: widget.underlapViewportBottom,
+        builder: (context, _, leading) => ListView(
+          padding: _contentPadding(leading),
+          key: ValueKey('${widget.keyPrefix}-result-list'),
+          controller: _resultScroll,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (vods.isEmpty)
+                  placeholder ?? const SizedBox.shrink()
+                else
+                  Wrap(
+                    spacing: AppSpace.md,
+                    runSpacing: AppSpace.md,
+                    children: [
+                      for (final vod in vods)
+                        _buildResultCard(
+                          vod,
+                          active?.siteKey ?? _ownerSiteKeyOf(vod),
+                        ),
+                    ],
+                  ),
+                Center(child: footer),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
     if (vods.isEmpty) {
       return Column(
         children: [
@@ -790,11 +821,17 @@ class _SearchResultViewState extends State<SearchResultView> {
   }
 
   EdgeInsets? _contentPadding(double leading) {
-    if (leading == 0) return widget.contentPadding;
+    final bottom = shellDockBottomInsetOf(context);
+    if (leading == 0 && bottom == 0) return widget.contentPadding;
     final padding =
         widget.contentPadding ??
-        const EdgeInsets.only(top: kShellContentTopInset);
-    return padding.copyWith(top: padding.top + leading - kShellContentTopInset);
+        EdgeInsets.only(top: leading == 0 ? 0 : kShellContentTopInset);
+    return padding.copyWith(
+      top: leading == 0
+          ? padding.top
+          : padding.top + leading - kShellContentTopInset,
+      bottom: padding.bottom + bottom,
+    );
   }
 
   /// 合并视图里这条结果属于哪个站点（`Wrap` 抹掉了站点边界）。

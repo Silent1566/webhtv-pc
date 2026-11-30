@@ -185,7 +185,7 @@ void main() {
       await showDislikes(tester);
       expect(find.text('共 2 条 · 已选 0 条'), findsOneWidget);
       expect(find.text('首页／详情推荐'), findsOneWidget);
-      expect(find.text('AI 推荐'), findsOneWidget);
+      expect(find.text('AI'), findsOneWidget);
       expect(find.text('花样年华'), findsNothing);
       await select(tester, '星际穿越');
       await tester.tap(find.text('已看'));

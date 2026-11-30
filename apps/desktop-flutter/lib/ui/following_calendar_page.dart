@@ -32,6 +32,7 @@ import 'following_air_data.dart';
 import 'following_badge.dart';
 import 'tmdb_episode_detail.dart';
 import 'search_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'toast.dart';
 
@@ -610,11 +611,11 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
                         ListView(
                           key: const ValueKey('calendar-list'),
                           controller: _listController,
-                          padding: const EdgeInsets.fromLTRB(
+                          padding: EdgeInsets.fromLTRB(
                             AppSpace.md,
                             AppSpace.xs,
                             AppSpace.md,
-                            AppSpace.lg,
+                            AppSpace.lg + shellDockBottomInsetOf(context),
                           ),
                           children: [
                             // 保持所有日期分段可定位，组间距大于组内间距。
@@ -699,12 +700,17 @@ class _ViewToggle extends StatelessWidget {
               splashColor: selectedInk(theme.splashColor),
               highlightColor: selectedInk(theme.highlightColor),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
                 child: Text(
                   option.label,
                   style: TextStyle(
                     fontSize: 12,
-                    color: selected ? scheme.onPrimary : scheme.onSurfaceVariant,
+                    color: selected
+                        ? scheme.onPrimary
+                        : scheme.onSurfaceVariant,
                   ),
                 ),
               ),

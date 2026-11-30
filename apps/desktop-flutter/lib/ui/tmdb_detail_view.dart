@@ -42,9 +42,11 @@ import '../core/tmdb_media.dart';
 import '../services/tmdb_service.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
+import 'shell_navigation.dart';
 import 'poster_image.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart';
+import 'detail_control_palette.dart';
 import 'layout_scale.dart';
 import 'tmdb_episode_detail.dart';
 import 'scroll_behavior.dart';
@@ -698,7 +700,7 @@ class TmdbLineSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     if (lines.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
-    return Padding(
+    final selector = Padding(
       key: const ValueKey('tmdb-line-selector'),
       // 线路与选集**不是**一组：线路是一行，选集是下一区块，所以两者的缝
       // 与其它区块一致为 24（用户 2026-11-12 反馈「这部分的间距和其他的不一样」）。
@@ -813,6 +815,7 @@ class TmdbLineSelector extends StatelessWidget {
         ),
       ),
     );
+    return Theme(data: detailChoiceTheme(theme), child: selector);
   }
 }
 
@@ -1321,34 +1324,37 @@ class _TmdbEpisodeStripState extends State<TmdbEpisodeStrip> {
 
   /// 区间 chip 条。**只在区间数 > 1 时渲染**（否则白占一行高度，
   /// 把控件挤出 800×600 测试视口）。
-  Widget _buildRangeBar(BuildContext context) => SizedBox(
-    // 32 = 紧凑 chip 的高度。原先条高 36、chip 带 48 的点击区：chip 被居中
-    // 夹住、条尾留下一段空白，区间条到卡片之间的缝看起来远大于下面的 8
-    // （用户 2026-11-12 反馈「选集分组按钮和选集卡片间隔太大」）。
-    height: 32,
-    child: HorizontalMouseDrag(
-      child: ListView.separated(
-        key: ValueKey('${widget.keyPrefix}-range-strip'),
-        controller: _rangeScroll,
-        scrollDirection: Axis.horizontal,
-        itemCount: widget.ranges.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) => ChoiceChip(
-          key: ValueKey('${widget.keyPrefix}-range-$index'),
-          label: Text(widget.ranges[index].label),
-          selected: index == _safeRangeIndex,
-          onSelected: widget.onRangeChanged == null
-              ? null
-              : (_) => widget.onRangeChanged!(index),
-          // 与「选集」区块头的小按钮同一套紧凑口径：不给 chip 塞 48 的
-          // 点击区，条高才能真的等于 chip 高度。
-          visualDensity: VisualDensity.compact,
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          labelPadding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+  Widget _buildRangeBar(BuildContext context) {
+    final strip = SizedBox(
+      // 32 = 紧凑 chip 的高度。原先条高 36、chip 带 48 的点击区：chip 被居中
+      // 夹住、条尾留下一段空白，区间条到卡片之间的缝看起来远大于下面的 8
+      // （用户 2026-11-12 反馈「选集分组按钮和选集卡片间隔太大」）。
+      height: 32,
+      child: HorizontalMouseDrag(
+        child: ListView.separated(
+          key: ValueKey('${widget.keyPrefix}-range-strip'),
+          controller: _rangeScroll,
+          scrollDirection: Axis.horizontal,
+          itemCount: widget.ranges.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
+          itemBuilder: (context, index) => ChoiceChip(
+            key: ValueKey('${widget.keyPrefix}-range-$index'),
+            label: Text(widget.ranges[index].label),
+            selected: index == _safeRangeIndex,
+            onSelected: widget.onRangeChanged == null
+                ? null
+                : (_) => widget.onRangeChanged!(index),
+            // 与「选集」区块头的小按钮同一套紧凑口径：不给 chip 塞 48 的
+            // 点击区，条高才能真的等于 chip 高度。
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            labelPadding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+          ),
         ),
       ),
-    ),
-  );
+    );
+    return Theme(data: detailChoiceTheme(Theme.of(context)), child: strip);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3475,46 +3481,48 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final person = widget.person;
-    return Scaffold(
-      key: const ValueKey('tmdb-person-page'),
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        flexibleSpace: const IgnorePointer(
-          child: GlassPane(
-            borderRadius: BorderRadius.zero,
-            child: SizedBox.expand(),
+    return ShellNavigationPage(
+      child: Scaffold(
+        key: const ValueKey('tmdb-person-page'),
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          flexibleSpace: const IgnorePointer(
+            child: GlassPane(
+              borderRadius: BorderRadius.zero,
+              child: SizedBox.expand(),
+            ),
           ),
+          title: Text(person.name),
         ),
-        title: Text(person.name),
+        body: switch (_phase) {
+          TmdbLoadPhase.idle || TmdbLoadPhase.loading => const LoadingBlock(),
+          TmdbLoadPhase.disabled => Center(
+            child: Text(
+              '未配置 TMDB（不影响站源浏览与播放）',
+              style: theme.textTheme.bodyLarge,
+            ),
+          ),
+          TmdbLoadPhase.failed => Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  describeTmdbFailure(_error),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyLarge,
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  key: const ValueKey('tmdb-person-retry'),
+                  onPressed: _load,
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          ),
+          TmdbLoadPhase.ready => _buildContent(context),
+        },
       ),
-      body: switch (_phase) {
-        TmdbLoadPhase.idle || TmdbLoadPhase.loading => const LoadingBlock(),
-        TmdbLoadPhase.disabled => Center(
-          child: Text(
-            '未配置 TMDB（不影响站源浏览与播放）',
-            style: theme.textTheme.bodyLarge,
-          ),
-        ),
-        TmdbLoadPhase.failed => Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                describeTmdbFailure(_error),
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge,
-              ),
-              const SizedBox(height: 12),
-              FilledButton(
-                key: const ValueKey('tmdb-person-retry'),
-                onPressed: _load,
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-        TmdbLoadPhase.ready => _buildContent(context),
-      },
     );
   }
 
@@ -3532,7 +3540,12 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
     return Material(
       type: MaterialType.transparency,
       child: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + ShellNavigationPage.bottomInsetOf(context),
+        ),
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,

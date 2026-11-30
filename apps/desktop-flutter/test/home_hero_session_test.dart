@@ -1,3 +1,5 @@
+import 'support/tmdb_home_fixture.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -22,14 +24,20 @@ import 'package:webhtv_pc/state/home_hero_session.dart';
 
 class _State extends AppState {
   _State(Directory dir, this.metadata, this.dependencies)
-      : super(paths: AppPaths.resolve(overrides: {
-          // 契约（tests/test_linux_path_isolation.py）：四个平台目录必须逐字列出，
-          // 不允许用计算出来的映射——漏一个键会悄悄把缓存写到默认目录。
-          'config': dir.path,
-          'data': dir.path,
-          'cache': dir.path,
-          'state': dir.path,
-        }));
+    : super(
+        paths: AppPaths.resolve(
+          overrides: {
+            // 契约（tests/test_linux_path_isolation.py）：四个平台目录必须逐字列出，
+            // 不允许用计算出来的映射——漏一个键会悄悄把缓存写到默认目录。
+            'config': dir.path,
+            'data': dir.path,
+            'cache': dir.path,
+            'state': dir.path,
+          },
+        ),
+        tmdbAccount: fixtureTmdbAccount(dir),
+        tmdbHomeRecommendations: FixtureTmdbHomeProvider(dependencies),
+      );
   final TmdbService metadata;
   final DetailRecommendationDependencies dependencies;
   String source = 'first';
@@ -37,13 +45,27 @@ class _State extends AppState {
   List<Following> trackedShows = [];
   @override
   List<Following> get followings => trackedShows;
-  @override String get activeSourceKey => source;
-  @override TmdbService get tmdbService => metadata;
-  @override DetailRecommendationDependencies get recommendationDependencies => dependencies;
-  @override bool get externalMetaEnabled => false;
-  @override List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) => rows;
-  @override Future<TmdbItem?> historyTmdbItem(PlaybackHistory row, {bool Function()? isCurrent}) async => null;
-  @override Future<Vod?> historyVod(PlaybackHistory row) async => null;
+  @override
+  String get activeSourceKey => source;
+  @override
+  TmdbService get tmdbService => metadata;
+  @override
+  TmdbConfig get tmdbConfig => const TmdbConfig(apiKey: 'fixture');
+  @override
+  DetailRecommendationDependencies get recommendationDependencies =>
+      dependencies;
+  @override
+  bool get externalMetaEnabled => false;
+  @override
+  List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) =>
+      rows;
+  @override
+  Future<TmdbItem?> historyTmdbItem(
+    PlaybackHistory row, {
+    bool Function()? isCurrent,
+  }) async => null;
+  @override
+  Future<Vod?> historyVod(PlaybackHistory row) async => null;
 }
 
 PlaybackHistory history(
@@ -65,10 +87,19 @@ PlaybackHistory history(
   completed: completed,
 );
 
-RecommendationPage recommendation(String title) => RecommendationPage(items: [
-  RecommendationEntry(item: TmdbItem(tmdbId: 0, mediaType: TmdbMediaType.movie, title: title,
-    backdropUrl: 'https://fixture.example/backdrop-$title.jpg'), source: RecommendationSource.tmdb),
-]);
+RecommendationPage recommendation(String title) => RecommendationPage(
+  items: [
+    RecommendationEntry(
+      item: TmdbItem(
+        tmdbId: 0,
+        mediaType: TmdbMediaType.movie,
+        title: title,
+        backdropUrl: 'https://fixture.example/backdrop-$title.jpg',
+      ),
+      source: RecommendationSource.tmdb,
+    ),
+  ],
+);
 
 void main() {
   late Directory dir;
@@ -81,33 +112,50 @@ void main() {
   Completer<RecommendationPage>? pending;
   setUp(() {
     dir = Directory.systemTemp.createTempSync('hero-session-state-');
-    now = DateTime(2026, 1, 1); calls = 0; fail = false; pending = null;
-    metadata = TmdbService(config: () => const TmdbConfig(enabled: false),
-      client: MockClient((_) async => http.Response('{}', 200)));
+    now = DateTime(2026, 1, 1);
+    calls = 0;
+    fail = false;
+    pending = null;
+    metadata = TmdbService(
+      config: () => const TmdbConfig(enabled: false),
+      client: MockClient((_) async => http.Response('{}', 200)),
+    );
     final deps = DetailRecommendationDependencies(
       feedback: RecommendationFeedbackStore(),
-      loaders: {RecommendationRow.tmdb: (_) async {
-        calls++;
-        if (fail) throw StateError('offline');
-        return pending?.future ?? Future.value(recommendation('cached'));
-      }},
+      loaders: {
+        RecommendationRow.tmdb: (_) async {
+          calls++;
+          if (fail) throw StateError('offline');
+          return pending?.future ?? Future.value(recommendation('cached'));
+        },
+      },
     );
     state = _State(dir, metadata, deps);
     session = HomeHeroSession(state, clock: () => now);
-    session.attachImageLoader((_, _) async => const HomeHeroArtEvidence(width: 1920, height: 1080));
+    session.attachImageLoader(
+      (_, _) async => const HomeHeroArtEvidence(width: 1920, height: 1080),
+    );
     session.attach();
   });
   tearDown(() {
-    session.dispose(); state.dispose(); metadata.close();
+    session.dispose();
+    state.dispose();
+    metadata.close();
     dir.deleteSync(recursive: true);
   });
 
   Future<void> pump(WidgetTester tester) async {
-    await tester.pumpWidget(MaterialApp(home: ListenableBuilder(listenable: session,
-      builder: (_, _) {
-        final p = session.project(headerRules: const []);
-        return Text(p.heroItems.map((item) => item.title).join('|'));
-      })));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: session,
+          builder: (_, _) {
+            final p = session.project(headerRules: const []);
+            return Text(p.heroItems.map((item) => item.title).join('|'));
+          },
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -117,17 +165,23 @@ void main() {
     expect(find.textContaining('cached'), findsOneWidget);
     pending = Completer<RecommendationPage>();
     now = now.add(const Duration(hours: 7));
-    session.detach(); session.attach();
+    session.detach();
+    session.attach();
     await pump(tester);
     expect(calls, 2);
     expect(find.textContaining('cached'), findsOneWidget);
-    session.detach(); session.attach();
+    session.detach();
+    session.attach();
     await pump(tester);
     // 离页会撤销在途请求（限速定时器不能活过页面），返回时按缓存重来一次。
     expect(calls, 3);
     pending!.completeError(StateError('offline'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('cached'), findsOneWidget, reason: '刷新失败不清空已显示推荐');
+    expect(
+      find.textContaining('cached'),
+      findsOneWidget,
+      reason: '刷新失败不清空已显示推荐',
+    );
     now = now.add(const Duration(seconds: 30));
     await pump(tester);
     expect(calls, 3, reason: '失败后的最短重试间隔');
@@ -175,7 +229,11 @@ void main() {
       }),
     );
     addTearDown(service.close);
-    const series = TmdbItem(tmdbId: 12, mediaType: TmdbMediaType.tv, title: 'Series');
+    const series = TmdbItem(
+      tmdbId: 12,
+      mediaType: TmdbMediaType.tv,
+      title: 'Series',
+    );
     await service.detail(series, includeRelated: false);
     expect(service.cachedDetail(series.identity!)?['last_episode_to_air'], {
       'season_number': 2,
@@ -217,18 +275,22 @@ void main() {
     await pump(tester);
     final caughtUp = session.project(headerRules: const []);
     expect(caughtUp.candidates.map((i) => i.title), isNot(contains('连载剧')));
-    expect(caughtUp.rails.expand((rail) => rail.items).map((i) => i.title),
-        contains('连载剧'));
+    expect(
+      caughtUp.rails.expand((rail) => rail.items).map((i) => i.title),
+      contains('连载剧'),
+    );
 
     state.trackedShows = [show.copyWith(latestReleasedEpisode: 3)];
     await pump(tester);
-    expect(session.project(headerRules: const []).candidates.map((i) => i.title),
-        contains('连载剧'));
+    expect(
+      session.project(headerRules: const []).candidates.map((i) => i.title),
+      contains('连载剧'),
+    );
     await tester.pumpWidget(const SizedBox.shrink());
     session.detach();
   });
 
-  testWidgets('配置切换拒收旧推荐任务并保留最新进度，不因进度更新重发推荐', (tester) async {
+  testWidgets('本地配置与进度变化不重发账户推荐，保留当前账号的有效结果', (tester) async {
     pending = Completer<RecommendationPage>();
     final old = pending!;
     await pump(tester);
@@ -236,15 +298,15 @@ void main() {
     state.source = 'second';
     pending = null;
     await pump(tester);
-    expect(calls, 2);
-    old.complete(recommendation('obsolete'));
+    expect(calls, 1);
+    old.complete(recommendation('account-result'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('obsolete'), findsNothing);
+    expect(find.textContaining('account-result'), findsOneWidget);
     state.rows = [history(180000)];
     await pump(tester);
     final p = session.project(headerRules: const []);
     expect(p.heroItems.first.history!.positionMs, 180000);
-    expect(calls, 2);
+    expect(calls, 1);
     await tester.pumpWidget(const SizedBox.shrink());
     session.detach();
   });

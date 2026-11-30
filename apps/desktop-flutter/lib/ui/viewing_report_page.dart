@@ -9,7 +9,6 @@ import '../core/viewing_report.dart';
 import '../services/storage.dart';
 import '../services/viewing_report_ai.dart';
 import '../state/app_state.dart';
-import 'glass_widgets.dart';
 import 'tmdb_widgets.dart' show ContentMenuBorder;
 import 'tokens.dart';
 import 'viewing_report_ai_view.dart';
@@ -115,12 +114,9 @@ class _ViewingReportPageState extends State<ViewingReportPage> {
     return Scaffold(
       appBar: AppBar(
         backgroundColor: Colors.transparent,
-        flexibleSpace: const IgnorePointer(
-          child: GlassPane(
-            borderRadius: BorderRadius.zero,
-            child: SizedBox.expand(),
-          ),
-        ),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         title: const Text('观影报告'),
         actions: [
           Padding(

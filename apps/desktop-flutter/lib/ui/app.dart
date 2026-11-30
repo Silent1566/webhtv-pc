@@ -1,7 +1,7 @@
-/// 应用外壳：启动页、侧栏导航与页面路由（§17.1、§17.2、§17.4）。
+/// 应用外壳：启动页、浮动导航与页面路由（§17.1、§17.2、§17.4）。
 ///
 /// 桌面 UI 要求：键盘导航、鼠标拖拽、窗口缩放、深色模式、中文优先、可国际化、
-/// 不使用移动端竖屏布局。因此这里固定为「顶栏 + 侧栏 + 内容区」的桌面布局。
+/// 不使用移动端竖屏布局。顶栏、全宽内容与底部浮动导航保持独立。
 library;
 
 import 'dart:async';
@@ -39,15 +39,15 @@ import 'diagnostics_pages.dart';
 import 'desktop_window_frame.dart';
 import 'glass_widgets.dart';
 import 'following_page.dart';
-import 'glass_chrome.dart' show GlassChromeSurface, kShellContentTopInset;
+import 'glass_chrome.dart' show kShellContentTopInset;
 import 'glass_dialog.dart';
 import 'glass_surface.dart';
 import 'home_page.dart';
 import 'image_header_scope.dart';
 import 'library_pages.dart';
 import 'live_page.dart';
+import 'origin_panel.dart';
 import 'playback_resume.dart';
-import 'recovery_banner.dart';
 import 'player_page.dart';
 import 'push_detail_page.dart';
 import 'push_dialog.dart';
@@ -55,6 +55,13 @@ import 'scroll_behavior.dart';
 import 'shell_unpack_dialogs.dart';
 import 'search_page.dart';
 import 'startup_arguments.dart';
+import 'shell_dock.dart';
+import 'shell_navigation.dart';
+import 'shell_dock_insets.dart';
+import 'shell_header.dart';
+
+export 'shell_dock.dart';
+export 'shell_header.dart';
 import 'theme.dart';
 import 'toast.dart';
 import 'tokens.dart';
@@ -351,18 +358,24 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
             child: WallpaperBackdrop(
               url: _state.config?.wallpaper,
               builder: (context, _) => DesktopWindowFrame(
-                child: Stack(
-                  // 通知宿主是 `builder` 的第二个孩子：它因此位于 **Navigator 之上**，
-                  // 任何 push 出来的路由与弹出层都盖不住它——"浮在所有页面与对话框之上"
-                  // 只有这一个位置成立。
-                  //
-                  // `StackFit.expand`：`child` 原本拿到的是整屏紧约束，Stack 默认会把
-                  // 非定位子节点放松，那会让 Navigator 的尺寸取决于内容。
-                  fit: StackFit.expand,
-                  children: [
-                    AppMotionScope(child: child ?? const SizedBox.shrink()),
-                    const ToastHost(),
-                  ],
+                child: ToastKeyboardScope(
+                  child: Stack(
+                    // 通知宿主是 `builder` 的第二个孩子：它因此位于 **Navigator 之上**，
+                    // 任何 push 出来的路由与弹出层都盖不住它——"浮在所有页面与对话框之上"
+                    // 只有这一个位置成立。
+                    //
+                    // `StackFit.expand`：`child` 原本拿到的是整屏紧约束，Stack 默认会把
+                    // 非定位子节点放松，那会让 Navigator 的尺寸取决于内容。
+                    fit: StackFit.expand,
+                    children: [
+                      ShellNavigationHost(
+                        child: AppMotionScope(
+                          child: child ?? const SizedBox.shrink(),
+                        ),
+                      ),
+                      const ToastHost(),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -419,7 +432,7 @@ enum ShellSection {
   /// 首页：首屏（hero + 续播/推荐轨道）。
   ///
   /// **必须**排在第一位并与 `_SideBar.destinations` 的顺序一致：
-  /// `NavigationRail` 的 `selectedIndex` 直接取 `section.index`。
+  /// `ShellDock` 的 `selectedIndex` 直接取 `section.index`。
   home,
 
   /// 点播：按站点浏览（原「首页」，改名不改行为）。
@@ -460,6 +473,8 @@ class _AppShellState extends State<AppShell> {
   Widget? _homeHeroBackdrop;
   String _settingsInitialCategory = SettingsCategory.preferences;
   Key _settingsEntryKey = UniqueKey();
+  final GlobalKey _sitePickerButtonKey = GlobalKey();
+  bool _sitePickerOpen = false;
 
   /// 首页「热门」点进来的搜索词。
   ///
@@ -499,6 +514,8 @@ class _AppShellState extends State<AppShell> {
 
   /// 上一次已经推成通知的「发现新版本」tag（见 [_syncToasts]）。
   String? _shownUpdateNotice;
+  SessionMarker? _shownRecovery;
+  int? _recoveryToastId;
 
   @override
   void initState() {
@@ -665,6 +682,106 @@ class _AppShellState extends State<AppShell> {
         );
       }
     }
+    _syncRecoveryToast();
+  }
+
+  void _syncRecoveryToast() {
+    if (_boundaryAccepted != true) return;
+    final marker = _state.pendingRecovery;
+    if (identical(_shownRecovery, marker)) return;
+    final previousToast = _recoveryToastId;
+    _shownRecovery = marker;
+    _recoveryToastId = null;
+    if (previousToast != null) dismissToast(previousToast);
+    if (marker == null) return;
+
+    final playback = marker.playback;
+    final hasCrashLog = _state.recoveryCrashLog != null;
+    _recoveryToastId = showToast(
+      '上次运行未正常退出',
+      kind: ToastKind.error,
+      bottomClearance: kShellDockContentClearance + AppSpace.sm,
+      detail: playback == null
+          ? '没有可恢复的播放进度。'
+          : [
+              playback.vodName,
+              playback.episodeName,
+            ].where((part) => part.trim().isNotEmpty).join(' · '),
+      action: playback == null
+          ? null
+          : AppToastAction(
+              key: const ValueKey('recovery-resume'),
+              label: '继续上次播放',
+              icon: Icons.play_arrow_outlined,
+              onPressed: () {
+                if (_recoveryIsCurrent(marker)) {
+                  unawaited(_resumeRecovered(playback));
+                }
+              },
+            ),
+      secondaryActions: [
+        if (hasCrashLog)
+          AppToastAction(
+            key: const ValueKey('recovery-show-log'),
+            label: '崩溃日志',
+            dismissOnPressed: false,
+            onPressed: () {
+              if (_recoveryIsCurrent(marker)) unawaited(_showCrashLog());
+            },
+          ),
+        AppToastAction(
+          key: const ValueKey('recovery-dismiss'),
+          label: '忽略',
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) unawaited(_state.dismissRecovery());
+          },
+        ),
+      ],
+    );
+  }
+
+  bool _recoveryIsCurrent(SessionMarker marker) =>
+      mounted &&
+      identical(_state.pendingRecovery, marker) &&
+      (ModalRoute.isCurrentOf(context) ?? true);
+
+  Widget? _historyRecoveryActions() {
+    final marker = _state.pendingRecovery;
+    final playback = marker?.playback;
+    if (_boundaryAccepted != true || marker == null || playback == null) {
+      return null;
+    }
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpace.xs,
+      children: [
+        TextButton.icon(
+          key: const ValueKey('history-recovery-resume'),
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) {
+              unawaited(_resumeRecovered(playback));
+            }
+          },
+          icon: const Icon(Icons.restart_alt_outlined, size: 18),
+          label: const Text('继续上次播放'),
+        ),
+        if (_state.recoveryCrashLog != null)
+          TextButton(
+            key: const ValueKey('history-recovery-show-log'),
+            onPressed: () {
+              if (_recoveryIsCurrent(marker)) unawaited(_showCrashLog());
+            },
+            child: const Text('崩溃日志'),
+          ),
+        TextButton(
+          key: const ValueKey('history-recovery-dismiss'),
+          onPressed: () {
+            if (_recoveryIsCurrent(marker)) unawaited(_state.dismissRecovery());
+          },
+          child: const Text('忽略恢复'),
+        ),
+      ],
+    );
   }
 
   /// 首次启动展示使用边界提示，确认结果写入配置目录（§22.4）。
@@ -674,11 +791,8 @@ class _AppShellState extends State<AppShell> {
     );
     final exists = await marker.exists();
     if (!mounted) return;
-    if (exists) {
-      setState(() => _boundaryAccepted = true);
-      return;
-    }
-    setState(() => _boundaryAccepted = false);
+    setState(() => _boundaryAccepted = exists);
+    if (exists) _syncToasts();
   }
 
   Future<void> _acceptBoundary() async {
@@ -692,6 +806,7 @@ class _AppShellState extends State<AppShell> {
     }
     if (!mounted) return;
     setState(() => _boundaryAccepted = true);
+    _syncToasts();
     _state.log.info('用户已确认使用边界提示', scope: 'compliance');
   }
 
@@ -1091,6 +1206,12 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     _state.removeListener(_onStateChanged);
+    final recoveryToastId = _recoveryToastId;
+    if (recoveryToastId != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => dismissToast(recoveryToastId),
+      );
+    }
     super.dispose();
   }
 
@@ -1162,31 +1283,47 @@ class _AppShellState extends State<AppShell> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _openSitePicker() async {
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final route = DialogRoute<Site>(
-      context: context,
-      themes: InheritedTheme.capture(from: context, to: navigator.context),
-      barrierColor:
-          DialogTheme.of(context).barrierColor ??
-          Theme.of(context).dialogTheme.barrierColor ??
-          glassBarrierColor(context),
-      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
-      builder: (_) => SitePickerDialog(
-        items: _state.siteItems,
-        log: _state.log,
-        rules: _state.siteGroupSettings.enabledRules,
-        // 把"当前站点"传进去：换源对话框必须能标出你现在在哪个源上。
-        selectedKey: _state.selectedSite?.key,
-        // 手动排序 + 屏蔽（参照安卓 SiteOrderStore / SiteBlockSetting）：
-        // 打开时带当前配置的状态进去，改动立刻回写并落盘。
-        blockedKeys: _state.blockedSiteKeys,
-        defaultOrderKeys: _state.siteConfigOrderKeys,
-        onReorder: _state.setSiteManualOrder,
-        onBlockedChanged: _state.setSiteBlocked,
-      ),
-    );
-    final selected = await navigator.push(route);
+  Future<void> _openSitePicker({Rect? origin}) async {
+    if (_sitePickerOpen || !mounted) return;
+    _sitePickerOpen = true;
+    Future<Site?>? selection;
+    try {
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final route = OriginDialogRoute<Site>(
+        context: context,
+        origin: origin,
+        themes: InheritedTheme.capture(from: context, to: navigator.context),
+        barrierColor:
+            DialogTheme.of(context).barrierColor ??
+            Theme.of(context).dialogTheme.barrierColor ??
+            glassBarrierColor(context),
+        traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+        builder: (_) => SitePickerDialog(
+          items: _state.siteItems,
+          log: _state.log,
+          rules: _state.siteGroupSettings.enabledRules,
+          // 把"当前站点"传进去：换源对话框必须能标出你现在在哪个源上。
+          selectedKey: _state.selectedSite?.key,
+          // 手动排序 + 屏蔽（参照安卓 SiteOrderStore / SiteBlockSetting）：
+          // 打开时带当前配置的状态进去，改动立刻回写并落盘。
+          blockedKeys: _state.blockedSiteKeys,
+          defaultOrderKeys: _state.siteConfigOrderKeys,
+          onReorder: _state.setSiteManualOrder,
+          onBlockedChanged: _state.setSiteBlocked,
+        ),
+      );
+      selection = navigator.push(route);
+      unawaited(() async {
+        try {
+          await route.completed;
+        } finally {
+          _sitePickerOpen = false;
+        }
+      }());
+    } finally {
+      if (selection == null) _sitePickerOpen = false;
+    }
+    final selected = await selection;
     if (selected == null) return;
     // 本地/在线 HTML 首页条目：它不是爬虫，`selectSite` 会走 [AppState.loadHome]
     // 并得到一次假「站点不可用」。这里直接打开页面宿主（WebView2）。
@@ -1317,29 +1454,39 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _showCrashLog() async {
     final text = _state.recoveryCrashLog;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => GlassAlertDialog(
-        constraints: const BoxConstraints(maxWidth: 688),
-        title: const Text('崩溃日志（最近一段）'),
-        content: SizedBox(
-          width: 640,
-          height: 360,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              text ?? '没有可用的崩溃日志。',
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+    final recoveryToastId = _recoveryToastId;
+    if (recoveryToastId != null) {
+      toastCenter.setHidden(recoveryToastId, true);
+    }
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => GlassAlertDialog(
+          constraints: const BoxConstraints(maxWidth: 688),
+          title: const Text('崩溃日志（最近一段）'),
+          content: SizedBox(
+            width: 640,
+            height: 360,
+            child: SingleChildScrollView(
+              child: SelectableText(
+                text ?? '没有可用的崩溃日志。',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      if (recoveryToastId != null) {
+        toastCenter.setHidden(recoveryToastId, false);
+      }
+    }
   }
 
   @override
@@ -1367,78 +1514,52 @@ class _AppShellState extends State<AppShell> {
           onManage: _openConfigPage,
           onDismiss: _state.dismissRestoredConfigSourceWarning,
         ),
-      if (_state.pendingRecovery != null)
-        RecoveryBanner(
-          marker: _state.pendingRecovery!,
-          hasCrashLog: _state.recoveryCrashLog != null,
-          onResume: _resumeRecovered,
-          onShowLog: _showCrashLog,
-          onDismiss: () => _state.dismissRecovery(),
-        ),
     ];
 
     if (_section != ShellSection.home) _homeHeroBackdrop = null;
     final theme = Theme.of(context);
-    return Theme(
-      data: theme.copyWith(
-        bottomSheetTheme: theme.bottomSheetTheme.copyWith(
-          backgroundColor: Colors.transparent,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
+    return ShellNavigationBinding(
+      selectedIndex: _section.index,
+      updateCount: _state.followingUpdateCount,
+      onReturnToRoot: _state.clearDetail,
+      onDestinationSelected: _selectDestination,
+      child: Theme(
+        data: theme.copyWith(
+          bottomSheetTheme: theme.bottomSheetTheme.copyWith(
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+          ),
         ),
-      ),
-      child: Scaffold(
-        body: WallpaperBackdrop(
-          url: _state.config?.wallpaper,
-          builder: (context, hasWallpaper) {
-            final heroBackdrop = _homeHeroBackdrop;
-            final hasArtwork = heroBackdrop != null || hasWallpaper;
-            const topInset = EdgeInsets.only(top: kShellContentTopInset);
-            return Stack(
-              children: [
-                // backdrop 和页面先画，顶栏在最后采样并拥有整个条带的命中。
-                Positioned.fill(child: IgnorePointer(child: heroBackdrop)),
-                Positioned.fill(
-                  child: Row(
-                    children: [
-                      Padding(
-                        padding: topInset,
-                        child: AppSideBar(
-                          section: _section,
-                          updateCount: _state.followingUpdateCount,
-                          onSelect: (value) => setState(() {
-                            // 手动进搜索页 = 一次全新的搜索，丢掉首页带过来的词。
-                            if (value == ShellSection.search) {
-                              _pendingSearchKeyword = null;
-                            }
-                            if (value == ShellSection.settings &&
-                                _section != ShellSection.settings) {
-                              _settingsInitialCategory =
-                                  SettingsCategory.preferences;
-                              _settingsEntryKey = UniqueKey();
-                            }
-                            _section = value;
-                            if (value == ShellSection.browse) _enterBrowse();
-                          }),
-                        ),
-                      ),
-                      const SizedBox(width: 1),
-                      Expanded(
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final noticeInset = startupNotifications.isEmpty
-                                ? 0.0
-                                : kShellContentTopInset;
-                            return Padding(
-                              padding: EdgeInsets.only(top: noticeInset),
-                              child: Column(
-                                children: [
+        child: Scaffold(
+          body: WallpaperBackdrop(
+            url: _state.config?.wallpaper,
+            builder: (context, hasWallpaper) {
+              final heroBackdrop = _homeHeroBackdrop;
+              final hasArtwork = heroBackdrop != null || hasWallpaper;
+              return Stack(
+                children: [
+                  // 只允许固定背景延伸到顶栏；滚动内容从顶栏之后开始。
+                  Positioned.fill(child: IgnorePointer(child: heroBackdrop)),
+                  Positioned.fill(
+                    child: ShellDockInsets(
+                      bottom: kShellDockContentClearance,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          return Padding(
+                            padding: const EdgeInsets.only(
+                              top: kShellContentTopInset,
+                            ),
+                            child: Column(
+                              children: [
+                                if (startupNotifications.isNotEmpty)
                                   ConstrainedBox(
                                     constraints: BoxConstraints(
                                       maxHeight:
-                                          (constraints.maxHeight -
-                                              noticeInset) /
-                                          3,
+                                          ((constraints.maxHeight -
+                                                      kShellContentTopInset) /
+                                                  3)
+                                              .clamp(0.0, double.infinity),
                                     ),
                                     child: SingleChildScrollView(
                                       primary: false,
@@ -1448,120 +1569,132 @@ class _AppShellState extends State<AppShell> {
                                       ),
                                     ),
                                   ),
-                                  Expanded(
-                                    child: ClipRect(
-                                      child: LayoutBuilder(
-                                        builder: (context, page) {
-                                          // Pages retain their own shell inset;
-                                          // reclaim it above this clipped body.
-                                          final height =
-                                              page.maxHeight + noticeInset;
-                                          return OverflowBox(
-                                            alignment: Alignment.bottomCenter,
-                                            minHeight: height,
-                                            maxHeight: height,
-                                            child: AppShellTransition(
-                                              sectionIndex: _section.index,
-                                              child: _buildContent(
-                                                hasArtwork: hasArtwork,
-                                              ),
-                                            ),
-                                          );
-                                        },
+                                Expanded(
+                                  child: ClipRect(
+                                    child: AppShellTransition(
+                                      sectionIndex: _section.index,
+                                      child: _buildContent(
+                                        hasArtwork: hasArtwork,
                                       ),
                                     ),
                                   ),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
-                    ],
-                  ),
-                ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: Listener(
-                    key: const ValueKey('shell-top-bar-hit-region'),
-                    behavior: HitTestBehavior.opaque,
-                    child: _TopBar(
-                      state: _state,
-                      backdrop: hasArtwork
-                          ? GlassTopBarBackdrop.content
-                          : GlassTopBarBackdrop.flatSurface,
-                      onOpenConfig: _openConfigSwitcher,
-                      onOpenSitePicker: _openSitePicker,
-                      onOpenPush: _openPushDialog,
                     ),
                   ),
-                ),
-              ],
-            );
-          },
+                  const Positioned.fill(child: ShellNavigationDock()),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: Listener(
+                      key: const ValueKey('shell-top-bar-hit-region'),
+                      behavior: HitTestBehavior.opaque,
+                      child: ShellHeader(
+                        integrated: true,
+                        brandMark: _BrandMark(logo: _state.config?.logo),
+                        title: ShellDock.labels[_section.index],
+                        configName: _state.activeRecord?.name,
+                        siteName: _state.selectedSite?.name,
+                        canSelectSite: _state.siteItems.isNotEmpty,
+                        version: appVersion,
+                        webHomeLoadError: _state.webHomeLoadError,
+                        diagnosticsSummary: _state.importDiagnosticsSummary,
+                        backdrop: GlassTopBarBackdrop.flatSurface,
+                        onOpenConfig: _openConfigSwitcher,
+                        sitePickerButtonKey: _sitePickerButtonKey,
+                        onOpenSitePicker: () => _openSitePicker(
+                          origin: panelOriginRect(
+                            context,
+                            _sitePickerButtonKey,
+                          ),
+                        ),
+                        onOpenPush: _openPushDialog,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          // 首次启动的边界提示不可跳过。
+          bottomSheet: boundaryAccepted
+              ? null
+              : _BoundarySheet(onAccept: _acceptBoundary),
         ),
-        // 首次启动的边界提示不可跳过。
-        bottomSheet: boundaryAccepted
-            ? null
-            : _BoundarySheet(onAccept: _acceptBoundary),
       ),
     );
+  }
+
+  void _selectDestination(int index) {
+    if (!mounted) return;
+    setState(() {
+      final value = ShellSection.values[index];
+      if (value == ShellSection.search) {
+        _pendingSearchKeyword = null;
+      }
+      if (value == ShellSection.settings && _section != ShellSection.settings) {
+        _settingsInitialCategory = SettingsCategory.preferences;
+        _settingsEntryKey = UniqueKey();
+      }
+      _section = value;
+      if (value == ShellSection.browse) _enterBrowse();
+    });
   }
 
   Widget _buildContent({required bool hasArtwork}) {
     switch (_section) {
       case ShellSection.home:
-        return Padding(
-          padding: const EdgeInsets.only(top: kShellContentTopInset),
-          child: HomePage(
-            state: _state,
-            hasShellArtwork: hasArtwork,
-            onHeroBackdropChanged: (backdrop) {
-              if (!mounted ||
-                  _section != ShellSection.home ||
-                  _homeHeroBackdrop == backdrop) {
-                return;
-              }
-              setState(() => _homeHeroBackdrop = backdrop);
-            },
-            onOpenBrowse: () => setState(() {
-              _section = ShellSection.browse;
-              _enterBrowse();
-            }),
-            onOpenHistory: () =>
-                setState(() => _section = ShellSection.history),
-            onOpenFollowing: () =>
-                setState(() => _section = ShellSection.following),
-            onImportConfig: _openConfigPage,
-            onSearch: _searchFor,
-          ),
+        return HomePage(
+          state: _state,
+          hasShellArtwork: hasArtwork,
+          onHeroBackdropChanged: (backdrop) {
+            if (!mounted ||
+                _section != ShellSection.home ||
+                _homeHeroBackdrop == backdrop) {
+              return;
+            }
+            setState(() => _homeHeroBackdrop = backdrop);
+          },
+          onOpenBrowse: () => setState(() {
+            _section = ShellSection.browse;
+            _enterBrowse();
+          }),
+          onOpenHistory: () => setState(() => _section = ShellSection.history),
+          onOpenFollowing: () =>
+              setState(() => _section = ShellSection.following),
+          onImportConfig: _openConfigPage,
+          onSearch: _searchFor,
         );
       case ShellSection.browse:
-        return BrowsePage(state: _state, shellUnderlap: true);
+        return BrowsePage(state: _state, integratedHeader: true);
       case ShellSection.live:
-        return LivePage(state: _state, shellUnderlap: true);
+        return LivePage(state: _state);
       case ShellSection.search:
         return SearchPage(
           // 换词必须换 State：`initialKeyword` 只在 initState 读一次。
           key: ValueKey('search-${_pendingSearchKeyword ?? ''}'),
           state: _state,
           initialKeyword: _pendingSearchKeyword,
-          shellUnderlap: true,
         );
       case ShellSection.history:
-        return HistoryPage(state: _state, shellUnderlap: true);
+        return HistoryPage(
+          state: _state,
+          recoveryActions: _historyRecoveryActions(),
+        );
       case ShellSection.favorites:
-        return FavoritesPage(state: _state, shellUnderlap: true);
+        return FavoritesPage(state: _state);
       case ShellSection.following:
-        return FollowingPage(state: _state, shellUnderlap: true);
+        return FollowingPage(state: _state);
       case ShellSection.settings:
         return SettingsPage(
           key: _settingsEntryKey,
           state: _state,
           initialCategory: _settingsInitialCategory,
-          shellUnderlap: true,
         );
     }
   }
@@ -1711,110 +1844,6 @@ class _StorageWarningBanner extends StatelessWidget {
   }
 }
 
-class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.state,
-    required this.backdrop,
-    required this.onOpenConfig,
-    required this.onOpenSitePicker,
-    required this.onOpenPush,
-  });
-
-  final AppState state;
-  final GlassTopBarBackdrop backdrop;
-  final VoidCallback onOpenConfig;
-  final VoidCallback onOpenSitePicker;
-  final VoidCallback onOpenPush;
-
-  @override
-  Widget build(BuildContext context) {
-    final site = state.selectedSite;
-    final record = state.activeRecord;
-    final theme = Theme.of(context);
-    return GlassTopBar(
-      backdrop: backdrop,
-      child: Row(
-        children: [
-          _BrandMark(logo: state.config?.logo),
-          const SizedBox(width: AppSpace.md),
-          Text('WebHTV', style: theme.textTheme.titleMedium),
-          const SizedBox(width: AppSpace.xl),
-          Expanded(
-            child: Row(
-              children: [
-                // 配置名可能很长，顶栏不能被它挤爆：限宽 + 省略号，
-                // 完整名字走 Tooltip。
-                Flexible(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 320),
-                    child: Tooltip(
-                      message: record == null ? '未导入配置' : '当前配置：${record.name}',
-                      child: TextButton.icon(
-                        onPressed: onOpenConfig,
-                        icon: const Icon(Icons.swap_horiz, size: 18),
-                        label: Text(
-                          record == null ? '导入配置' : '配置：${record.name}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpace.xs),
-                Flexible(
-                  child: Tooltip(
-                    message: site == null ? '选择站点' : '站点：${site.name}',
-                    child: TextButton.icon(
-                      onPressed: state.siteItems.isEmpty
-                          ? null
-                          : onOpenSitePicker,
-                      icon: const Icon(Icons.dns_outlined, size: 18),
-                      label: Text(
-                        site == null ? '选择站点' : '站点：${site.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpace.xs),
-                // 本地文件与推送地址是同一件事的两种来源（用户 2026-11-20 决策）：
-                // 合并成一个「推送」，选文件在对话框里。入口仍独立于「站点：xxx」——
-                // 放自己硬盘上的文件或粘贴地址，都不该要求先选站点。
-                TextButton.icon(
-                  key: const ValueKey('topbar-push'),
-                  onPressed: onOpenPush,
-                  icon: const Icon(Icons.send_outlined, size: 18),
-                  label: const Text('推送'),
-                ),
-                if (state.webHomeLoadError != null)
-                  Tooltip(
-                    key: const ValueKey('webhome-load-error'),
-                    message: state.webHomeLoadError!,
-                    child: Text(
-                      '载入HTML源失败',
-                      style: TextStyle(color: theme.colorScheme.error),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (state.importDiagnosticsSummary != null)
-            Tooltip(
-              message: state.importDiagnosticsSummary!,
-              child: const Padding(
-                padding: EdgeInsets.only(right: 12),
-                child: Icon(Icons.info_outline, size: 18),
-              ),
-            ),
-          Text('v$appVersion', style: theme.textTheme.labelSmall),
-        ],
-      ),
-    );
-  }
-}
-
 /// 顶栏品牌标记：配置提供 `logo` 时用它，否则用应用自身图标。
 ///
 /// 用户确认「配置提供的 `logo` 必须真的生效」——这是**用户的**品牌，
@@ -1859,79 +1888,6 @@ class _BrandMark extends StatelessWidget {
               loadingBuilder: (context, child, progress) =>
                   progress == null ? child : fallback(),
             ),
-    );
-  }
-}
-
-/// 侧栏。公开而不是私有：它的容量（8 项能否放进最小窗口）与入口集合都是
-/// 回归风险，必须能单独挂载并断言（test/shell_rail_capacity_test.dart）。
-class AppSideBar extends StatelessWidget {
-  const AppSideBar({
-    super.key,
-    required this.section,
-    required this.onSelect,
-    this.updateCount = 0,
-  });
-
-  final ShellSection section;
-  final ValueChanged<ShellSection> onSelect;
-  final int updateCount;
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassChromeSurface(
-      showRim: false,
-      child: NavigationRail(
-        backgroundColor: Colors.transparent,
-        selectedIndex: section.index,
-        onDestinationSelected: (index) => onSelect(ShellSection.values[index]),
-        minWidth: 76,
-        groupAlignment: -0.9,
-        labelType: NavigationRailLabelType.all,
-        // 8 个入口在最小窗口（1024×640，内容区 576px）下放得下。`scrollable` 留着
-        // 当兜底：2026-11-19 实测 11 项溢出 72px、10 项也溢出 8px——导航不该因为
-        // 以后再引入口就无声破图。
-        scrollable: true,
-        destinations: [
-          const NavigationRailDestination(
-            icon: Icon(Icons.home_outlined),
-            label: Text('首页'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.grid_view),
-            label: Text('点播'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.live_tv),
-            label: Text('直播'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.search),
-            label: Text('搜索'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.history),
-            label: Text('最近观看'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.bookmark_border),
-            label: Text('收藏'),
-          ),
-          // 追番列表与追剧日历合并成一个入口（页面内用「列表 / 日历」切换）。
-          NavigationRailDestination(
-            icon: Badge(
-              isLabelVisible: updateCount > 0,
-              label: Text('$updateCount'),
-              child: const Icon(Icons.star_border),
-            ),
-            label: const Text('追剧'),
-          ),
-          const NavigationRailDestination(
-            icon: Icon(Icons.tune),
-            label: Text('设置'),
-          ),
-        ],
-      ),
     );
   }
 }

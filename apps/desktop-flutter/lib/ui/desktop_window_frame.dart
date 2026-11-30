@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
-import 'glass_widgets.dart';
 import 'tokens.dart';
 import 'window_mode.dart';
 
@@ -153,10 +152,8 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
   Widget _buildCaption(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return GlassPane(
-      borderRadius: BorderRadius.zero,
-      blurBackdrop: false,
-      showRim: false,
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
       child: Material(
         type: MaterialType.transparency,
         child: Row(
@@ -181,8 +178,8 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
                         'WebHTV PC',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: colors.onSurface,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
                         ),
                       ),
                     ),
@@ -190,30 +187,45 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
                 ),
               ),
             ),
-            _button(
-              '最小化',
-              Icons.remove,
-              () => _run(windowManager.minimize),
-              focusNode: _minimizeFocus,
-            ),
-            _button(
-              _maximized ? '还原' : '最大化',
-              _maximized ? Icons.filter_none : Icons.crop_square,
-              _toggleMaximize,
-            ),
-            _button(
-              '关闭',
-              Icons.close,
-              () => _run(windowManager.close),
-              style: ButtonStyle(
-                overlayColor: WidgetStateProperty.resolveWith((states) {
-                  if (states.contains(WidgetState.focused) ||
-                      states.contains(WidgetState.hovered) ||
-                      states.contains(WidgetState.pressed)) {
-                    return colors.error.withValues(alpha: .18);
-                  }
-                  return null;
-                }),
+            Padding(
+              padding: EdgeInsets.zero,
+              child: DecoratedBox(
+                key: const ValueKey('desktop-window-commands'),
+                decoration: BoxDecoration(
+                  color: colors.surfaceContainerLow,
+                  borderRadius: AppRadius.mdAll,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _button(
+                      '最小化',
+                      Icons.remove,
+                      () => _run(windowManager.minimize),
+                      focusNode: _minimizeFocus,
+                    ),
+                    _button(
+                      _maximized ? '还原' : '最大化',
+                      _maximized ? Icons.filter_none : Icons.crop_square,
+                      _toggleMaximize,
+                    ),
+                    _button(
+                      '关闭',
+                      Icons.close,
+                      () => _run(windowManager.close),
+                      style: ButtonStyle(
+                        overlayColor: WidgetStateProperty.resolveWith((states) {
+                          if (states.contains(WidgetState.focused) ||
+                              states.contains(WidgetState.hovered) ||
+                              states.contains(WidgetState.pressed)) {
+                            return colors.error.withValues(alpha: .18);
+                          }
+                          return null;
+                        }),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(width: AppSpace.xs),
@@ -235,7 +247,13 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
       iconSize: 18,
       focusNode: focusNode,
       onPressed: onPressed,
-      style: style,
+      style: IconButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        maximumSize: const Size(48, 48),
+        visualDensity: VisualDensity.standard,
+        foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+        shape: const RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+      ).merge(style),
       icon: Icon(icon),
     );
   }

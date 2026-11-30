@@ -24,9 +24,9 @@ void main() {
         HomeRailKind.hotVariety,
       ]);
       expect(rails.map((rail) => rail.title).toList(), [
-        '热门剧集',
-        '热门电影',
-        '热门综艺',
+        '热门剧集 · 360影视',
+        '热门电影 · 360影视',
+        '热门综艺 · 360影视',
       ]);
       // 每个类目只装自己的条目，不串行。
       expect(rails.map((rail) => rail.items.single.title).toList(), [

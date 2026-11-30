@@ -43,6 +43,7 @@ import 'settings_detail_pages.dart';
 import 'settings_layout.dart';
 import 'site_self_check_panel.dart';
 import 'runtime_dependencies_page.dart';
+import 'shell_dock_insets.dart';
 import 'tokens.dart';
 import 'glass_chrome.dart';
 import 'toast.dart';
@@ -877,7 +878,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
           AppSpace.lg,
           leading + AppSpace.lg,
           AppSpace.lg,
-          AppSpace.lg,
+          AppSpace.lg + shellDockBottomInsetOf(context),
         ),
         children: [section],
       ),
@@ -906,6 +907,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
   Widget _categoryRail(BuildContext context) => GlassPane(
     padding: const EdgeInsets.all(AppSpace.sm),
     child: SingleChildScrollView(
+      padding: EdgeInsets.only(bottom: shellDockBottomInsetOf(context)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
