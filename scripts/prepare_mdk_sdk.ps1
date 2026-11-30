@@ -86,7 +86,8 @@ function Test-SdkVersion([string]$SdkDir) {
 }
 
 function Invoke-ArchiveDownload {
-    if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) { throw 'curl.exe is required to fetch the pinned MDK SDK archive' }
+    $curl = Get-Command curl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $curl) { throw 'curl is required to fetch the pinned MDK SDK archive' }
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $archive) | Out-Null
     $partial = "$archive.part"
     for ($attempt = 1; $attempt -le $Retries; $attempt++) {
@@ -94,7 +95,7 @@ function Invoke-ArchiveDownload {
         Write-Host "downloading $downloadUrl (attempt $attempt/$Retries)"
         # --speed-limit/--speed-time turn a stalled peer into a fast, explicit
         # failure instead of an indefinite wait.
-        & curl.exe --fail --silent --show-error --location --max-time $TimeoutSeconds --speed-limit 1024 --speed-time 60 --output $partial $downloadUrl
+        & $curl.Source --fail --silent --show-error --location --max-time $TimeoutSeconds --speed-limit 1024 --speed-time 60 --output $partial $downloadUrl
         if ($LASTEXITCODE -ne 0) {
             Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
             Write-Host "failed      download (curl exit $LASTEXITCODE)"
@@ -114,13 +115,14 @@ function Invoke-ArchiveDownload {
 }
 
 function Expand-SdkArchive {
-    if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { throw 'tar.exe is required to unpack the pinned MDK SDK archive' }
+    $tar = Get-Command tar -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $tar) { throw 'tar is required to unpack the pinned MDK SDK archive' }
     $extractedRoot = Split-Path -Parent $sdkDir
     New-Item -ItemType Directory -Force -Path $extractedRoot | Out-Null
     $temp = Join-Path $extractedRoot ('.tmp-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $temp | Out-Null
     try {
-        & tar.exe -xf $archive -C $temp
+        & $tar.Source -xf $archive -C $temp
         if ($LASTEXITCODE -ne 0) { throw "Failed to extract $archive (tar exit $LASTEXITCODE)" }
         $root = Join-Path $temp $lock.sdk.extractRoot
         if (-not (Test-Path -LiteralPath (Join-Path $root $lock.sdk.extractMarker))) {

@@ -586,6 +586,13 @@ class BuildWiringTests(unittest.TestCase):
         helper = text.split('lock_get() {', 1)[1].split('\n}', 1)[0]
         self.assertIn('python3 - "$LOCK_FILE" "$1"', helper)
         self.assertNotIn('\"$2\"', helper)
+    def test_powershell_resolves_native_tools_without_windows_suffixes(self):
+        script = PS_SCRIPT.read_text(encoding='utf-8')
+        for tool in ('curl', 'tar'):
+            with self.subTest(tool=tool):
+                self.assertNotIn('& ' + tool + '.exe', script)
+                self.assertIn('Get-Command ' + tool + ' -CommandType Application', script)
+
     def test_prepare_scripts_cover_both_hosts(self):
         self.assertTrue(PS_SCRIPT.is_file())
         self.assertTrue(SH_SCRIPT.is_file())
