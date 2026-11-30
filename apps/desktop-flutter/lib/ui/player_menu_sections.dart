@@ -365,10 +365,13 @@ extension _PlayerPageMenuSections on _PlayerPageState {
           // LUT 是**即时生效**的切换，所以走飞出子列：选完仍在画面上。
           // 管理的长尾（导入/删除/在线搜索）塞不进 240 宽的子列，
           // 交给「更多 LUT…」打开的底部面板与设置里的三级明细页。
+          // MDK 没有 mpv 的 lut3d 滤镜链：置灰而不是删项——删了会让「画面」
+          // 分组只剩一项，而「这里有个能力、此刻不可用」比缺项更容易读。
           PlayerMenuItem(
             id: 'lut',
             label: 'LUT 滤镜',
             icon: Icons.palette_outlined,
+            enabled: _playerCore == PlayerCore.mpv,
             children: buildLutMenuItems(
               options: _options,
               onOff: act(() => _applyLutPreset(null)),
@@ -388,6 +391,7 @@ extension _PlayerPageMenuSections on _PlayerPageState {
             id: 'hdr_tone_mapping',
             label: 'HDR 色调映射',
             icon: Icons.hdr_auto_outlined,
+            enabled: _playerCore == PlayerCore.mpv,
             children: [
               for (final mode in HdrToneMapping.values)
                 PlayerMenuItem(
@@ -404,6 +408,7 @@ extension _PlayerPageMenuSections on _PlayerPageState {
             id: 'hdr_peak_compute',
             label: '峰值亮度计算',
             icon: Icons.brightness_auto_outlined,
+            enabled: _playerCore == PlayerCore.mpv,
             children: [
               for (final mode in HdrPeakCompute.values)
                 PlayerMenuItem(
@@ -439,6 +444,7 @@ extension _PlayerPageMenuSections on _PlayerPageState {
                 id: 'audio_normalization',
                 label: '音量归一（Shift+N）',
                 selected: widget.state.playerOptions.audioNormalization,
+                enabled: _playerCore == PlayerCore.mpv,
                 onSelect: _toggleAudioNormalization,
               ),
             ],

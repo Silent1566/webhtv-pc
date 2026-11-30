@@ -14,6 +14,7 @@ dependencies:
   # 播放器：Phase 0 ADR-0001 冻结 media-kit 为主引擎。
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
+  fvp: 0.40.0
   media_kit_libs_windows_video: ^1.0.11
   media_kit_libs_linux: ^1.2.1
   # The Windows fullscreen patch is tied to this version.

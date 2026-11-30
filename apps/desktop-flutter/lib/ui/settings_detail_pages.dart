@@ -51,6 +51,9 @@ class PlaybackOptionsPage extends StatelessWidget {
       listenable: state,
       builder: (context, _) {
         final theme = Theme.of(context);
+        final playbackCore = state.playerOptions.playbackCore;
+        // MPV 专属选项在 MDK 下只置灰，已保存的取值原样保留，切回即可用。
+        final mpvCore = playbackCore == PlayerCore.mpv;
         return SettingsDetailScaffold(
           title: '播放参数',
           wallpaperUrl: state.config?.wallpaper,
@@ -62,6 +65,38 @@ class PlaybackOptionsPage extends StatelessWidget {
                 Column(
                   key: const ValueKey('settings-player-options'),
                   children: [
+                    ListTile(
+                      key: const ValueKey('settings-player-core'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('播放核心'),
+                      subtitle: Text(
+                        mpvCore
+                            ? 'MPV 内置解码，音频直通与多轨字幕由它负责；'
+                                  '改动在重新打开播放器后生效，不会打断当前播放。'
+                            : 'MDK 走系统解码，失败时回退软件解码；'
+                                  '改动在重新打开播放器后生效，不会打断当前播放。'
+                                  '下面的「仅 MPV」选项在 MDK 下置灰，取值保留。',
+                      ),
+                      trailing: SettingsDropdown<PlayerCore>(
+                        key: const ValueKey('settings-player-core-menu'),
+                        value: playbackCore,
+                        underline: const SizedBox.shrink(),
+                        items: [
+                          for (final core in PlayerCore.values)
+                            DropdownMenuItem(
+                              value: core,
+                              child: Text(core.label),
+                            ),
+                        ],
+                        onChanged: (core) async {
+                          if (core == null || core == playbackCore) return;
+                          await state.setPlayerOptions(
+                            state.playerOptions.copyWith(playbackCore: core),
+                          );
+                        },
+                      ),
+                    ),
                     _switch(
                       'settings-player-hardware-decoding',
                       '硬件解码',
@@ -176,28 +211,34 @@ class PlaybackOptionsPage extends StatelessWidget {
                     ),
                     _switch(
                       'settings-player-audio-passthrough',
-                      '音频直通',
+                      _mpvOnly('音频直通', mpvCore),
                       '交给功放/回音壁解码；接收端不支持时可能无声',
                       state.playerOptions.audioPassthrough,
-                      (value) async {
-                        await state.setPlayerOptions(
-                          state.playerOptions.copyWith(audioPassthrough: value),
-                        );
-                      },
+                      mpvCore
+                          ? (value) async {
+                              await state.setPlayerOptions(
+                                state.playerOptions.copyWith(
+                                  audioPassthrough: value,
+                                ),
+                              );
+                            }
+                          : null,
                     ),
                     _switch(
                       'settings-player-audio-normalization',
-                      '音量归一',
+                      _mpvOnly('音量归一', mpvCore),
                       '全局实时处理已解码音频，默认关闭；可能改变动态并增加延迟。'
                           '音频直通时不生效，设置于下次播放生效。',
                       state.playerOptions.audioNormalization,
-                      (value) async {
-                        await state.setPlayerOptions(
-                          state.playerOptions.copyWith(
-                            audioNormalization: value,
-                          ),
-                        );
-                      },
+                      mpvCore
+                          ? (value) async {
+                              await state.setPlayerOptions(
+                                state.playerOptions.copyWith(
+                                  audioNormalization: value,
+                                ),
+                              );
+                            }
+                          : null,
                     ),
                     ListTile(
                       key: const ValueKey('settings-player-skip-open'),
@@ -250,7 +291,7 @@ class PlaybackOptionsPage extends StatelessWidget {
                   key: const ValueKey('settings-player-tone-mapping'),
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('HDR 色调映射'),
+                  title: Text(_mpvOnly('HDR 色调映射', mpvCore)),
                   subtitle: Text(
                     '把高动态范围压回可用亮度；'
                     '换算法主要影响亮部细节与整体风格，当前为「${state.playerOptions.toneMapping.label}」',
@@ -263,19 +304,21 @@ class PlaybackOptionsPage extends StatelessWidget {
                       for (final mode in HdrToneMapping.values)
                         DropdownMenuItem(value: mode, child: Text(mode.label)),
                     ],
-                    onChanged: (mode) async {
-                      if (mode == null) return;
-                      await state.setPlayerOptions(
-                        state.playerOptions.copyWith(toneMapping: mode),
-                      );
-                    },
+                    onChanged: mpvCore
+                        ? (mode) async {
+                            if (mode == null) return;
+                            await state.setPlayerOptions(
+                              state.playerOptions.copyWith(toneMapping: mode),
+                            );
+                          }
+                        : null,
                   ),
                 ),
                 ListTile(
                   key: const ValueKey('settings-player-hdr-peak'),
                   dense: true,
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('峰值亮度计算'),
+                  title: Text(_mpvOnly('峰值亮度计算', mpvCore)),
                   subtitle: Text(
                     '按帧统计峰值后再压缩，暗场更干净但更吃性能；'
                     '当前为「${state.playerOptions.hdrPeakCompute.label}」',
@@ -288,12 +331,14 @@ class PlaybackOptionsPage extends StatelessWidget {
                       for (final mode in HdrPeakCompute.values)
                         DropdownMenuItem(value: mode, child: Text(mode.label)),
                     ],
-                    onChanged: (mode) async {
-                      if (mode == null) return;
-                      await state.setPlayerOptions(
-                        state.playerOptions.copyWith(hdrPeakCompute: mode),
-                      );
-                    },
+                    onChanged: mpvCore
+                        ? (mode) async {
+                            if (mode == null) return;
+                            await state.setPlayerOptions(
+                              state.playerOptions.copyWith(hdrPeakCompute: mode),
+                            );
+                          }
+                        : null,
                   ),
                 ),
               ],
@@ -303,7 +348,8 @@ class PlaybackOptionsPage extends StatelessWidget {
               children: [
                 Text(
                   '缓存上限：${state.playerOptions.demuxerMaxBytesMiB} MiB'
-                  '（前向）+ ${state.playerOptions.demuxerMaxBackBytesMiB} MiB（回看）',
+                  '（前向）+ ${state.playerOptions.demuxerMaxBackBytesMiB} MiB（回看）'
+                  '${mpvCore ? '' : '（仅 MPV）'}',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: AppSpace.md),
@@ -315,17 +361,17 @@ class PlaybackOptionsPage extends StatelessWidget {
                     ButtonSegment(value: 512, label: Text('512 MiB')),
                   ],
                   selected: {state.playerOptions.demuxerMaxBytesMiB},
-                  onSelectionChanged: (selection) async {
-                    await state.setPlayerOptions(
-                      state.playerOptions.copyWith(
-                        demuxerMaxBytesMiB: selection.first,
-                        demuxerMaxBackBytesMiB: (selection.first ~/ 4).clamp(
-                          8,
-                          512,
-                        ),
-                      ),
-                    );
-                  },
+                  onSelectionChanged: mpvCore
+                      ? (selection) async {
+                          await state.setPlayerOptions(
+                            state.playerOptions.copyWith(
+                              demuxerMaxBytesMiB: selection.first,
+                              demuxerMaxBackBytesMiB: (selection.first ~/ 4)
+                                  .clamp(8, 512),
+                            ),
+                          );
+                        }
+                      : null,
                 ),
               ],
             ),
@@ -340,7 +386,7 @@ class PlaybackOptionsPage extends StatelessWidget {
     String title,
     String subtitle,
     bool value,
-    Future<void> Function(bool) onChanged,
+    Future<void> Function(bool)? onChanged,
   ) => SwitchListTile(
     key: ValueKey(key),
     dense: true,
@@ -348,8 +394,12 @@ class PlaybackOptionsPage extends StatelessWidget {
     title: Text(title),
     subtitle: Text(subtitle),
     value: value,
-    onChanged: (next) => onChanged(next),
+    onChanged: onChanged == null ? null : (next) => onChanged(next),
   );
+
+  /// MPV 专属控件被禁用时的标题标记：置灰但仍显示已保存的取值。
+  String _mpvOnly(String title, bool mpvCore) =>
+      mpvCore ? title : '$title（仅 MPV）';
 
   Widget _doubleClickActionTile(
     String side,

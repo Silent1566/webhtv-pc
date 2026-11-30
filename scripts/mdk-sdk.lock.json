@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "sdk": {
+    "name": "mdk-sdk",
+    "version": "0.39.0",
+    "tag": "v0.39.0",
+    "tagCommit": "3c3a03646ca2c51a8969bcea9f81cbecce0770df",
+    "releaseUrl": "https://github.com/wang-bin/mdk-sdk/releases/tag/v0.39.0",
+    "compatibility": "fvp 0.40.0 declares the native dependency mdk ~> 0.39.0 (darwin/fvp.podspec, ios/fvp.podspec, macos/fvp.podspec); 0.39.0 is the exact release in that range",
+    "extractRoot": "mdk-sdk",
+    "extractMarker": "lib/cmake/FindMDK.cmake",
+    "versionHeader": "include/mdk/c/global.h"
+  },
+  "cacheDir": ".local/mdk-sdk",
+  "platforms": {
+    "windows-x64": {
+      "asset": "mdk-sdk-windows-x64-vs2026.7z",
+      "stagedName": "mdk-sdk-windows-x64.7z",
+      "url": "https://github.com/wang-bin/mdk-sdk/releases/download/v0.39.0/mdk-sdk-windows-x64-vs2026.7z",
+      "sha256": "e492fd45f3a6828e44f75ce665708c9040abaa60602605437b71c95c714808e3",
+      "size": 14505229,
+      "archiveFormat": "7z"
+    },
+    "linux-x64": {
+      "asset": "mdk-sdk-linux-x64.tar.xz",
+      "stagedName": "mdk-sdk-linux-x64.tar.xz",
+      "url": "https://github.com/wang-bin/mdk-sdk/releases/download/v0.39.0/mdk-sdk-linux-x64.tar.xz",
+      "sha256": "0394c7443060f29bb420aa0ec8b278ec5ef61d3e84d1d3877c41c967c614980a",
+      "size": 10074280,
+      "archiveFormat": "tar.xz"
+    }
+  }
+}

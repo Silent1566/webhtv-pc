@@ -13,13 +13,18 @@ library;
 
 import 'protocol.dart';
 
-/// 播放引擎标识（首版只有 media-kit，字段为后续兼容保留）。
+/// 播放引擎标识。
+///
+/// **必须反映真实核心**：这个字段是排障的第一手信息，写死成 media-kit 会让
+/// 「MDK 下播放异常」和「MPV 下播放异常」在日志里长得一模一样。
 abstract final class PlaybackEngine {
   static const String mediaKit = 'media-kit/mpv';
+  static const String mdk = 'mdk/libmdk';
 
   /// 引擎在用户可见文案中的展示名。
   static const Map<String, String> displayNames = {
     mediaKit: 'media-kit (libmpv)',
+    mdk: 'MDK (libmdk)',
   };
 
   static String displayName(String engine) => displayNames[engine] ?? engine;
