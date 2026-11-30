@@ -183,13 +183,19 @@ void main() {
       await _pumpRoot(tester);
       final commands = find.byKey(const ValueKey('desktop-window-commands'));
       expect(commands, findsOneWidget);
-      final captionDecoration =
-          tester.widget<DecoratedBox>(commands).decoration as BoxDecoration;
-      expect(captionDecoration.border, isNull);
-      expect(captionDecoration.boxShadow, isNull);
-      final captionMaterial = tester.widget<Material>(
-        find.ancestor(of: commands, matching: find.byType(Material)).first,
-      );
+      final caption = find
+          .ancestor(of: commands, matching: find.byType(Material))
+          .first;
+      final captionMaterial = tester.widget<Material>(caption);
+      for (final box in tester.widgetList<DecoratedBox>(
+        find.descendant(of: caption, matching: find.byType(DecoratedBox)),
+      )) {
+        final decoration = box.decoration as BoxDecoration;
+        expect(decoration.border, isNull);
+        expect(decoration.boxShadow, isNull);
+        expect(decoration.gradient, isNull);
+        expect(decoration.color?.a ?? 0, 0, reason: '窗口命令区静止时不能绘制常驻底板');
+      }
       expect(captionMaterial.type, MaterialType.transparency);
       expect(captionMaterial.elevation, 0);
       final topBar = find.descendant(
