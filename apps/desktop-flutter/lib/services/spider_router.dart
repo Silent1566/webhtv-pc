@@ -426,11 +426,11 @@ class SpiderRouter {
   Future<void> _foregroundAvailability = Future.value();
   int _availabilityRevision = -1;
   int _preparationEpoch = 0;
-  final Map<String, int> _directSiteRevisions = {};
+  final Map<String, int> _sitePreparationRevisions = {};
   int get _preparationRevision =>
       _preparationEpoch + JarIntake.siteFilesRevision;
   String _sitePreparationRevision(Site site) =>
-      '$_preparationRevision:${_directSiteRevisions[site.key] ?? 0}';
+      '$_preparationRevision:${_sitePreparationRevisions[site.key] ?? 0}';
   int _availabilityRuntimeRevision = -1;
   int _availabilityVersion = 0;
   int get availabilityVersion => _availabilityVersion;
@@ -685,13 +685,29 @@ class SpiderRouter {
   Set<String> provisioningSiteKeys = const {};
 
   void setProvisioningSiteKeys(Set<String> keys) {
-    if (keys.length == provisioningSiteKeys.length &&
-        keys.containsAll(provisioningSiteKeys)) {
-      return;
+    final changed = <String>{
+      for (final key in {...provisioningSiteKeys, ...keys})
+        if (provisioningSiteKeys.contains(key) != keys.contains(key)) key,
+    };
+    if (changed.isEmpty) return;
+
+    bool affected(String cacheKey) =>
+        changed.any((key) => cacheKey.startsWith('${SiteType.spider}:$key:'));
+    _cache.removeWhere((key, _) => affected(key));
+    _preparedAvailability.removeWhere((key, _) => affected(key));
+    _preparedSidecars.removeWhere((key, _) => affected(key));
+    _preparedCommands.removeWhere(
+      (key, _) => changed.contains((jsonDecode(key) as List).first),
+    );
+    for (final key in changed) {
+      _sitePreparationRevisions.update(
+        key,
+        (value) => value + 1,
+        ifAbsent: () => 1,
+      );
     }
     provisioningSiteKeys = Set.unmodifiable(keys);
     _siteRevision++;
-    _preparationEpoch++;
   }
 
   /// 更新直连站点注册结果（并清理旧缓存，使下次判定拿到新结论）。
@@ -720,7 +736,11 @@ class SpiderRouter {
     _preparedSidecars.removeWhere((key, _) => affected(key));
     _preparedCommands.removeWhere((key, _) => commandKeys.contains(key));
     for (final key in changed) {
-      _directSiteRevisions.update(key, (value) => value + 1, ifAbsent: () => 1);
+      _sitePreparationRevisions.update(
+        key,
+        (value) => value + 1,
+        ifAbsent: () => 1,
+      );
     }
     _siteRevision++;
   }

@@ -1,22 +1,8 @@
-/// 启动加载首页的门禁（§17.1.3，用户反馈 2026-10-09「刚启动时没有默认加载数据」）。
+/// 启动首页与站点请求解耦，站点内容只在用户进入点播或选择站点后加载。
 ///
-/// 缺陷背景：`AppState.bootstrap()` 只恢复配置与选中站点（`config.defaultSite()`），
-/// **从不发首页请求**；而浏览页在无 `homeResult` 时只渲染空态。壳层里的自动接入
-/// 逻辑原本在每个「不适用」分支直接 `return`，于是冷启动必然停在空页，要用户手动
-/// 点分类或刷新才有数据。
-///
-/// 修法：壳层首帧后统一回落 `_loadInitialHome()`（幂等）。本文件用**真实
-/// `AppShell` + 真实 `AppState` + 捕获客户端**锁定两条不变量：
-///
-/// 1. **冷启动必须自动加载首页**：`bootstrap()` 后 `homeResult` 为 null（这是缺陷的
-///    前置条件，用例先断言它，防止将来 bootstrap 自己开始拉首页而让用例失去判别力），
-///    挂载 `AppShell` 后必须发出首页请求并拿到内容；
-/// 2. **幂等**：已有 `homeResult` 时不得重复发请求。
-///
-/// 为什么必须用真实壳层：缺陷就发生在「壳层初始化 → 自动接入分支」这一段，直接构造
-/// `BrowsePage` 会绕过它（既有的 `phase5_category_filter_test` 直接驱动 `AppState`，
-/// 覆盖不到本缺陷）。
-///
+/// 使用真实 `AppShell`、`AppState` 与捕获客户端验证冷启动不加载站点，同时保留
+/// 用户明确进入点播后的首页请求，以及已有结果的幂等行为。
+
 /// 装配注意（踩过三次，务必保留）：
 /// - **一切真实 I/O（`createTemp`、`bootstrap`、`importConfig`）都放在 `setUp` 里**。
 ///   `testWidgets` 用的是 fake-async binding，直接在测试体里 `await` 真实文件/DB I/O
@@ -42,6 +28,7 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/startup_arguments.dart';
+import 'package:webhtv_pc/ui/home_page.dart';
 
 import 'support/widget_settle.dart';
 
@@ -172,35 +159,124 @@ void main() {
     } catch (_) {}
   });
 
-  testWidgets('冷启动：bootstrap 后无首页，挂载 AppShell 必须自动加载首页', (tester) async {
-    // 前置条件：缺陷的起点就是「bootstrap 恢复出站点但不拉首页」。
-    expect(
-      coldState.selectedSite?.key,
-      'startup_site',
-      reason: 'bootstrap 应恢复出选中站点（否则首页无从加载）',
-    );
-    expect(
-      coldState.homeResult,
-      isNull,
-      reason:
-          'bootstrap **不得**自己拉首页——这正是缺陷起点；'
-          '若这里变成非 null，说明加载改到了 bootstrap，本用例需同步调整',
-    );
-    expect(coldClient.requests, isEmpty, reason: 'bootstrap 阶段不应有任何站点请求');
+  testWidgets('冷启动：恢复上次站点，但进入 Home 时不请求站点首页', (tester) async {
+    expect(coldState.selectedSite?.key, 'startup_site');
+    expect(coldState.homeResult, isNull);
+    expect(coldClient.requests, isEmpty);
 
     await _mountShell(tester, coldState);
 
+    expect(coldState.selectedSite?.key, 'startup_site');
+    expect(coldState.homeResult, isNull);
     expect(
       coldClient.requests,
-      isNotEmpty,
-      reason: '冷启动挂载壳层后必须发出首页请求（否则用户停在空页）',
+      isEmpty,
+      reason: '启动进入 Home 不得自动请求最后使用站点的首页或分类',
     );
-    expect(coldState.homeResult, isNotNull, reason: '首页结果必须已就绪，用户才能直接看到内容');
-    expect(
-      coldState.homeResult!.list.map((v) => v.vodName),
-      contains('冷启动影片'),
-      reason: '首页内容必须来自真实请求结果',
+  });
+
+  testWidgets('详情覆盖期间 Shell 状态通知不会重建后台 Home', (tester) async {
+    await _mountShell(tester, coldState);
+    final shell = tester.element(find.byType(AppShell)) as StatefulElement;
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
     );
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const Text('detail overlay fixture'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    coldState.notifyListeners();
+
+    expect(shell.dirty, isFalse, reason: '隐藏 Home 下的后台站点状态不得触发完整页面重建');
+    await tester.pump();
+    expect(find.text('detail overlay fixture'), findsOneWidget);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    coldState.notifyListeners();
+    expect(shell.dirty, isTrue, reason: '回到首页后必须恢复正常状态刷新');
+    await tester.pump();
+  });
+
+  testWidgets('详情覆盖期间 Hero 状态通知不会重建 Home 页面', (tester) async {
+    await _mountShell(tester, coldState);
+    final home = tester.element(find.byType(HomePage)) as StatefulElement;
+    final navigator = tester.state<NavigatorState>(
+      find.byType(Navigator).first,
+    );
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => const Text('detail overlay fixture'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    coldState.homeHeroSession.invalidateMetadata();
+
+    expect(home.dirty, isFalse, reason: '详情页盖住 Home 时，首页后台元数据不能让隐藏页面重建');
+    await tester.pump();
+    expect(find.text('detail overlay fixture'), findsOneWidget);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    coldState.homeHeroSession.invalidateMetadata();
+    expect(home.dirty, isTrue, reason: '回到首页后必须展示最新元数据');
+    await tester.pump();
+  });
+
+  testWidgets('用户进入点播时才加载恢复的站点', (tester) async {
+    await _mountShell(tester, coldState);
+    expect(coldClient.requests, isEmpty);
+
+    tester.widget<ShellDock>(find.byType(ShellDock)).onDestinationSelected(1);
+    await settle(tester);
+
+    expect(coldClient.requests, hasLength(1));
+    expect(coldState.homeResult?.list.single.vodName, '冷启动影片');
+  });
+
+  testWidgets('进入点播前同key站点更新时使用最新地址加载', (tester) async {
+    await _mountShell(tester, coldState);
+    tester.widget<ShellDock>(find.byType(ShellDock)).onDestinationSelected(1);
+    final updated = await tester.runAsync(
+      () => coldState.addInjectedSites(
+        jsonEncode([
+          {
+            'key': 'startup_site',
+            'name': '刷新后的站点',
+            'type': 4,
+            'api': 'http://127.0.0.1:19979/new/api?key=startup_site',
+            'searchable': 1,
+          },
+        ]),
+      ),
+    );
+    expect(updated, 1);
+    expect(coldState.selectedSite?.name, '刷新后的站点');
+
+    await settle(tester);
+
+    expect(coldClient.requests, hasLength(1));
+    expect(coldClient.requests.single.port, 19979);
+    expect(coldClient.requests.single.path, '/new/api');
+    expect(coldState.homeResult?.list.single.vodName, '冷启动影片');
+  });
+
+  testWidgets('读取站点投影不启动整份配置的可用性扫描', (tester) async {
+    var notifications = 0;
+    void countNotifications() => notifications++;
+    coldState.addListener(countNotifications);
+    addTearDown(() => coldState.removeListener(countNotifications));
+
+    expect(coldState.siteItems, hasLength(1));
+    await tester.pump();
+
+    expect(notifications, 0, reason: '读取站点列表是纯投影，不应隐式启动配置级预检并重建 Home');
   });
 
   testWidgets('幂等：已有首页结果时挂载 AppShell 不得重复请求', (tester) async {

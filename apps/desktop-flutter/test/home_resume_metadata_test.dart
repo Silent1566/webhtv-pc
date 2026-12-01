@@ -1,5 +1,5 @@
 /// 首页 hero 的续播条目：历史行没存 TMDB 身份时按片名补身份（背景 + 简介），
-/// 匹配不到才退回站源 `vod_content`。
+/// 匹配不到时保留已存海报，不为首页补文案唤醒历史站点运行时。
 library;
 
 import 'dart:convert';
@@ -122,7 +122,10 @@ class _ResumeHomeState extends AppState {
       rows;
 
   @override
-  Future<TmdbItem?> historyTmdbItem(PlaybackHistory row, {bool Function()? isCurrent}) async {
+  Future<TmdbItem?> historyTmdbItem(
+    PlaybackHistory row, {
+    bool Function()? isCurrent,
+  }) async {
     matchCalls++;
     return matched;
   }
@@ -201,9 +204,16 @@ void main() {
   Future<HomeItem> railItem(WidgetTester tester) async {
     final rail = find.byType(HomeRailView);
     if (rail.evaluate().isEmpty) {
-      await tester.scrollUntilVisible(rail, 240, scrollable: find.descendant(
-        of: find.byKey(const ValueKey('home-scroll')), matching: find.byType(Scrollable),
-      ).first);
+      await tester.scrollUntilVisible(
+        rail,
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('home-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.pumpAndSettle();
     }
     return tester.widget<HomeRailView>(rail.first).rail.items.first;
@@ -230,7 +240,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('匹配不到身份：简介与背景沿用详情页的站源兜底', (tester) async {
+  testWidgets('匹配不到身份：首页保留历史海报但不主动访问旧站点补简介', (tester) async {
     state.sourceVod = Vod(
       vodId: 'vod0',
       vodName: '一马当先0',
@@ -239,14 +249,21 @@ void main() {
     await pumpHome(tester);
 
     expect(state.matchCalls, 1);
-    expect(state.sourceCalls, 1);
+    expect(state.sourceCalls, 0, reason: '首页展示不应唤醒用户尚未使用的历史站点');
     expect(find.byType(HomeHero), findsNothing);
     final item = await railItem(tester);
-    expect(item.overview, '站源提供的剧情简介');
-    expect(item.backdrop, 'https://source.example/poster0.jpg', reason: '与详情页一样按背景字段兜底，未伪造横版素材');
+    expect(item.overview, isEmpty);
+    expect(
+      item.backdrop,
+      'https://source.example/poster0.jpg',
+      reason: '与详情页一样按背景字段兜底，未伪造横版素材',
+    );
     expect(item.poster, 'https://source.example/poster0.jpg');
-    expect(find.text('站源提供的剧情简介'), findsNothing,
-        reason: '轨道保留简介数据，但无合格图时顶部hero不渲染简介');
+    expect(
+      find.text('站源提供的剧情简介'),
+      findsNothing,
+      reason: '轨道保留简介数据，但无合格图时顶部hero不渲染简介',
+    );
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -256,7 +273,11 @@ void main() {
     for (final field in MetaField.values) {
       final rule = pipeline.ruleOf(field);
       pipeline = pipeline.withRule(
-        rule.copyWith(order: rule.order.where((kind) => kind != MetaSourceKind.source).toList()),
+        rule.copyWith(
+          order: rule.order
+              .where((kind) => kind != MetaSourceKind.source)
+              .toList(),
+        ),
       );
     }
     state.setPipeline(pipeline);
@@ -313,7 +334,10 @@ void main() {
   testWidgets('详情匹配后历史补上身份，已挂载的首页应重新解析背景', (tester) async {
     await pumpHome(tester);
     expect(find.byType(HomeHero), findsNothing);
-    expect((await railItem(tester)).backdrop, 'https://source.example/poster0.jpg');
+    expect(
+      (await railItem(tester)).backdrop,
+      'https://source.example/poster0.jpg',
+    );
     expect(state.matchCalls, 1);
 
     // 与 AppState.rememberHistoryIdentity 一样：更新历史身份后通知监听器，HomePage
@@ -340,7 +364,9 @@ void main() {
 
     final pipeline = MetaPipeline.defaults;
     state.setPipeline(
-      pipeline.withRule(pipeline.ruleOf(MetaField.backdrop).copyWith(order: [])),
+      pipeline.withRule(
+        pipeline.ruleOf(MetaField.backdrop).copyWith(order: []),
+      ),
     );
     await tester.pumpAndSettle();
 

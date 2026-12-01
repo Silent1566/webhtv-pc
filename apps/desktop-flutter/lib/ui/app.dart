@@ -517,6 +517,14 @@ class _AppShellState extends State<AppShell> {
   SessionMarker? _shownRecovery;
   int? _recoveryToastId;
 
+  bool _isCurrentRoute = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _isCurrentRoute = ModalRoute.isCurrentOf(context) ?? true;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -551,7 +559,7 @@ class _AppShellState extends State<AppShell> {
     _syncToasts();
     _syncFollowingOpenRequest();
     _consumePendingPush();
-    if (mounted) setState(() {});
+    if (mounted && _isCurrentRoute) setState(() {});
     _maybeAutoPlayMedia();
     _scheduleShellUnpackOffer();
   }
@@ -571,6 +579,24 @@ class _AppShellState extends State<AppShell> {
   void _enterBrowse() {
     _state.enterCurrentVod();
     _scheduleShellUnpackOffer();
+    final site = _state.selectedSite;
+    if (site == null ||
+        _state.homeResult != null ||
+        _state.contentPhase == LoadPhase.loading) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final currentSite = _state.selectedSite;
+      if (_section != ShellSection.browse ||
+          currentSite == null ||
+          currentSite.key != site.key ||
+          _state.homeResult != null ||
+          _state.contentPhase == LoadPhase.loading) {
+        return;
+      }
+      unawaited(_state.loadHome(currentSite));
+    });
   }
 
   /// 把待播推送投影成播放页路由（本机输入与局域网推送共用这一条）。
@@ -834,7 +860,6 @@ class _AppShellState extends State<AppShell> {
         _state.androidExecutionForRecord(executionRecord) != null) {
       try {
         await _state.refreshAndroidConfigExecution(executionRecord.id);
-        if (mounted) await _loadInitialHome();
       } on AppError {
         // AppState keeps the binding selected and clears the stale service;
         // its actionable error is shown through the existing toast host.
@@ -846,25 +871,12 @@ class _AppShellState extends State<AppShell> {
     // 桥接记录。推断只用于这一次探测，记忆仍只由显式选择写入。
     final remembered = _state.lastConfigRecord;
     final memory = remembered ?? _inferBridgeMemoryFromActive();
-    if (memory == null) {
-      // 没有接入历史（或自动接入不适用）时仍必须把当前站点的首页拉起来，
-      // 否则启动后停在「没有内容」空态，要用户手动点分类或刷新才有数据
-      // （用户反馈 2026-10-09：「刚启动时没有默认加载数据」）。
-      await _loadInitialHome();
-      return;
-    }
+    if (memory == null) return;
     if (memory.isLocal) {
       await _state.restoreLastConfig();
-      if (!mounted) return;
-      // **不切段**：启动落点是「首页」（用户 2026-11-19 反馈：启动后停在点播
-      // 而不是新首页）。恢复配置是后台动作，不是「用户要看这个站点」。
-      await _loadInitialHome();
       return;
     }
-    if (!memory.isBridge) {
-      await _loadInitialHome();
-      return;
-    }
+    if (!memory.isBridge) return;
     // 记录已被用户删掉：静默回落默认配置并留一条日志，不弹窗。
     if (!_state.lastConfigRecordAliveFor(memory)) {
       _state.log.info(
@@ -873,7 +885,6 @@ class _AppShellState extends State<AppShell> {
       );
       // 兜底推断出来的记忆从没落过盘，没有可清的东西。
       if (remembered != null) _state.forgetLastConfig();
-      await _loadInitialHome();
       return;
     }
     // 管理型（ADB）记录：它的 origin 是上次连接时 adb 分配的本机转发端口，重启
@@ -884,9 +895,7 @@ class _AppShellState extends State<AppShell> {
       sourceKey: memory.sourceKey,
     );
     if (managed != null) {
-      final restored = await _restoreManagedBridge(memory, managed);
-      // 恢复失败时不拉首页：站源 api 还停在旧回环端口，拉只会打向死端口。
-      if (restored) await _loadInitialHome();
+      await _restoreManagedBridge(memory, managed);
       return;
     }
     final address = _state.deviceAddressForUuid(memory.deviceUuid);
@@ -907,17 +916,14 @@ class _AppShellState extends State<AppShell> {
           detail: memory.deviceUuid,
         ),
       );
-      await _loadInitialHome();
       return;
     }
     await _tryRestoreBridge(address, memory);
-    await _loadInitialHome();
   }
 
   /// 没有记忆时按库里的 is_active 兜底推断一条等价记忆（不写盘）。
   ///
-  /// 只因**桥接源**才推断：本地源的内容就在库里，零探测直接加载首页即可，
-  /// 推断它对用户没有任何收益，反而多出一个可能出错的环节。
+  /// 只针对桥接源推断：本地配置已由 AppState 恢复，无需额外的桥接探测。
   LastConfigRecord? _inferBridgeMemoryFromActive() {
     final record = _state.activeRecord;
     if (record == null) return null;
@@ -1107,7 +1113,7 @@ class _AppShellState extends State<AppShell> {
       );
       if (managed != null) {
         final restored = await _restoreManagedBridge(memory, managed);
-        if (restored) await _loadInitialHome();
+        if (restored) await _loadSiteHomeAfterUserRetry();
         return;
       }
       final address = banner.address.isNotEmpty
@@ -1129,7 +1135,7 @@ class _AppShellState extends State<AppShell> {
         return;
       }
       await _tryRestoreBridge(address, memory);
-      await _loadInitialHome();
+      await _loadSiteHomeAfterUserRetry();
     } finally {
       if (mounted) setState(() => _restoringBridge = false);
     }
@@ -1144,12 +1150,8 @@ class _AppShellState extends State<AppShell> {
     await _openSitePicker();
   }
 
-  /// 启动时把当前站点的首页拉起来（幂等：已有内容或正在加载就不重复）。
-  ///
-  /// 为什么必须有：`bootstrap()` 只恢复配置与 `_selectedSite`（`config.defaultSite()`），
-  /// **从不发首页请求**；而浏览页在无 `homeResult` 时只渲染空态。
-  /// 于是冷启动后用户看到的是「没有内容」，必须手动点分类或刷新。
-  Future<void> _loadInitialHome() async {
+  /// 用户明确重试桥接恢复后，加载已选站点。
+  Future<void> _loadSiteHomeAfterUserRetry() async {
     if (!mounted) return;
     final site = _state.selectedSite;
     if (site == null || _state.webHomeSourceForSite(site) != null) return;
@@ -1286,6 +1288,7 @@ class _AppShellState extends State<AppShell> {
   Future<void> _openSitePicker({Rect? origin}) async {
     if (_sitePickerOpen || !mounted) return;
     _sitePickerOpen = true;
+    unawaited(_state.prepareSiteAvailabilityInBackground());
     Future<Site?>? selection;
     try {
       final navigator = Navigator.of(context, rootNavigator: true);
@@ -1298,18 +1301,21 @@ class _AppShellState extends State<AppShell> {
             Theme.of(context).dialogTheme.barrierColor ??
             glassBarrierColor(context),
         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
-        builder: (_) => SitePickerDialog(
-          items: _state.siteItems,
-          log: _state.log,
-          rules: _state.siteGroupSettings.enabledRules,
-          // 把"当前站点"传进去：换源对话框必须能标出你现在在哪个源上。
-          selectedKey: _state.selectedSite?.key,
-          // 手动排序 + 屏蔽（参照安卓 SiteOrderStore / SiteBlockSetting）：
-          // 打开时带当前配置的状态进去，改动立刻回写并落盘。
-          blockedKeys: _state.blockedSiteKeys,
-          defaultOrderKeys: _state.siteConfigOrderKeys,
-          onReorder: _state.setSiteManualOrder,
-          onBlockedChanged: _state.setSiteBlocked,
+        builder: (_) => AnimatedBuilder(
+          animation: _state,
+          builder: (_, _) => SitePickerDialog(
+            items: _state.siteItems,
+            log: _state.log,
+            rules: _state.siteGroupSettings.enabledRules,
+            // 把"当前站点"传进去：换源对话框必须能标出你现在在哪个源上。
+            selectedKey: _state.selectedSite?.key,
+            // 手动排序 + 屏蔽（参照安卓 SiteOrderStore / SiteBlockSetting）：
+            // 打开时带当前配置的状态进去，改动立刻回写并落盘。
+            blockedKeys: _state.blockedSiteKeys,
+            defaultOrderKeys: _state.siteConfigOrderKeys,
+            onReorder: _state.setSiteManualOrder,
+            onBlockedChanged: _state.setSiteBlocked,
+          ),
         ),
       );
       selection = navigator.push(route);
@@ -1600,7 +1606,7 @@ class _AppShellState extends State<AppShell> {
                         title: ShellDock.labels[_section.index],
                         configName: _state.activeRecord?.name,
                         siteName: _state.selectedSite?.name,
-                        canSelectSite: _state.siteItems.isNotEmpty,
+                        canSelectSite: _state.hasVisibleSite,
                         version: appVersion,
                         webHomeLoadError: _state.webHomeLoadError,
                         diagnosticsSummary: _state.importDiagnosticsSummary,
@@ -1995,7 +2001,7 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
   /// 它应该回到原来的位置，而不是排到最后。
   late List<String> _order;
 
-  late final Map<String, SiteListItem> _byKey;
+  final Map<String, SiteListItem> _byKey = {};
 
   /// 本对话框内的屏蔽集合（初值来自 [SitePickerDialog.blockedKeys]）。
   late Set<String> _blocked;
@@ -2009,12 +2015,36 @@ class _SitePickerDialogState extends State<SitePickerDialog> {
   @override
   void initState() {
     super.initState();
-    _byKey = {for (final item in widget.items) item.site.key: item};
+    _byKey.addEntries(
+      widget.items.map((item) => MapEntry(item.site.key, item)),
+    );
     _order = [for (final item in widget.items) item.site.key];
     _blocked = {...widget.blockedKeys};
     // 打开时把站点清单（含运行时与不可用原因）写日志：UI 不再展示这些内部字段，
     // 但排查「某站点为何不可用」时仍然需要它们。
     _logInventory();
+  }
+
+  @override
+  void didUpdateWidget(covariant SitePickerDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previousKeys = _byKey.keys.toSet();
+    _byKey
+      ..clear()
+      ..addEntries(widget.items.map((item) => MapEntry(item.site.key, item)));
+    final currentKeys = _byKey.keys.toSet();
+    _order = _order.where(currentKeys.contains).toList()
+      ..addAll(
+        widget.items
+            .map((item) => item.site.key)
+            .where((key) => !previousKeys.contains(key)),
+      );
+    for (final key in oldWidget.blockedKeys.difference(widget.blockedKeys)) {
+      _blocked.remove(key);
+    }
+    _blocked.addAll(widget.blockedKeys.difference(oldWidget.blockedKeys));
+    _blocked.removeWhere((key) => !currentKeys.contains(key));
+    _normalizeGroup();
   }
 
   @override

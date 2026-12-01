@@ -630,10 +630,12 @@ class AppState extends ChangeNotifier
           cache: _tmdbCache,
           routeSelector: _tmdbRoutes,
         );
-    _tmdbAccount = tmdbAccount ?? TmdbAccountService(
-      config: () => tmdbConfig,
-      sessionFile: File(p.join(this.paths.configDir, 'tmdb_account.json')),
-    );
+    _tmdbAccount =
+        tmdbAccount ??
+        TmdbAccountService(
+          config: () => tmdbConfig,
+          sessionFile: File(p.join(this.paths.configDir, 'tmdb_account.json')),
+        );
     _tmdbAccount.addListener(notifyListeners);
     _tmdbHomeRecommendations = tmdbHomeRecommendations;
     // 图片位出错时由 `PosterImage` 回报到这里，判断「单张坏图还是整条线路坏了」。
@@ -1072,7 +1074,8 @@ class AppState extends ChangeNotifier
   /// `LateInitializationError`（单测走 `attachAiConfigStore`
   /// 或 `bootstrap`）。
   late AiConfigStore _aiConfigStore = AiConfigStore(
-    path: paths.settingsPath, log: log,
+    path: paths.settingsPath,
+    log: log,
   );
 
   /// UI 偏好（最近使用的站点）。在 [bootstrap] 里装配。
@@ -2151,11 +2154,13 @@ class AppState extends ChangeNotifier
   TmdbService get tmdbService => _tmdbService;
   TmdbAccountService get tmdbAccount => _tmdbAccount;
   List<RecommendationSeed> get homeTmdbRecommendationSeeds => [
-    for (final row in recentHistory(sourceKey: '').take(4)) recommendationSeedForHistory(row),
+    for (final row in recentHistory(sourceKey: '').take(4))
+      recommendationSeedForHistory(row),
   ].where((seed) => seed.title.trim().isNotEmpty && !seed.isAudio).toList();
   TmdbHomeRecommendationProvider get tmdbHomeRecommendations =>
       _tmdbHomeRecommendations ??= TmdbHomeRecommendationService(
-        service: tmdbService, account: tmdbAccount,
+        service: tmdbService,
+        account: tmdbAccount,
         history: () => homeTmdbRecommendationSeeds,
         cacheDirectory: Directory(paths.cacheDir),
       );
@@ -2920,6 +2925,7 @@ class AppState extends ChangeNotifier
     }
     _router.setDirectSpiders({..._router.directSpiders, local.key: local});
     _siteItemsCache = null;
+    _refreshImportAvailability(config);
     _notifyIfAlive();
   }
 
@@ -3129,6 +3135,7 @@ class AppState extends ChangeNotifier
       final result = await _materializeDirectSpiders(config);
       if (_disposed || !identical(effectiveConfig, config)) return result;
       _router.setDirectSpiders({..._router.directSpiders, ...result});
+      _refreshImportAvailability(config);
       _notifyIfAlive();
       final retrySite = _directHomeRetrySite;
       final selected = _selectedSite;
@@ -4219,6 +4226,9 @@ class AppState extends ChangeNotifier
 
   bool get hasConfig => effectiveConfig?.sites.isNotEmpty ?? false;
 
+  bool get hasVisibleSite =>
+      effectiveConfig?.sites.any((site) => !site.hide) ?? false;
+
   /// 当前配置里**真正能用**的站点数（与站点选择器同一套判定）。
   ///
   /// 只报总数会误导：一份 111 站点的配置可能全指向同一个带原生库的 jar，
@@ -4226,10 +4236,8 @@ class AppState extends ChangeNotifier
   int get usableSiteCount =>
       siteItems.where((item) => item.availability.available).length;
 
-  /// 站点列表(含运行时可用性),隐藏 `hide=1` 的站点。
-  ///
-  /// 使用实例级 [SpiderRouter.classifySite] 而非静态 [SpiderRouter.classify],
-  /// 才能对 `spider-local:` 站点给出真实可用性(§8.1、§9.7)。
+  /// 当前配置的轻量站点投影；此 getter 不扫描磁盘或启动预检。
+  /// Spider 站点的可用性由显式后台准备流程更新，尚未准备时显示 preparing。
   List<SiteListItem> get siteItems {
     final config = effectiveConfig;
     if (config == null) return const [];
@@ -4242,7 +4250,6 @@ class AppState extends ChangeNotifier
         _sameSiteOrder(_siteItemsCacheOrder, order)) {
       return cached;
     }
-    _prepareSiteAvailability(config);
     final items = <SiteListItem>[
       for (final site in config.sites)
         if (!site.hide)
@@ -4293,6 +4300,8 @@ class AppState extends ChangeNotifier
   /// 因此缓存**不会**让判定落后于磁盘。
   Future<void>? _siteAvailabilityFlight;
   bool _siteAvailabilityNotificationPending = false;
+  bool _siteAvailabilityRescanPending = false;
+  AppConfig? _importedSiteAvailabilityConfig;
   AppConfig? _importAvailabilityConfig;
   String? _importAvailabilityNotice;
 
@@ -4314,13 +4323,36 @@ class AppState extends ChangeNotifier
     });
   }
 
-  void _prepareSiteAvailability(AppConfig config) {
+  void _refreshImportAvailability(AppConfig config) {
     if (_disposed ||
-        _siteAvailabilityFlight != null ||
-        config.sites.every(
-          (site) => _router.preparedAvailability(site) != null,
-        )) {
+        !identical(_importedSiteAvailabilityConfig, config) ||
+        !identical(effectiveConfig, config)) {
       return;
+    }
+    unawaited(_prepareSiteAvailability(config, retryIfFlightChanges: true));
+  }
+
+  /// 用户打开站点选择或健康页后调用；搜索在自身并发队列内按站点准备。
+  Future<void> prepareSiteAvailabilityInBackground() {
+    final config = effectiveConfig;
+    if (config == null) return Future<void>.value();
+    return _prepareSiteAvailability(config);
+  }
+
+  Future<void> _prepareSiteAvailability(
+    AppConfig config, {
+    bool retryIfFlightChanges = false,
+  }) {
+    if (_disposed) return Future<void>.value();
+    final activeFlight = _siteAvailabilityFlight;
+    if (activeFlight != null) {
+      if (retryIfFlightChanges) _siteAvailabilityRescanPending = true;
+      return activeFlight;
+    }
+    if (config.sites.every(
+      (site) => _router.preparedAvailability(site) != null,
+    )) {
+      return Future<void>.value();
     }
     late final Future<void> future;
     future = _router
@@ -4334,12 +4366,18 @@ class AppState extends ChangeNotifier
           if (_disposed) return;
           _siteItemsCache = null;
           final current = effectiveConfig;
-          if (current != null && !identical(current, config)) {
-            _prepareSiteAvailability(current);
+          final refreshPending = _siteAvailabilityRescanPending;
+          _siteAvailabilityRescanPending = false;
+          if (current != null &&
+              (!identical(current, config) || refreshPending)) {
+            unawaited(
+              _prepareSiteAvailability(current, retryIfFlightChanges: true),
+            );
           }
           _notifyIfAlive();
         });
     _siteAvailabilityFlight = future;
+    return future;
   }
 
   List<SiteListItem>? _siteItemsCache;
@@ -5798,7 +5836,8 @@ class AppState extends ChangeNotifier
 
       // 摘要必须同时报「多少个站点」和「多少个真能用」：只报总数会让用户
       // 以为导入即可用，实际整份配置可能没有一个站点能跑。
-      _prepareSiteAvailability(effectiveConfig ?? config);
+      _importedSiteAvailabilityConfig = effectiveConfig ?? config;
+      unawaited(_prepareSiteAvailability(_importedSiteAvailabilityConfig!));
       final usableSites = usableSiteCount;
       _notice =
           config.notice ??
@@ -6743,7 +6782,11 @@ class AppState extends ChangeNotifier
       database.saveConfigSites(record.id, config.sites);
       if (_activeRecord?.id == record.id) {
         if (_userStillOnStartupHome) {
-          await _reloadActiveConfigContent(config);
+          await _reloadActiveConfigContent(
+            config,
+            reloadSiteHome:
+                _homeResult != null || _contentPhase == LoadPhase.loading,
+          );
         } else {
           // 用户已经走进详情/分类：库已经是新的，内存里的站点列表等下一次切换
           // 配置或重启再换，免得把正在看的页面连根拔掉。
@@ -6793,10 +6836,13 @@ class AppState extends ChangeNotifier
     );
   }
 
-  /// 当前生效配置的内容变了：重建配置与站点服务，并重挂首页。
+  /// 当前生效配置的内容变了：重建配置与站点服务；后台刷新不启动未用的站点。
   ///
   /// 只在**改动打到生效记录**时调用——否则会把用户正在看的站点列表清空。
-  Future<void> _reloadActiveConfigContent(AppConfig config) async {
+  Future<void> _reloadActiveConfigContent(
+    AppConfig config, {
+    bool reloadSiteHome = true,
+  }) async {
     _clearRestoredConfigSourceWarning(recordId: _activeRecord?.id);
     final record = _activeRecord;
     if (record != null && androidExecutionForRecord(record) != null) {
@@ -6817,7 +6863,7 @@ class AppState extends ChangeNotifier
     _resetTmdbServices();
     notifyListeners();
     final site = _selectedSite;
-    if (site != null) await loadHome(site);
+    if (reloadSiteHome && site != null) await loadHome(site);
   }
 
   /// 记住「最后一次使用的配置」（写 `<data>/last-config.json`）。
@@ -7645,8 +7691,16 @@ class AppState extends ChangeNotifier
             !isSiteBlocked(item.site.key))
           item,
     ];
+    final preparingSiteKeys = {
+      for (final item in allItems)
+        if (item.availability.preparing) item.site.key,
+    };
     var sites = allItems
-        .where((item) => item.availability.available && item.site.searchable)
+        .where(
+          (item) =>
+              (item.availability.available || item.availability.preparing) &&
+              item.site.searchable,
+        )
         .map((item) => item.site)
         .toList();
     // Phase 9 P1-3：健康排序只影响搜索顺序，不改变配置本身。
@@ -7666,10 +7720,17 @@ class AppState extends ChangeNotifier
       siteKey: scopeSiteKey,
       group: scopeGroup,
       skippedUnsupported: allItems
-          .where((item) => !item.availability.available)
+          .where(
+            (item) =>
+                !item.availability.available && !item.availability.preparing,
+          )
           .length,
       skippedNotSearchable: allItems
-          .where((item) => item.availability.available && !item.site.searchable)
+          .where(
+            (item) =>
+                (item.availability.available || item.availability.preparing) &&
+                !item.site.searchable,
+          )
           .length,
       totalSites: sites.length,
     );
@@ -7750,6 +7811,13 @@ class AppState extends ChangeNotifier
           final failure = error is AppError
               ? error
               : AppError(AppErrorKind.unknown, '$error', cause: error);
+          if (preparingSiteKeys.contains(site.key) &&
+              failure.kind == AppErrorKind.siteUnsupported) {
+            outcome.skippedUnsupported++;
+            outcome.totalSites--;
+            _notifyIfAlive();
+            continue;
+          }
           entries.add(
             SiteSearchEntry(
               siteKey: site.key,
@@ -7831,6 +7899,19 @@ class AppState extends ChangeNotifier
       );
     });
     try {
+      if (site.type == SiteType.spider) {
+        await cancellation.bind(
+          service.router.prepareAvailability([site], foreground: true),
+        );
+        cancellation.throwIfCancelled();
+        final availability = service.router.preparedAvailability(site);
+        if (availability != null && !availability.available) {
+          throw AppError(
+            AppErrorKind.siteUnsupported,
+            availability.reason ?? '站点运行时不可用',
+          );
+        }
+      }
       return await service.search(
         site,
         keyword: keyword,
@@ -10199,6 +10280,7 @@ class AppState extends ChangeNotifier
     AppConfig config,
     Iterable<String> keys, {
     bool notify = true,
+    bool refreshAvailability = true,
   }) {
     if (_disposed || !identical(effectiveConfig, config)) return;
     final remaining = Set<String>.of(_router.provisioningSiteKeys)
@@ -10206,6 +10288,10 @@ class AppState extends ChangeNotifier
     _router.setProvisioningSiteKeys(remaining);
     _router.notifySiteFilesChanged();
     _siteItemsCache = null;
+    if (refreshAvailability &&
+        (!_cspProvisionInFlight || !identical(_cspProvisionConfig, config))) {
+      _refreshImportAvailability(config);
+    }
     if (notify) _notifyIfAlive();
   }
 
@@ -10229,7 +10315,9 @@ class AppState extends ChangeNotifier
             if (onEntry != null) {
               onEntry(entry);
             } else {
-              _settleCspSites(config, [entry.siteKey]);
+              _settleCspSites(config, [
+                entry.siteKey,
+              ], refreshAvailability: false);
             }
           },
         )
@@ -10269,8 +10357,7 @@ class AppState extends ChangeNotifier
         .toList();
     await _prepareCspGroup(config, sites);
     if (_disposed || !identical(effectiveConfig, config)) return;
-    _router.notifySiteFilesChanged();
-    _siteItemsCache = null;
+    // Group completion already invalidated site files and queued one refresh.
     await _probeShellTargetsQuietly(config, stagePrompt: false);
   }
 
@@ -10482,6 +10569,7 @@ class AppState extends ChangeNotifier
         _cspProvisionInFlight = false;
         _cspProvisionPreparing = false;
         _router.setProvisioningSiteKeys(const {});
+        _refreshImportAvailability(config);
       }
       if (current()) {
         final settled = started
