@@ -30,6 +30,7 @@ import 'package:webhtv_pc/ui/config_pages.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
 
 import 'support/settings_navigation.dart';
+import 'support/lan_sync_fixture.dart';
 
 /// 假桥接服务：不碰网络，行为由测试逐项设定。
 class FakeBridge extends AndroidBridgeService {
@@ -155,16 +156,52 @@ class FakeHttpClient extends http.BaseClient {
   }
 }
 
+// The TLS protocol itself is exercised by lan_sync_transport_test.dart.
+class PairingUiClient extends SyncClient {
+  PairingUiClient(FakeHttpClient wire)
+    : super.forTesting(log: LogService(), client: wire);
+  final Map<String, String> sessions = {};
+  int pairCalls = 0;
+  @override
+  Future<String> probeFingerprint(String base) async =>
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  @override
+  Future<void> pair({
+    required String deviceBase,
+    required String targetUuid,
+    required String deviceUuid,
+    required String fingerprint,
+    required String code,
+  }) async {
+    expect(deviceUuid, hasLength(32));
+    expect(code, testCode);
+    expect(fingerprint, hasLength(64));
+    pairCalls++;
+    sessions[targetUuid] = deviceBase;
+  }
+
+  @override
+  bool isPaired({required String deviceBase, required String targetUuid}) =>
+      sessions[targetUuid] == deviceBase;
+  @override
+  void revokePairing(String targetUuid) {
+    sessions.remove(targetUuid);
+    super.revokePairing(targetUuid);
+  }
+}
+
 void main() {
   late Directory tempDir;
   late AppState state;
   late FakeBridge bridge;
   late FakeHttpClient httpClient;
+  late PairingUiClient pairingClient;
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('webhtv-android-ui');
     bridge = FakeBridge();
     httpClient = FakeHttpClient();
+    pairingClient = PairingUiClient(httpClient);
     state = AppState(
       paths: AppPaths.resolve(
         overrides: {
@@ -176,7 +213,7 @@ void main() {
       ),
       log: LogService(),
       androidBridgeService: bridge,
-      syncClient: SyncClient(log: LogService(), client: httpClient),
+      syncClient: pairingClient,
       // 固定到回环 + 测试端口区间：不占 9978，也不碰局域网。
       syncServerFactory: (host) => SyncServer(
         log: LogService(),
@@ -253,6 +290,18 @@ void main() {
     final result = await tester.runAsync(action);
     await settleIo(tester, rounds: 8);
     return result as T;
+  }
+
+  Future<void> submitPairing(WidgetTester tester) async {
+    await tester.enterText(
+      find.byKey(const ValueKey('lan-sync-code')),
+      testCode,
+    );
+    await tester.tap(find.byKey(const ValueKey('lan-sync-confirm')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('lan-sync-pair')));
+    await settleIo(tester, rounds: 8);
+    expect(find.byKey(const ValueKey('lan-sync-pairing-dialog')), findsNothing);
   }
 
   Future<void> addDevice(WidgetTester tester) async {
@@ -585,6 +634,35 @@ void main() {
       expect(state.syncState.isPeerAuthorized('fake-android-uuid'), isTrue);
     });
 
+    testWidgets(
+      'manual favorite requires pairing and cancel never resumes a stale push',
+      (tester) async {
+        await openPage(tester);
+        await runIo(tester, () => state.syncState.authorizePeer(bridge.device));
+        await runIo(tester, () => state.syncState.setPushEnabled(true));
+        final push = find.byKey(
+          const ValueKey('android-sync-push-keep-fake-android-uuid'),
+        );
+        await tapIo(tester, push);
+        expect(
+          find.byKey(const ValueKey('lan-sync-pairing-dialog')),
+          findsOneWidget,
+        );
+        expect(httpClient.requests, isEmpty);
+        await tester.tap(find.byKey(const ValueKey('lan-sync-cancel')));
+        await settleIo(tester, rounds: 8);
+        expect(httpClient.requests, isEmpty);
+        expect(pairingClient.pairCalls, 0);
+        await tapIo(tester, push);
+        await submitPairing(tester);
+        expect(httpClient.requests, hasLength(1));
+        final sent = httpClient.requests.single as http.Request;
+        expect(sent.url.queryParameters['type'], 'keep');
+        expect(sent.url.queryParameters['mode'], '1');
+        expect(Uri.splitQueryString(sent.body)['targets'], isNotNull);
+      },
+    );
+
     testWidgets('推送前必须能给出与安卓一致的 config，否则拒绝发送', (tester) async {
       await openPage(tester);
       await runIo(tester, () => state.syncState.authorizePeer(bridge.device));
@@ -599,6 +677,32 @@ void main() {
         positionMs: 754000,
         durationMs: 2700000,
         updatedAt: 1791450000000,
+      );
+
+      expect(
+        state.syncState.isLanPeerPaired(
+          deviceBase: bridge.device.reachableBase,
+          targetUuid: bridge.device.uuid,
+        ),
+        isFalse,
+      );
+      await tapIo(
+        tester,
+        find.byKey(const ValueKey('android-sync-pair-fake-android-uuid')),
+      );
+      await submitPairing(tester);
+      expect(pairingClient.pairCalls, 1);
+      expect(
+        state.syncState.isLanPeerPaired(
+          deviceBase: bridge.device.reachableBase,
+          targetUuid: bridge.device.uuid,
+        ),
+        isTrue,
+      );
+      expect(
+        httpClient.requests,
+        isEmpty,
+        reason: 'Pairing entry does not send history',
       );
 
       // 生效配置的 origin 与对端不一致 → 拒绝发送（防"静默无操作仍返回成功"）。

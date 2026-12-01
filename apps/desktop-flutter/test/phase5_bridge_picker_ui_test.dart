@@ -52,7 +52,7 @@ void main() {
       ),
       log: LogService(),
       androidBridgeService: bridge,
-      syncClient: SyncClient(log: LogService(), client: _QuietClient()),
+      syncClient: SyncClient.forTesting(log: LogService(), client: _QuietClient()),
       syncServerFactory: (host) => SyncServer(
         log: LogService(),
         host: host,

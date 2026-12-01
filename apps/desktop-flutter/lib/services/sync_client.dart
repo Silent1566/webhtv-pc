@@ -1,7 +1,7 @@
 /// PC 侧同步客户端（`docs/phase5/design/02` §3.2）。
 ///
 /// 方向与 `sync_server.dart` 相反：这里是 **PC 当调用方**，向安卓的
-/// `/action?do=sync` 推送历史/收藏/设置，或请求安卓主动推给 PC。
+/// `/action?do=sync` 手动安全推送历史/收藏。生产路径拒绝设置/备份发送。
 ///
 /// ## `mode` 语义（源码实证，`design/02` §3.2）
 ///
@@ -28,13 +28,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../core/android_bridge.dart';
 import '../core/android_sync.dart';
 import '../core/app_error.dart';
 import '../core/protocol.dart';
-import 'lan_http_client.dart';
+import 'lan_sync_transport.dart';
 import 'log_service.dart';
 
 /// 一次推送的结果。
@@ -77,17 +78,53 @@ class SyncPushResult {
 class SyncClient {
   SyncClient({
     required this.log,
-    http.Client? client,
+    LanSyncTransport? secureTransport,
     this.timeout = const Duration(seconds: 30),
-  }) : _client = client ?? createLanHttpClient();
+  }) : _testClient = null,
+       _secureTransport = secureTransport ?? LanSyncTransport();
 
-  final http.Client _client;
+  /// Explicit legacy protocol-test seam; never used by production composition.
+  @visibleForTesting
+  SyncClient.forTesting({
+    required this.log,
+    required http.Client client,
+    this.timeout = const Duration(seconds: 30),
+  }) : _testClient = client,
+       _secureTransport = LanSyncTransport();
+
+  final http.Client? _testClient;
+  final LanSyncTransport _secureTransport;
   final LogService log;
 
   /// 推送超时（`design/02` §4.3 对齐服务端的 30 s）。
   final Duration timeout;
 
-  void close() => _client.close();
+  void close() {
+    _testClient?.close();
+    _secureTransport.close();
+  }
+
+  Future<String> probeFingerprint(String deviceBase) =>
+      _secureTransport.probeFingerprint(deviceBase);
+
+  Future<void> pair({
+    required String deviceBase,
+    required String targetUuid,
+    required String deviceUuid,
+    required String fingerprint,
+    required String code,
+  }) => _secureTransport.pair(
+    deviceBase: deviceBase,
+    targetUuid: targetUuid,
+    deviceUuid: deviceUuid,
+    fingerprint: fingerprint,
+    code: code,
+  );
+
+  bool isPaired({required String deviceBase, required String targetUuid}) =>
+      _secureTransport.isPaired(deviceBase: deviceBase, targetUuid: targetUuid);
+
+  void revokePairing(String targetUuid) => _secureTransport.revoke(targetUuid);
 
   /// 把本地历史推给安卓（`design/02` §3.5）。
   ///
@@ -137,25 +174,17 @@ class SyncClient {
     );
   }
 
-  /// 把设置推给安卓（`type=backup`）。
-  ///
-  /// [options] 的 `settings` 默认 `false`：含凭据的设置项**默认不发送**，
-  /// 用户显式勾选后才置 `true`（P3）。
+  /// Stage 1 deliberately refuses settings and backup without serializing data.
   Future<SyncPushResult> pushBackup({
     required String deviceBase,
     required Map<String, Object?> backup,
     SyncOptions options = SyncOptions.pcDefault,
   }) async {
-    return _post(
-      deviceBase: deviceBase,
-      type: 'backup',
-      mode: '1',
-      form: {
-        'options': options.jsonText,
-        'backup': jsonEncode(backup),
-        if (options.settings) 'allowSensitive': 'true',
-      },
-      itemCount: 1,
+    throw AppError(
+      AppErrorKind.syncPeerError,
+      '当前安全发送阶段不支持同步设置或备份；请通过 APK 局域网配对发送历史与收藏',
+      statusCode: 403,
+      retryable: false,
     );
   }
 
@@ -256,20 +285,46 @@ class SyncClient {
     final uri = Uri.parse('$base$path');
     final hostPort = hostPortOf(base);
 
-    final http.Response response;
+    final int statusCode;
+    final String body;
     try {
-      response = await _client
-          .post(
-            uri,
-            // 显式 `Host`：见库注释第 2 条（`design/01` §4 同一约定）。
-            headers: {
-              'Host': hostPort,
-              'Accept': 'text/plain',
-              'Content-Type': 'application/x-www-form-urlencoded',
-            },
-            body: _encodeForm(form),
-          )
-          .timeout(timeout);
+      if (_testClient != null) {
+        final response = await _testClient
+            .post(
+              uri,
+              headers: {
+                'Host': hostPort,
+                'Accept': 'text/plain',
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              body: _encodeForm(form),
+            )
+            .timeout(timeout);
+        statusCode = response.statusCode;
+        body = utf8.decode(response.bodyBytes, allowMalformed: true);
+      } else {
+        final targetUuid = _secureTransport.targetUuidFor(base);
+        if (targetUuid == null) {
+          throw AppError(
+            AppErrorKind.syncPeerError,
+            '安全发送前请先核对 APK 屏幕指纹并配对；应用重启后需重新配对',
+            retryable: false,
+          );
+        }
+        final response = await _secureTransport
+            .sendAction(
+              deviceBase: base,
+              targetUuid: targetUuid,
+              type: type,
+              mode: mode,
+              form: _encodeForm(form),
+            )
+            .timeout(timeout);
+        statusCode = response.status;
+        body = utf8.decode(response.body, allowMalformed: true);
+      }
+    } on AppError {
+      rethrow;
     } on TimeoutException catch (error) {
       throw AppError(
         AppErrorKind.syncPeerUnreachable,
@@ -296,32 +351,31 @@ class SyncClient {
       );
     }
 
-    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
-    if (response.statusCode == 403) {
-      // 403 是安卓侧"本机 API 修改未开启"的信号；文案必须给出开关位置，
-      // 否则用户会去查网络（`design/02` §6）。
+    if (statusCode == 403) {
+      // The secure APK gates LAN writes independently from the legacy local API.
       throw AppError(
         AppErrorKind.syncLocalWriteRejected,
-        '安卓拒绝写入：需在安卓的「设置 → 观影记录同步」中开启「本机 API 修改」'
-        '（对端返回 403${body.isEmpty ? '' : '：$body'}）',
+        '安卓拒绝敏感写入：请打开 APK「增强功能 → 局域网控制授权」，'
+        '启用「开启局域网控制接收」和「允许配对设备改设置、传文件、同步和推 APK」（允许敏感操作）；'
+        '若配对凭据已撤销，请重新核对屏幕指纹并配对（403${body.isEmpty ? '' : '：$body'}）',
         detail: hostPort,
         statusCode: 403,
       );
     }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    if (statusCode < 200 || statusCode >= 300) {
       // 4xx/5xx 不得静默、不得折叠成"连不上"（`design/02` §6 的 `syncPeerError`）。
       throw AppError(
         AppErrorKind.syncPeerError,
-        '对端返回 HTTP ${response.statusCode}'
+        '对端返回 HTTP $statusCode'
         '${body.trim().isEmpty ? '' : '：${body.trim()}'}',
         detail: hostPort,
-        statusCode: response.statusCode,
-        retryable: response.statusCode >= 500,
+        statusCode: statusCode,
+        retryable: statusCode >= 500,
       );
     }
 
     final result = SyncPushResult(
-      statusCode: response.statusCode,
+      statusCode: statusCode,
       body: body,
       type: type,
       mode: mode,
