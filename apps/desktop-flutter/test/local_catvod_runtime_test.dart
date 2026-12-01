@@ -141,8 +141,9 @@ void main() {
     await state.pythonEnvironmentIdle;
     checkReady();
     await ready.future.timeout(const Duration(seconds: 5));
-    // 首次读取站点列表才启动异步可用性判定；Python 就绪不等于站点已 prepared。
+    // 列表读取保持轻量；显式触发后台可用性准备后再断言运行时可用。
     final site = state.siteItems.single.site;
+    await state.prepareSiteAvailabilityInBackground();
     await state.pythonEnvironmentIdle;
     expect(state.siteItems.single.availability.available, isTrue);
     try {
