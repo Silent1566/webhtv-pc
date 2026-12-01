@@ -17,7 +17,11 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
+
+import 'search_site_selector.dart';
 
 import '../core/app_error.dart';
 import '../core/playback_lines.dart';
@@ -138,11 +142,11 @@ class SwapRow {
       stage == SwapStage.ready && lines.any((line) => line.episodes.isNotEmpty);
 }
 
-/// 发起一次全局搜索（接线方传 (keyword) => state.searchAll(keyword, quick: true)）。
-///
-/// 浮层只负责把片名递出去：搜哪些站点、并发多少、是否快速搜索都由接线方决定，
-/// 浮层不认识站点表（对齐安卓换源：整表一次提交，靠 quick 限流）。
-typedef SourceSwapSearch = Future<void> Function(String keyword);
+/// Submit a keyword and the exact checked scope; the caller owns quick mode.
+typedef SourceSwapSearch = Future<void> Function(
+  String keyword,
+  SearchSiteScope scope,
+);
 
 /// 读取当前的全局搜索结果快照（接线方传 () => state.activeSearch）。
 typedef SourceSwapOutcomeOf = MultiSiteSearchOutcome? Function();
@@ -164,6 +168,7 @@ Future<List<SwapRow>?> showSourceSwapSheet(
   required SourceSwapOutcomeOf outcomeOf,
   required SourceSwapSearch onSearch,
   required SourceSwapProbe onProbe,
+  List<SearchSiteOption>? siteOptions,
   int initialSimilarity = 30,
   Future<void> Function(int value)? onSimilarityChanged,
   SourceStatus Function(String siteKey)? statusOf,
@@ -184,6 +189,7 @@ Future<List<SwapRow>?> showSourceSwapSheet(
       outcomeOf: outcomeOf,
       onSearch: onSearch,
       onProbe: onProbe,
+      siteOptions: siteOptions,
       initialSimilarity: initialSimilarity,
       onSimilarityChanged: onSimilarityChanged,
       statusOf: statusOf,
@@ -202,6 +208,7 @@ class SourceSwapSheet extends StatefulWidget {
     required this.outcomeOf,
     required this.onSearch,
     required this.onProbe,
+    this.siteOptions,
     this.initialSimilarity = 30,
     this.onSimilarityChanged,
     this.statusOf,
@@ -217,6 +224,7 @@ class SourceSwapSheet extends StatefulWidget {
 
   final SourceSwapSearch onSearch;
   final SourceSwapProbe onProbe;
+  final List<SearchSiteOption>? siteOptions;
   final int initialSimilarity;
   final Future<void> Function(int value)? onSimilarityChanged;
   final SourceStatus Function(String siteKey)? statusOf;
@@ -227,6 +235,53 @@ class SourceSwapSheet extends StatefulWidget {
 
 class _SourceSwapSheetState extends State<SourceSwapSheet> {
   final TextEditingController _query = TextEditingController();
+  late final List<SearchSiteOption>? _siteOptions = widget.siteOptions == null
+      ? null
+      : List.unmodifiable(widget.siteOptions!);
+  late SearchSiteScope _scope = _siteOptions == null
+      ? const SearchSiteScope.all()
+      : SearchSiteScope.only(
+          _siteOptions
+              .where((site) => site.enabled)
+              .map((site) => site.siteKey),
+        );
+  SearchSiteScope? _submittedScope;
+  int _submission = 0;
+  int? _previousRunId;
+  bool _searchPending = false;
+  bool _searchFailed = false;
+
+  int get selectableSiteCount =>
+      _siteOptions?.where((site) => site.enabled).length ?? 0;
+
+  bool get _scopeChanged =>
+      _submittedScope != null &&
+      (_submittedScope!.group != _scope.group ||
+          !setEquals(_submittedScope!.siteKeys, _scope.siteKeys));
+
+  bool get _canSubmit =>
+      !_busy &&
+      _query.text.trim().isNotEmpty &&
+      (_scope.siteKeys == null || _scope.siteKeys!.isNotEmpty);
+
+  MultiSiteSearchOutcome? get _outcome {
+    final outcome = widget.outcomeOf();
+    if (_submittedScope == null) return _siteOptions == null ? outcome : null;
+    if (outcome?.runId == _previousRunId || outcome?.keyword != _keyword) {
+      return null;
+    }
+    return outcome;
+  }
+
+  Future<void> _chooseSites() async {
+    if (_busy) return;
+    final scope = await showSearchSiteSelector(
+      context: context,
+      sites: _siteOptions!,
+      initialScope: _scope,
+    );
+    if (mounted && scope != null) setState(() => _scope = scope);
+  }
 
   /// 每行**自己的**解析/勾选状态，按 (siteKey, vodId) 长期保存。
   ///
@@ -265,23 +320,13 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   void initState() {
     super.initState();
     _query.text = widget.keyword;
+    _query.addListener(_onQueryChanged);
     widget.searchListenable.addListener(_onSearchChanged);
-    // 浮层可能是从「已经搜过的批次」里打开的：先把现有快照铺一次。
     _syncRows();
-    // **不 await**：结果会经 searchListenable 陆续到达，等它返回就等于退回
-    // 「搜完才显示」。
-    //
-    // 但也不能**在当前帧就调**：`_startSearch` → `onSearch`（调用方接的是
-    // `AppState.searchAll`）会同步 `notifyListeners()`，而宿主详情页正是它的
-    // 监听者。此刻本浮层还在 `initState`、同一帧的 build 尚未结束，于是详情页的
-    // `setState` 直接撞上
-    // `setState() or markNeedsBuild() called during build`（生产环境同样会炸，
-    // 不只是测试环境）。因此把这一次自动搜索推迟到当前帧之后：搜索语义完全不变
-    // （不 await、不加 debounce 延迟），只是不打断这一帧的构建。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      unawaited(_startSearch(widget.keyword));
-    });
+  }
+
+  void _onQueryChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -291,15 +336,27 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     super.dispose();
   }
 
-  /// 发起全局搜索。
-  ///
-  /// 单站点失败由快照里的 [SiteSearchEntry.error] 逐条呈现（见 [_failureNote]）；
-  /// 这里只兜住「批次本身抛错」的未处理异步异常，不让它变成 zone 错误。
-  Future<void> _startSearch(String keyword) async {
+  Future<void> _startSearch(
+    String keyword,
+    SearchSiteScope scope,
+    int submission,
+  ) async {
+    var failed = false;
     try {
-      await widget.onSearch(keyword);
+      final search = widget.onSearch(keyword, scope);
+      // The caller can publish its new snapshot after the synchronous notification.
+      _onSearchChanged();
+      await search;
     } catch (_) {
-      // 见上：失败信息来自快照，不在 UI 里重复一套错误语义。
+      failed = true;
+    } finally {
+      if (mounted && submission == _submission) {
+        setState(() {
+          _searchPending = false;
+          _searchFailed = failed || _outcome == null;
+          _syncRows();
+        });
+      }
     }
   }
 
@@ -315,7 +372,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   /// 2. 快照里已不存在的候选连同状态一起删除（否则越搜越胖）；
   /// 3. 分组筛选**先过滤 entry 再展开**，只影响展示，不影响保活。
   void _syncRows() {
-    final outcome = widget.outcomeOf();
+    final outcome = _outcome;
     final alive = <String>{};
     for (final entry in _entriesOf(outcome)) {
       for (final vod in entry.result?.list ?? const <Vod>[]) {
@@ -554,17 +611,23 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   }
 
   void _submitQuery() {
-    if (_busy) return;
+    if (!_canSubmit) return;
     final text = _query.text.trim();
-    if (text.isEmpty || text == _keyword) return;
+    final scope = _scope;
+    final submission = ++_submission;
     setState(() {
+      _previousRunId = widget.outcomeOf()?.runId;
+      _submittedScope = scope;
+      _searchPending = true;
+      _searchFailed = false;
+      _states.clear();
       _keyword = text;
       // 新关键词 = 新一批结果，旧的本地筛选没有意义。清掉分组后必须重建
       // 展示行，否则被筛掉的行要等下一站通知才回来。
       _group = null;
       _syncRows();
     });
-    unawaited(_startSearch(text));
+    unawaited(_startSearch(text, scope, submission));
   }
 
   int _lineCount(List<SwapRow> rows) => rows.fold(
@@ -699,7 +762,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final selected = _selected;
+    final selected = _outcome == null ? const <SwapRow>[] : _selected;
     final readySelected = <SwapRow>[
       for (final row in selected)
         if (row.ready) row,
@@ -746,12 +809,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
                     _queryField(theme, scheme),
                     Expanded(child: _body(theme, scheme)),
                     if (selected.isNotEmpty)
-                      _actionBar(
-                        theme,
-                        scheme,
-                        selected,
-                        readySelected,
-                      ),
+                      _actionBar(theme, scheme, selected, readySelected),
                   ],
                 ),
               ),
@@ -816,34 +874,64 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
         AppSpace.lg,
         AppSpace.sm,
       ),
-      child: TextField(
-        key: const ValueKey('source-swap-query'),
-        controller: _query,
-        enabled: !_busy,
-        textInputAction: TextInputAction.search,
-        style: theme.textTheme.bodyMedium,
-        decoration: InputDecoration(
-          isDense: true,
-          hintText: '搜索其它来源',
-          hintStyle: theme.textTheme.bodySmall?.copyWith(
-            color: scheme.onSurfaceVariant,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const ValueKey('source-swap-query'),
+            controller: _query,
+            enabled: !_busy,
+            textInputAction: TextInputAction.search,
+            style: theme.textTheme.bodyMedium,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: '搜索其它来源',
+              hintStyle: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+              prefixIcon: Icon(
+                Icons.search,
+                size: 18,
+                color: scheme.onSurfaceVariant,
+              ),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: AppSpace.xxl,
+                minHeight: AppSpace.xxl,
+              ),
+              suffixIcon: IconButton(
+                key: const ValueKey('source-swap-search'),
+                tooltip: '搜索',
+                onPressed: _canSubmit ? _submitQuery : null,
+                icon: const Icon(Icons.arrow_forward, size: 16),
+              ),
+            ),
+            onSubmitted: (_) => _submitQuery(),
           ),
-          prefixIcon: Icon(
-            Icons.search,
-            size: 18,
-            color: scheme.onSurfaceVariant,
-          ),
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: AppSpace.xxl,
-            minHeight: AppSpace.xxl,
-          ),
-          suffixIcon: IconButton(
-            tooltip: '搜索',
-            onPressed: _submitQuery,
-            icon: const Icon(Icons.arrow_forward, size: 16),
-          ),
-        ),
-        onSubmitted: (_) => _submitQuery(),
+          if (_siteOptions != null)
+            Row(
+              children: [
+                TextButton.icon(
+                  key: const ValueKey('source-swap-sites'),
+                  onPressed: _busy ? null : _chooseSites,
+                  icon: const Icon(Icons.checklist, size: 18),
+                  label: Text(
+                    '搜索站点 · ${_scope.siteKeys!.length} / $selectableSiteCount',
+                  ),
+                ),
+                if (_scopeChanged)
+                  Flexible(
+                    child: Text(
+                      '站点选择将在下次搜索时生效',
+                      key: const ValueKey('source-swap-next-search-scope'),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: glassSecondaryInkOf(theme),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
       ),
     );
   }
@@ -855,11 +943,27 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       'source-swap-row-$siteKey-$vodId';
 
   Widget _body(ThemeData theme, ColorScheme scheme) {
-    final outcome = widget.outcomeOf();
+    final outcome = _outcome;
     if (outcome == null) {
-      // 只有「首次搜索还没建批次」才是整块加载态：一旦有快照，已有结果
-      // 就必须能立刻勾选，不能被遮罩挡住。
-      return const LoadingBlock(padding: EdgeInsets.all(AppSpace.xl));
+      if (_searchFailed) return Center(child: _searchError());
+      if (_searchPending) {
+        return const LoadingBlock(padding: EdgeInsets.all(AppSpace.xl));
+      }
+      return Center(
+        key: const ValueKey('source-swap-awaiting-search'),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpace.lg),
+          child: Text(
+            _scope.siteKeys?.isEmpty == true
+                ? '请选择至少一个可搜索的站点'
+                : '选择搜索站点后，点击搜索或按 Enter 查找其它来源',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: glassSecondaryInkOf(theme),
+            ),
+          ),
+        ),
+      );
     }
     final failures = outcome.results.where((entry) => !entry.succeeded).length;
     final rowsBy = <String, SwapRow>{
@@ -874,7 +978,10 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 进行中只在列表上方占一小块：不做遮罩，已有行照常可勾选。
-        if (!outcome.finished) _searchProgress(outcome, theme, scheme),
+        if (_searchFailed)
+          _searchError(partial: _rows.isNotEmpty)
+        else if (!outcome.finished)
+          _searchProgress(outcome, theme, scheme),
         if (failures > 0) _failureNote(failures, theme, scheme),
         Expanded(
           child: SearchResultView(
@@ -910,6 +1017,24 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       ],
     );
   }
+
+  Widget _searchError({bool partial = false}) => Padding(
+    key: const ValueKey('source-swap-search-error'),
+    padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
+    child: Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: AppSpace.sm,
+      children: [
+        Text(partial ? '搜索未完成，以下为已返回的结果' : '搜索未完成，请重试'),
+        FilledButton(
+          key: const ValueKey('source-swap-search-retry'),
+          onPressed: _canSubmit ? _submitQuery : null,
+          child: const Text('重试搜索'),
+        ),
+      ],
+    ),
+  );
 
   Widget _searchProgress(
     MultiSiteSearchOutcome outcome,
@@ -1014,7 +1139,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
         icon: Icons.filter_alt_off_outlined,
       );
     }
-    if (!outcome.finished) {
+    if (!outcome.finished && !_searchFailed) {
       return const EmptyState(
         key: ValueKey('source-swap-empty'),
         title: '还在搜索中',

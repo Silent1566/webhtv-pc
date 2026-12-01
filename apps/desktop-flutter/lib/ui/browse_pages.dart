@@ -32,6 +32,7 @@ import '../core/playback_platform.dart';
 import '../core/protocol.dart';
 import '../core/push_parser.dart';
 import '../core/recommendation_target.dart';
+import '../core/site_group.dart';
 import '../core/spider_account.dart';
 import '../core/source_meta_resolver.dart';
 import '../core/source_swap.dart';
@@ -51,6 +52,7 @@ import '../services/external_meta_service.dart';
 import '../state/app_state.dart';
 import '../state/detail_ratings_state.dart';
 import '../state/playback_source_context.dart';
+import '../state/search_state.dart';
 import 'folder_browser_page.dart';
 import '../state/tmdb_state.dart';
 import 'ai_content/ai_recommendation_section.dart';
@@ -73,6 +75,7 @@ import 'common.dart';
 import 'meta_match_dialog.dart';
 import 'scroll_behavior.dart';
 import 'source_field.dart';
+import 'search_site_selector.dart';
 import 'source_swap_sheet.dart';
 import 'spider_account_page.dart';
 import 'tmdb_widgets.dart';
@@ -3701,19 +3704,33 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     final statuses = _siteStatusByKey();
+    MultiSiteSearchOutcome? swapSearch;
+    final groupRules = state.siteGroupSettings.enabledRules;
+    final searchSites = [
+      for (final item in state.searchSiteItems)
+        SearchSiteOption(
+          siteKey: item.site.key,
+          name: item.site.name,
+          groups: siteGroupsOf(item.site.name, rules: groupRules),
+          enabled: item.canSearch,
+          disabledReason: item.canSearch
+              ? null
+              : item.availability.reason ?? '运行时暂不可用',
+        ),
+    ];
     final rows = await showSourceSwapSheet(
       context,
       // 用**当前详情**到的片名搜：列表页传入的条目可能没有片名/是别名。
       keyword: vod.vodName,
-      // 与大搜索共用同一套全局状态：浮层不再自建搜索、也不再等整批结果，
-      // 直接消费 activeSearch 的流式快照（每完成一个站点就刷新）。
       searchListenable: state,
-      outcomeOf: () => state.activeSearch,
-      // 与安卓换源一致：仍然一次性提交范围内的全部站点，靠 quick=true 限流
-      // （安卓 TmdbDetailActivity.java:12255 的 startInlineSourceSearch 传的就是
-      // searchContent(sites, keyword, true)；这是既有语义，不是新发明）。
-      // 并发沿用用户设置 searchThread（默认 20），单站超时用默认 20 秒。
-      onSearch: (keyword) => state.searchAll(keyword, quick: true),
+      outcomeOf: () => swapSearch,
+      siteOptions: searchSites,
+      onSearch: (keyword, scope) async {
+        final search = state.searchAll(keyword, quick: true, scope: scope);
+        // searchAll 在开始异步请求前同步登记批次；只读取和取消此弹窗创建的批次。
+        swapSearch = state.activeSearch;
+        await search;
+      },
       onProbe: (candidate) => state.swapProbe(
         siteKey: candidate.siteKey,
         vodId: candidate.vodId,
@@ -3724,10 +3741,9 @@ class _DetailPageState extends State<DetailPage> {
       onSimilarityChanged: state.setSearchSimilarity,
       statusOf: (siteKey) => statuses[siteKey] ?? SourceStatus.unknown,
     );
-    // 浮层一关，在途批次立刻作废：否则用户看到的是「关了还在打后端」。
-    // 放在这里而不是 dispose：此刻已彻底离开构建阶段，取消时触发的
-    // notifyListeners() 是安全的；对已完成的批次它是 no-op。
-    state.cancelSearch();
+    if (swapSearch != null && identical(state.activeSearch, swapSearch)) {
+      state.cancelSearch();
+    }
     // 取消 = 什么都不做。绝不在这里清空已有外部线路：用户按 Esc 不该丢掉刚才的工作。
     if (rows == null || rows.isEmpty || !mounted) {
       // 浮层被关掉（返回 null）说明这次换源没发生：待续播意图必须失效，

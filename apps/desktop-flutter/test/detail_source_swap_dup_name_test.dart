@@ -188,6 +188,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
     await pumpFrames(tester);
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(state.activeSearch, isNull);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
     for (final suffix in ['dup-a-a-1', 'dup-b-b-1']) {
       final checkbox = find.byKey(ValueKey('source-swap-check-$suffix'));
       expect(checkbox, findsOneWidget, reason: '浮层应搜到 $suffix 这个候选');

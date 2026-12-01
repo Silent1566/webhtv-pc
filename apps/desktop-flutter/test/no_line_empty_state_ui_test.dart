@@ -22,6 +22,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
+import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -179,6 +181,17 @@ class _TestAppState extends AppState with ExternalMetaOff {
   Site? get selectedSite => _fakeSite;
 
   @override
+  Iterable<SiteListItem> get searchSiteItems => [
+    SiteListItem(
+      site: _fakeSite,
+      availability: const SiteAvailability(
+        available: true,
+        runtimeName: 'test',
+      ),
+    ),
+  ];
+
+  @override
   MultiSiteSearchOutcome? get activeSearch =>
       _searchOutcome ?? super.activeSearch;
 
@@ -214,18 +227,27 @@ class _TestAppState extends AppState with ExternalMetaOff {
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
   }) async {
     searchedKeywords.add(keyword);
     final installed = _searchOutcome;
-    if (installed != null) {
-      notifyListeners();
-      return installed;
-    }
-    return MultiSiteSearchOutcome(runId: 1, keyword: keyword, results: const [])
-      ..finished = true;
+    final outcome = MultiSiteSearchOutcome(
+      runId: (installed?.runId ?? 0) + 1,
+      keyword: keyword,
+      results: [
+        for (final entry in installed?.results ?? const <SiteSearchEntry>[])
+          if (scope == null || scope.includes(entry.siteKey)) entry,
+      ],
+      siteKey: siteKey ?? '',
+      group: group ?? scope?.group ?? '',
+      siteKeys: scope?.siteKeys,
+    )..finished = true;
+    _searchOutcome = outcome;
+    notifyListeners();
+    return outcome;
   }
 }
 
@@ -239,6 +261,7 @@ Site _plainSite() => Site(
   name: '普通站',
   type: 1,
   api: 'http://plain.example/api.php/provide/vod',
+  searchable: true,
 );
 
 /// 本片在源站没有任何剧集地址：`vod_play_url` 为空 → 一条线路都解析不出。
@@ -488,7 +511,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(unmatchedState.searchedKeywords, isEmpty);
+    expect(
+      find.byKey(const ValueKey('source-swap-awaiting-search')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
     expect(unmatchedState.searchedKeywords, ['无线路剧']);
+    expect(unmatchedState.activeSearch?.siteKeys, {'plain-site'});
   });
 
   testWidgets('匹配成功后自动铺出 TMDB 卡片，无需手动刷新', (tester) async {

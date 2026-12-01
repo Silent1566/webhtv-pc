@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/following.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/live_service.dart';
 import 'package:webhtv_pc/state/search_state.dart';
@@ -39,6 +40,7 @@ class _State extends AppState {
     name: '测试站',
     type: 1,
     api: 'https://fixture.test/api',
+    searchable: true,
   );
   final fixtureVods = List.generate(
     48,
@@ -106,6 +108,7 @@ class _State extends AppState {
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
@@ -113,12 +116,16 @@ class _State extends AppState {
     final outcome = MultiSiteSearchOutcome(
       runId: 1,
       keyword: keyword,
+      siteKey: siteKey ?? '',
+      group: group ?? scope?.group ?? '',
+      siteKeys: scope?.siteKeys,
       results: [
-        SiteSearchEntry(
-          siteKey: fixtureSite.key,
-          siteName: fixtureSite.name,
-          result: SiteResult(list: fixtureVods),
-        ),
+        if (scope == null || scope.includes(fixtureSite.key))
+          SiteSearchEntry(
+            siteKey: fixtureSite.key,
+            siteName: fixtureSite.name,
+            result: SiteResult(list: fixtureVods),
+          ),
       ],
     );
     outcome.finished = true;

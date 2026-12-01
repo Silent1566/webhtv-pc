@@ -19,6 +19,7 @@ import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
 
 void main() {
   late Directory tempDir;
@@ -81,11 +82,39 @@ void main() {
 
     expect(outcome.succeededCount, 1, reason: '站点应搜索成功');
     expect(client.searchQueries, hasLength(1));
-    expect(
-      quickParameters(),
-      <String?>['true'],
-      reason: 'quick 必须在 URL 参数里真的发出去，不能只停在 AppState 参数上',
+    expect(quickParameters(), <String?>[
+      'true',
+    ], reason: 'quick 必须在 URL 参数里真的发出去，不能只停在 AppState 参数上');
+  });
+
+  test('勾选范围在请求前生效，空选择不会向其它站点发送快搜请求', () async {
+    final ok = await state.importConfig(
+      jsonEncode({
+        'sites': [
+          for (final key in ['a', 'b', 'c'])
+            {
+              'key': key,
+              'name': key,
+              'type': 1,
+              'api': 'http://127.0.0.1:1/$key/',
+              'searchable': 1,
+              'quickSearch': 1,
+            },
+        ],
+      }),
     );
+    expect(ok, isTrue);
+
+    await state.searchAll(
+      '手动范围',
+      quick: true,
+      scope: SearchSiteScope.only({'b'}),
+    );
+    expect(client.searchRequests.map((uri) => uri.path), ['/b/']);
+    expect(quickParameters(), ['true']);
+
+    await state.searchAll('空范围', quick: true, scope: SearchSiteScope.only({}));
+    expect(client.searchRequests, hasLength(1));
   });
 
   test('不传 quick（大搜索）时不带 quick 参数', () async {
@@ -94,11 +123,9 @@ void main() {
     await state.searchAll('大搜索关键词');
 
     expect(client.searchQueries, hasLength(1));
-    expect(
-      quickParameters(),
-      <String?>[null],
-      reason: '默认 quick=false：大搜索保持全量，不能被换源入口的语义污染',
-    );
+    expect(quickParameters(), <String?>[
+      null,
+    ], reason: '默认 quick=false：大搜索保持全量，不能被换源入口的语义污染');
   });
 
   test('站点没声明 quickSearch 时即使 quick: true 也不发 quick', () async {
@@ -107,11 +134,9 @@ void main() {
     await state.searchAll('未声明关键词', quick: true);
 
     expect(client.searchQueries, hasLength(1));
-    expect(
-      quickParameters(),
-      <String?>[null],
-      reason: 'upstream 语义：quick 只对声明了 quickSearch 的站点生效',
-    );
+    expect(quickParameters(), <String?>[
+      null,
+    ], reason: 'upstream 语义：quick 只对声明了 quickSearch 的站点生效');
   });
 }
 
@@ -119,12 +144,22 @@ void main() {
 class _QuickCaptureClient extends http.BaseClient {
   /// 每一个搜索请求（带 `wd`）的 query 参数。
   final List<Map<String, String>> searchQueries = [];
+  final List<Uri> searchRequests = [];
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final query = request.url.queryParameters;
-    if (query['wd'] != null) searchQueries.add(query);
-    final payload = {'page': 1, 'pagecount': 1, 'limit': 20, 'total': 0, 'list': <Object>[]};
+    if (query['wd'] != null) {
+      searchQueries.add(query);
+      searchRequests.add(request.url);
+    }
+    final payload = {
+      'page': 1,
+      'pagecount': 1,
+      'limit': 20,
+      'total': 0,
+      'list': <Object>[],
+    };
     return http.StreamedResponse(
       Stream<List<int>>.value(utf8.encode(jsonEncode(payload))),
       200,
