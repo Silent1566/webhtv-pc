@@ -142,7 +142,15 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
           children: [
             if (!_fullscreen)
               FocusScope(node: _captionFocus, child: _buildCaption(context)),
-            Expanded(child: widget.child),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) => MediaQuery(
+                  data: MediaQuery.of(context)
+                      .copyWith(size: constraints.biggest),
+                  child: widget.child,
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -187,46 +195,37 @@ class _DesktopWindowFrameState extends State<DesktopWindowFrame>
                 ),
               ),
             ),
-            Padding(
-              padding: EdgeInsets.zero,
-              child: DecoratedBox(
-                key: const ValueKey('desktop-window-commands'),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerLow,
-                  borderRadius: AppRadius.mdAll,
+            Row(
+              key: const ValueKey('desktop-window-commands'),
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _button(
+                  '最小化',
+                  Icons.remove,
+                  () => _run(windowManager.minimize),
+                  focusNode: _minimizeFocus,
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _button(
-                      '最小化',
-                      Icons.remove,
-                      () => _run(windowManager.minimize),
-                      focusNode: _minimizeFocus,
-                    ),
-                    _button(
-                      _maximized ? '还原' : '最大化',
-                      _maximized ? Icons.filter_none : Icons.crop_square,
-                      _toggleMaximize,
-                    ),
-                    _button(
-                      '关闭',
-                      Icons.close,
-                      () => _run(windowManager.close),
-                      style: ButtonStyle(
-                        overlayColor: WidgetStateProperty.resolveWith((states) {
-                          if (states.contains(WidgetState.focused) ||
-                              states.contains(WidgetState.hovered) ||
-                              states.contains(WidgetState.pressed)) {
-                            return colors.error.withValues(alpha: .18);
-                          }
-                          return null;
-                        }),
-                      ),
-                    ),
-                  ],
+                _button(
+                  _maximized ? '还原' : '最大化',
+                  _maximized ? Icons.filter_none : Icons.crop_square,
+                  _toggleMaximize,
                 ),
-              ),
+                _button(
+                  '关闭',
+                  Icons.close,
+                  () => _run(windowManager.close),
+                  style: ButtonStyle(
+                    overlayColor: WidgetStateProperty.resolveWith((states) {
+                      if (states.contains(WidgetState.focused) ||
+                          states.contains(WidgetState.hovered) ||
+                          states.contains(WidgetState.pressed)) {
+                        return colors.error.withValues(alpha: .18);
+                      }
+                      return null;
+                    }),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(width: AppSpace.xs),
           ],
