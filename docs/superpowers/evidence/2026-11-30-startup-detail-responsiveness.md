@@ -114,3 +114,16 @@
 ### 结论边界
 
 本轮证实并消除的是“无关provisioning状态导致重复JAR准备”以及“导入/按需分组逐站触发全配置补检”的机制。未重放真实热播影视请求，不能将1520ms完整归因于此，也不能宣布101.7ms build长帧已消失。首次准备、JVM启动和站源网络调用本身仍可能等待，真实配置/文件/运行时变化必须继续使旧结果失效。用户需退出旧版、启动新app.so对应的dev1包，以同一作品的detail-perf核验runtime_ready、runtime_resolve、first_detail_frame及maxBuild/longFrames。未提交、未推送。
+
+
+## 2026-12-01 合并 beta 与 PR 集成验收
+
+- 优化提交 c5104e5；origin/beta 9bc84df 合入 dev1（4d7aca2），保留 MDK/HLS、窗口和详情布局改动，无冲突。合并后全量静态分析通过，42 个相关测试文件 425 项通过（其中包含 beta MDK/窗口/详情回归），并非全仓测试声明。
+- 只读合并审查找到下一帧点播回调持有同 key 旧 Site 的竞态；5289c5c 重新读取当前实例，实际同 key 地址替换夹具修复前停在 loading，修复后21项启动/配置/选择器测试通过。
+- 已推送并创建中文 PR #155（dev1 → beta）：https://github.com/Silent1566/webhtv-pc/pull/155 。未执行PR合并、未强推、未修改beta工作区。
+- CI 全量测试发现 phase10_last_config 旧断言仍要求Home自动加载站点；a30d19a 按用户明确的新契约更新，保留桥接错误/恢复逻辑检查，并验证显式进入点播能加载回落站点。完整该文件与启动用例17项通过。
+- 原 Windows native-assets 失败控制台只有build_hooks包装错误。ad49f19增加失败时有界hook日志输出与隐藏目录artifact，未吞错。新run46558302506/job142338998877归档后确定sqlite3原生DLL下载SHA不匹配：实际7adff4339a0cd561d36cc678e2a9ce7a46dade55465181af38627fca7e266a34，包内要求2bf39f2aadafdc59a90b260f582a8fccebc5b89eb94175fdbaa9148c1e1f084d。没有保存下载体，不能断定具体HTTP响应内容或供应端成因。
+- CI修正采用显式有界校验下载/预种hook缓存，不换包/不改SQLite链接语义/不放松SHA：从已解析sqlite3包读取版本、releaseTag及原哈希，确认hook缓存契约，最多3次下载、每次≤120秒，临时文件校验后原子发布；真实hook再次重验。Windows CI和Release都在pub get之后、build之前准备。
+- sqlite-native-fix执行run1/3；新脚本18项loopback/离线/损坏/超时/失败测试Lead独立通过；真实资产1709056 bytes、SHA与原包精确一致。Lead在当前app执行Offline预种，再把HTTP/HTTPS/ALL_PROXY指向127.0.0.1:1直接运行真实sqlite3 hook，status success并引用预种的bundled资产，证明无网络缓存复用且未编辑依赖包。审查ci-native-diagnosis最终run3/3只读未发现完整性回归。
+- HEAD a30d19a本地含MDK的Windows Release构建成功；mdk/fvp/ffmpeg/libass等payload检查和隔离profile烟测通过，临时profile及dev1进程已清理。该构建仍不证明真实站源长帧已消失。
+- 实时CI结果以PR最新head检查为准，旧失败/取消run不视为成功；最新SQLite修正提交之后继续监听，不提前宣称全部全绿。详细日志在忽略目录.local/integration-beta。

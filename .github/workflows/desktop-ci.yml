@@ -174,6 +174,9 @@ jobs:
       - name: Prepare pinned Windows libmpv (full FFmpeg)
         shell: pwsh
         run: ./scripts/prepare_libmpv_windows.ps1
+      - name: Prepare verified SQLite native asset
+        shell: pwsh
+        run: ./scripts/prepare_sqlite_native_asset.ps1
       - name: Build Windows release
         id: windows_release
         working-directory: apps/desktop-flutter
