@@ -48,7 +48,14 @@ AppPaths _healthFixturePaths() {
   addTearDown(() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
-  return AppPaths.resolve(overrides: {'roaming': dir.path, 'local': dir.path});
+  return AppPaths.resolve(
+    overrides: {
+      'config': '${dir.path}/config',
+      'data': '${dir.path}/data',
+      'cache': '${dir.path}/cache',
+      'state': '${dir.path}/state',
+    },
+  );
 }
 
 class HealthState extends AppState {
@@ -95,7 +102,14 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final state = HealthState(
         serviceFor(runtime, [site('a')]),
-        AppPaths.resolve(overrides: {'roaming': dir.path, 'local': dir.path}),
+        AppPaths.resolve(
+          overrides: {
+            'config': '${dir.path}/config',
+            'data': '${dir.path}/data',
+            'cache': '${dir.path}/cache',
+            'state': '${dir.path}/state',
+          },
+        ),
       );
       addTearDown(state.dispose);
       await tester.pumpWidget(
