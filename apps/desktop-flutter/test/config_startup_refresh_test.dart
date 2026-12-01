@@ -203,17 +203,13 @@ void main() {
     });
 
     test('混淆 URL 可后台更新，前缀变化不重写，解码失败保留已有配置', () async {
-      var body = 'prefix01**${base64Encode(utf8.encode(jsonEncode({
-        'name': '混淆更新',
-        'sites': [
-          {
-            'key': 'updated-site',
-            'name': '更新站点',
-            'type': 1,
-            'api': '${server.baseUrl}/api/type1/',
-          },
-        ],
-      })))}';
+      var body =
+          'prefix01**${base64Encode(utf8.encode(jsonEncode({
+            'name': '混淆更新',
+            'sites': [
+              {'key': 'updated-site', 'name': '更新站点', 'type': 1, 'api': '${server.baseUrl}/api/type1/'},
+            ],
+          })))}';
       final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => httpServer.close(force: true));
       httpServer.listen((request) async {
@@ -302,11 +298,10 @@ void main() {
 
       final second = state.database!.listConfigs().single;
       expect(second.id, id);
-      expect(
-        conditional,
-        [null, '"config-v1"'],
-        reason: '第二轮必须带 If-None-Match',
-      );
+      expect(conditional, [
+        null,
+        '"config-v1"',
+      ], reason: '第二轮必须带 If-None-Match');
       expect(second.updatedAt, first.updatedAt, reason: '304 不该写库');
     });
 
@@ -370,7 +365,9 @@ void main() {
         reason: state.lastError?.logLine,
       );
       final staleSites = state.config!.sites.length;
-      state.seedDetailForTest(vod: Vod(vodId: 'v1', vodName: '测试剧'));
+      state.seedDetailForTest(
+        vod: Vod(vodId: 'v1', vodName: '测试剧'),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 10));
 
       await state.refreshConfigsInBackground();
@@ -381,8 +378,75 @@ void main() {
         staleSites,
         reason: '内存里的站点列表等下次切换配置或重启再换',
       );
-      final stored = state.database!.listConfigs().firstWhere((r) => r.id == id);
+      final stored = state.database!.listConfigs().firstWhere(
+        (r) => r.id == id,
+      );
       expect(stored.siteCount, greaterThan(staleSites), reason: '库里已经是新内容');
+    });
+
+    test('冷启动配置有更新：换新配置但不加载尚未使用的站点', () async {
+      final remote = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => remote.close(force: true));
+      var homeRequests = 0;
+      var categoryRequests = 0;
+      final api = 'http://127.0.0.1:${remote.port}/site';
+      remote.listen((request) async {
+        request.response.headers.contentType = ContentType.json;
+        if (request.uri.path == '/config.json') {
+          request.response.write(
+            jsonEncode({
+              'name': '已更新配置',
+              'sites': [
+                {'key': 'seed-site', 'name': '新站点', 'type': 1, 'api': api},
+              ],
+            }),
+          );
+        } else {
+          if (request.uri.queryParameters.containsKey('t')) {
+            categoryRequests++;
+          } else {
+            homeRequests++;
+          }
+          request.response.write(
+            jsonEncode({
+              'class': [
+                {'type_id': '1', 'type_name': '电影'},
+              ],
+              'list': request.uri.queryParameters.containsKey('t')
+                  ? [
+                      {'vod_id': 'v1', 'vod_name': '显式进入后加载'},
+                    ]
+                  : [],
+            }),
+          );
+        }
+        await request.response.close();
+      });
+      seedRecord(
+        name: '旧配置',
+        origin: 'http://127.0.0.1:${remote.port}/config.json',
+        makeActive: true,
+      );
+      final paths = state.paths;
+      state.dispose();
+      await state.pythonEnvironmentIdle;
+      state = AppState(paths: paths, log: LogService());
+      await state.bootstrap();
+      expect(state.selectedSite?.key, 'seed-site');
+      expect(state.homeResult, isNull);
+      expect(homeRequests, 0);
+
+      await state.startupConfigRefresh();
+
+      expect(state.selectedSite?.name, '新站点');
+      expect(state.homeResult, isNull);
+      expect(state.categoryResult, isNull);
+      expect(homeRequests, 0, reason: '后台更新配置不代表用户进入该站点');
+      expect(categoryRequests, 0);
+      await state.loadHome(state.selectedSite!);
+      expect(homeRequests, 1);
+      expect(categoryRequests, 1);
+      expect(state.categoryResult!.list.single.vodName, '显式进入后加载');
     });
 
     test('还停在首页：当前配置后台更新立即换新', () async {
@@ -393,11 +457,13 @@ void main() {
         reason: state.lastError?.logLine,
       );
       final staleSites = state.config!.sites.length;
+      expect(state.homeResult, isNotNull, reason: '此路径已由用户显式激活并加载站点');
       await Future<void>.delayed(const Duration(milliseconds: 10));
 
       await state.refreshConfigsInBackground();
 
       expect(state.config!.sites.length, greaterThan(staleSites));
+      expect(state.homeResult, isNotNull, reason: '已在使用的站点仍应随配置更新重新加载');
     });
 
     test('启动入口同一进程只跑一轮', () {

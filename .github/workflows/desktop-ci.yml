@@ -174,10 +174,50 @@ jobs:
       - name: Prepare pinned Windows libmpv (full FFmpeg)
         shell: pwsh
         run: ./scripts/prepare_libmpv_windows.ps1
+      - name: Prepare verified SQLite native asset
+        shell: pwsh
+        run: ./scripts/prepare_sqlite_native_asset.ps1
       - name: Build Windows release
+        id: windows_release
         working-directory: apps/desktop-flutter
         shell: pwsh
         run: flutter build windows --release "--dart-define=APP_VERSION=${{ steps.meta.outputs.version }}"
+
+      - name: Print failed Windows native hook diagnostics
+        if: always() && steps.windows_release.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $hookRoot = 'apps/desktop-flutter/.dart_tool/hooks_runner'
+          if (-not (Test-Path -LiteralPath $hookRoot)) {
+            Write-Host "Native hook directory not created: $hookRoot"
+            exit 0
+          }
+          $logs = @(Get-ChildItem -LiteralPath $hookRoot -Recurse -File |
+            Where-Object { $_.Name -in @('stdout.txt', 'stderr.txt') } |
+            Sort-Object FullName)
+          Write-Host "Native hook log files: $($logs.Count)"
+          foreach ($log in ($logs | Select-Object -First 20)) {
+            Write-Host "::group::$($log.FullName)"
+            Get-Content -LiteralPath $log.FullName -Tail 80
+            Write-Host '::endgroup::'
+          }
+
+      - name: Upload failed Windows native hook diagnostics
+        if: always() && steps.windows_release.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: webhtv-pc-native-hook-diagnostics-windows-x64-shard-${{ matrix.shardIndex }}
+          path: |
+            apps/desktop-flutter/.dart_tool/hooks_runner/**/stdout.txt
+            apps/desktop-flutter/.dart_tool/hooks_runner/**/stderr.txt
+            apps/desktop-flutter/.dart_tool/hooks_runner/**/input.json
+            apps/desktop-flutter/.dart_tool/hooks_runner/**/output.json
+            apps/desktop-flutter/build/native_assets/**/*.json
+            apps/desktop-flutter/build/native_assets/**/*.yaml
+            apps/desktop-flutter/build/native_assets/**/*.log
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
 
       # 覆盖 CMake 解压出来的那份 libmpv：换成仓库 pin 的完整 FFmpeg 构建（mpv v0.42.0）。
       # media_kit 只负责把 DLL 放进构建树，具体是哪一份内核由这一步决定。

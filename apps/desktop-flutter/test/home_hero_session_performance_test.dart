@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/home_hero_art.dart';
+import 'package:webhtv_pc/core/following.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/core/protocol.dart';
@@ -43,6 +44,12 @@ class _State extends AppState {
   final TmdbService metadata;
   bool maximal = false;
   bool richRecommendations = false;
+  int historyVodReads = 0;
+  int followingVodReads = 0;
+  Future<TmdbItem?> Function(PlaybackHistory, bool Function()?)? historyMatcher;
+  List<Following> trackedShows = const [];
+  @override
+  List<Following> get followings => trackedShows;
   late final dependencies = DetailRecommendationDependencies(
     loaders: {
       RecommendationRow.tmdb: (_) async => RecommendationPage(
@@ -105,9 +112,18 @@ class _State extends AppState {
   Future<TmdbItem?> historyTmdbItem(
     PlaybackHistory row, {
     bool Function()? isCurrent,
-  }) async => null;
+  }) async => historyMatcher?.call(row, isCurrent);
   @override
-  Future<Vod?> historyVod(PlaybackHistory row) async => null;
+  Future<Vod?> historyVod(PlaybackHistory row) async {
+    historyVodReads++;
+    return null;
+  }
+
+  @override
+  Future<Vod?> followingVod(Following item) async {
+    followingVodReads++;
+    return null;
+  }
 }
 
 PlaybackHistory row(int n, {String? picture}) => PlaybackHistory(
@@ -303,6 +319,153 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  testWidgets('a covered Home hero stops its in-flight candidate scan', (
+    tester,
+  ) async {
+    state.rows.add(row(2));
+    for (var n = 0; n < 3; n++) {
+      pending['https://fixture.invalid/backdrop$n.png'] = Completer();
+    }
+    await mount(tester);
+    expect(checks, hasLength(2));
+    expect(session.scanRunning, isTrue);
+
+    session.setPageVisible(false);
+    pending.values.take(2).forEach((check) => check.complete(hd));
+    await tester.pumpAndSettle();
+
+    expect(session.scanRunning, isFalse);
+    expect(checks, hasLength(2));
+    expect(session.project(headerRules: const []).heroItems, isEmpty);
+    await tester.pumpAndSettle();
+    expect(
+      session.scanRunning,
+      isFalse,
+      reason: 'covered rebuild cannot restart the scan',
+    );
+    expect(checks, hasLength(2));
+    session.detach();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('new Home attachment resets a previously covered session', (
+    tester,
+  ) async {
+    state.maximal = true;
+    session.setPageVisible(false);
+    session.detach();
+    session.attach();
+    await mount(tester);
+    expect(
+      session.tmdbHome.row(TmdbHomeRecommendationKind.personal).hasLoaded,
+      isTrue,
+    );
+    session.detach();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+    'a visible Home resumes candidate scanning after a detail route pops',
+    (tester) async {
+      state.rows.add(row(2));
+      for (var n = 0; n < 3; n++) {
+        pending['https://fixture.invalid/backdrop$n.png'] = Completer();
+      }
+      await mount(tester);
+      session.setPageVisible(false);
+      for (final check in pending.values.take(2)) {
+        check.complete(hd);
+      }
+
+      session.setPageVisible(true);
+      await tester.pumpAndSettle();
+
+      expect(session.scanRunning, isTrue);
+      expect(checks, hasLength(5));
+      pending.values.last.complete(hd);
+      await tester.pumpAndSettle();
+      expect(session.scanRunning, isFalse);
+      session.detach();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('returning Home retries metadata cancelled while covered', (
+    tester,
+  ) async {
+    state.richRecommendations = true;
+    state.rows = [row(0)];
+    final firstMatch = Completer<TmdbItem?>();
+    var matches = 0;
+    const item = TmdbItem(
+      tmdbId: 1,
+      mediaType: TmdbMediaType.movie,
+      title: 'work0',
+    );
+    state.historyMatcher = (_, current) async {
+      matches++;
+      if (matches == 1) {
+        final value = await firstMatch.future;
+        return current?.call() == false ? null : value;
+      }
+      return item;
+    };
+    await mount(tester);
+    expect(matches, 1);
+    session.setPageVisible(false);
+    firstMatch.complete(item);
+    await tester.pumpAndSettle();
+    session.setPageVisible(true);
+    await tester.pumpAndSettle();
+    final projection = session.project(headerRules: const []);
+    expect(
+      projection.rails
+          .expand((rail) => rail.items)
+          .map((item) => item.overview),
+      contains('resolved overview'),
+      reason: 'cancelled match futures must not poison return-to-Home metadata',
+    );
+    expect(matches, greaterThan(1));
+    session.detach();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Home hero metadata does not fetch historical site details', (
+    tester,
+  ) async {
+    state.trackedShows = [
+      Following(
+        seriesKey: 'history-show',
+        season: 1,
+        siteKey: 'site',
+        vodId: 'history-show',
+        vodName: 'History show',
+        watchedEpisode: 2,
+        latestReleasedEpisode: 4,
+      ),
+    ];
+    await mount(tester);
+    await tester.runAsync(() async {
+      final clock = Stopwatch()..start();
+      while (session.scanRunning &&
+          clock.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    expect(session.scanRunning, isFalse);
+    expect(
+      state.historyVodReads,
+      0,
+      reason: 'Home can use stored history and public metadata without opening its past sites',
+    );
+    expect(
+      state.followingVodReads,
+      0,
+      reason: 'Home recommendations never read historical site details',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'late scope A cannot publish into B; disposed restore cannot notify',

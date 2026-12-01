@@ -113,16 +113,16 @@ class MultiSiteSearchOutcome {
   final String group;
 
   /// 因运行时不可用而跳过的站点数（§8.1，只统计**范围内**的站点）。
-  final int skippedUnsupported;
+  int skippedUnsupported;
 
   /// 因未声明 `searchable` 而跳过的站点数（只统计范围内的站点）。
   final int skippedNotSearchable;
 
-  /// 本批次实际要搜索的站点总数（不含跳过项）。
+  /// 本批次要搜索的站点总数；待准备候选在确认不可用后从此数扣除。
   ///
   /// [results] 是逐站点投递的完成快照，搜索期间用它除以本值即可得到进度；
   /// 旧批次/测试快照没有这个信息时保持 0，界面退化为不确定进度。
-  final int totalSites;
+  int totalSites;
 
   List<SiteSearchEntry> _results;
 

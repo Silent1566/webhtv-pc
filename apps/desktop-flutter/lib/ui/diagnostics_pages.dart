@@ -1,6 +1,7 @@
 /// 设置页、日志页与站点健康页（§17.2 设置页 / 日志页 / 站点健康页）。
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -1107,6 +1108,14 @@ class _SiteHealthPageState extends State<SiteHealthPage> {
   final Map<HealthAction, _HealthStageFilter> _stageFilters = {
     for (final action in HealthAction.values) action: _HealthStageFilter.any,
   };
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(state.prepareSiteAvailabilityInBackground());
+    });
+  }
 
   @override
   void dispose() {

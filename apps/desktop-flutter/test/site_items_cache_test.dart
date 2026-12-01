@@ -56,6 +56,7 @@ void main() {
     );
     await bootstrapWithoutExternalMeta(state);
     expect(await state.importConfig(_shellConfigJson()), isTrue);
+    await state.prepareSiteAvailabilityInBackground();
   });
 
   tearDown(() async {
@@ -99,6 +100,7 @@ void main() {
       });
       final checking = state.siteItems;
       expect(identical(checking, first), isFalse);
+      await state.prepareSiteAvailabilityInBackground();
       await refreshed.future.timeout(const Duration(seconds: 10));
 
       final second = state.siteItems;

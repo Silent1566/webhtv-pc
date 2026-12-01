@@ -355,7 +355,7 @@ void _readinessTests() {
     await tester.runAsync(() async {
       // Bootstrap registration is queued to the next event turn.
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      state.siteItems;
+      unawaited(state.prepareSiteAvailabilityInBackground());
       final clock = Stopwatch()..start();
       while (!started.existsSync() && clock.elapsedMilliseconds < 3000) {
         await Future<void>.delayed(const Duration(milliseconds: 10));

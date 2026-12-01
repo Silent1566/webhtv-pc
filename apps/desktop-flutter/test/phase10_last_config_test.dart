@@ -219,7 +219,7 @@ void main() {
     expect(state.syncState.deviceHistory, hasLength(1));
   }
 
-  testWidgets('验收 1a：没有 last-config.json 且 is_active 是本地源 → 零探测，照旧加载首页', (
+  testWidgets('验收 1a：没有 last-config.json 且 is_active 是本地源 → 零探测，只恢复选择', (
     tester,
   ) async {
     await tester.runAsync(() async {
@@ -251,8 +251,7 @@ void main() {
 
     expect(bridge.probeCalls, probesBefore, reason: '本地源不得发起任何桥接探测');
     expect(cold.selectedSite?.key, 'local_site', reason: '选中配置里的默认站点');
-    expect(cold.homeResult, isNotNull, reason: '首页必须照旧自动加载');
-    expect(client.requests, isNotEmpty);
+    expect(cold.homeResult, isNull, reason: 'Home 启动只恢复选择，不自动加载站点首页');
     expect(
       find.byKey(const ValueKey('bridge-restore-banner')),
       findsNothing,
@@ -302,7 +301,7 @@ void main() {
       expect(text, contains('测试电视'), reason: '设备名要按 uuid 从接入历史里查');
       expect(text, contains(_deviceBase), reason: '探测地址要按 uuid 从接入历史里查');
       expect(text, contains('bridgeUnreachable'), reason: '失败分类必须原样呈现');
-      expect(cold.homeResult, isNotNull, reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置');
+      expect(cold.homeResult, isNull, reason: '失败横幅不应触发站点请求，Home 保持独立可用');
       expect(
         File('${paths.dataDir}${Platform.pathSeparator}last-config.json')
             .existsSync(),
@@ -467,7 +466,7 @@ void main() {
       contains('bridgeUnreachable'),
       reason: '失败分类必须原样呈现，不能折叠成一句「连不上」',
     );
-    expect(cold.homeResult, isNotNull, reason: '横幅是非阻塞的：首页照常加载，用户仍可继续用当前配置');
+    expect(cold.homeResult, isNull, reason: '失败横幅不应触发站点请求，Home 保持独立可用');
   });
 
   testWidgets('验收 4b：点「重试」才会再探测一次（不自动轮询）', (tester) async {
@@ -588,6 +587,11 @@ void main() {
         .join('\n');
     expect(added, contains('已不存在'), reason: '必须留一条日志说明为什么没恢复');
     expect(cold.activeRecord?.name, '本地', reason: '静默回落当前配置，不改动它');
-    expect(cold.homeResult, isNotNull, reason: '照旧加载首页');
+    expect(cold.homeResult, isNull, reason: '恢复到 Home 时不自动请求回落站点');
+    expect(cold.selectedSite, isNotNull, reason: '保留可供用户进入点播的当前站点');
+
+    tester.widget<ShellDock>(find.byType(ShellDock)).onDestinationSelected(1);
+    await _settle(tester);
+    expect(cold.homeResult, isNotNull, reason: '用户进入点播后正常加载回落站点');
   });
 }

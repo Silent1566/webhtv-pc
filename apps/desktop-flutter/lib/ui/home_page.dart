@@ -157,6 +157,17 @@ class _HomePageState extends State<HomePage> {
 
   AppState get _state => widget.state;
 
+  bool _isCurrentRoute = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (visible == _isCurrentRoute) return;
+    _isCurrentRoute = visible;
+    _session.setPageVisible(visible);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -170,7 +181,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onSessionChanged() {
-    if (mounted) setState(() {});
+    if (mounted && _isCurrentRoute) setState(() {});
   }
 
   /// 图片请求头来自当前配置；会话按它算快照 scope 与图片地址。
