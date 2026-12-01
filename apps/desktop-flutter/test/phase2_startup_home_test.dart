@@ -240,6 +240,33 @@ void main() {
     expect(coldState.homeResult?.list.single.vodName, '冷启动影片');
   });
 
+  testWidgets('进入点播前同key站点更新时使用最新地址加载', (tester) async {
+    await _mountShell(tester, coldState);
+    tester.widget<ShellDock>(find.byType(ShellDock)).onDestinationSelected(1);
+    final updated = await tester.runAsync(
+      () => coldState.addInjectedSites(
+        jsonEncode([
+          {
+            'key': 'startup_site',
+            'name': '刷新后的站点',
+            'type': 4,
+            'api': 'http://127.0.0.1:19979/new/api?key=startup_site',
+            'searchable': 1,
+          },
+        ]),
+      ),
+    );
+    expect(updated, 1);
+    expect(coldState.selectedSite?.name, '刷新后的站点');
+
+    await settle(tester);
+
+    expect(coldClient.requests, hasLength(1));
+    expect(coldClient.requests.single.port, 19979);
+    expect(coldClient.requests.single.path, '/new/api');
+    expect(coldState.homeResult?.list.single.vodName, '冷启动影片');
+  });
+
   testWidgets('读取站点投影不启动整份配置的可用性扫描', (tester) async {
     var notifications = 0;
     void countNotifications() => notifications++;

@@ -586,14 +586,16 @@ class _AppShellState extends State<AppShell> {
       return;
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          _section != ShellSection.browse ||
-          _state.selectedSite?.key != site.key ||
+      if (!mounted) return;
+      final currentSite = _state.selectedSite;
+      if (_section != ShellSection.browse ||
+          currentSite == null ||
+          currentSite.key != site.key ||
           _state.homeResult != null ||
           _state.contentPhase == LoadPhase.loading) {
         return;
       }
-      unawaited(_state.loadHome(site));
+      unawaited(_state.loadHome(currentSite));
     });
   }
 
