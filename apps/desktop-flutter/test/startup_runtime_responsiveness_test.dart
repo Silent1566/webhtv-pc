@@ -163,6 +163,80 @@ void main() {
           runtime.spider.manifest.capabilities.values.contains('detail'),
           isTrue,
         );
+
+        final preparedBeforeProvisioning = router.preparedAvailability(site);
+        observed.clear();
+        router.setProvisioningSiteKeys({'other'});
+        expect(
+          identical(
+            router.preparedAvailability(site),
+            preparedBeforeProvisioning,
+          ),
+          isTrue,
+        );
+        await router.prepareAvailability([site], foreground: true);
+        expect(identical(router.runtimeFor(site), runtime), isTrue);
+        await Future<void>.delayed(Duration.zero);
+        // ignore: avoid_print
+        print(
+          'PROVISIONING_UNRELATED_START allIsolateEntryChecks=${observed.length}',
+        );
+        expect(observed, isEmpty);
+        observed.clear();
+        router.setProvisioningSiteKeys(const {});
+        await router.prepareAvailability([site], foreground: true);
+        expect(identical(router.runtimeFor(site), runtime), isTrue);
+        await Future<void>.delayed(Duration.zero);
+        // ignore: avoid_print
+        print(
+          'PROVISIONING_UNRELATED allIsolateEntryChecks=${observed.length}',
+        );
+        expect(
+          observed,
+          isEmpty,
+          reason:
+              'unrelated provisioning changes must not repeat JAR inspection',
+        );
+        final unchangedProvisioningRevision = router.siteRevision;
+        router.setProvisioningSiteKeys(const {});
+        expect(
+          router.siteRevision,
+          unchangedProvisioningRevision,
+          reason: 'publishing identical provisioning membership is a no-op',
+        );
+
+        final otherSite = Site(
+          key: 'other',
+          name: 'Other',
+          type: 3,
+          api: 'csp_Other',
+        );
+        await router.prepareAvailability([otherSite], foreground: true);
+        expect(
+          router.preparedAvailability(otherSite)?.reason,
+          contains('缺少桌面 JVM 站源'),
+        );
+        router.setProvisioningSiteKeys({'other'});
+        expect(router.preparedAvailability(otherSite), isNull);
+        await router.prepareAvailability([otherSite], foreground: true);
+        final provisioning = router.preparedAvailability(otherSite);
+        expect(provisioning?.available, isFalse);
+        expect(provisioning?.reason, contains('正在自动安装站源'));
+        final provisioningRevision = router.siteRevision;
+        router.setProvisioningSiteKeys({'other'});
+        expect(router.siteRevision, provisioningRevision);
+        expect(
+          identical(router.preparedAvailability(otherSite), provisioning),
+          isTrue,
+        );
+        router.setProvisioningSiteKeys(const {});
+        expect(router.preparedAvailability(otherSite), isNull);
+        await router.prepareAvailability([otherSite], foreground: true);
+        expect(
+          router.preparedAvailability(otherSite)?.reason,
+          contains('缺少桌面 JVM 站源'),
+        );
+
         final pyEntry = File(p.join(temp.path, 'other.py'))
           ..writeAsStringSync('pass');
         final other = LocalSpider(
@@ -286,6 +360,14 @@ void main() {
           launchesBeforeCancel,
           reason: 'leaving while preparing must not start a stale sidecar',
         );
+        final beforeTransportChange = router.runtimeFor(site);
+        router.updateTransport(globalHeaders: const []);
+        expect(router.preparedAvailability(site), isNull);
+        await router.prepareAvailability([site], foreground: true);
+        expect(
+          identical(router.runtimeFor(site), beforeTransportChange),
+          isFalse,
+        );
         final cachedBeforeNotify = router.runtimeFor(site) as SidecarRuntime;
         expect(cachedBeforeNotify.spider.manifest.limits.memoryMiB, 512);
         final manifestFile = File(p.join(directory.path, 'manifest.json'));
@@ -299,6 +381,35 @@ void main() {
         expect(renewed.spider.manifest.limits.memoryMiB, 768);
         expect(identical(cachedBeforeNotify, renewed), isFalse);
         expect(renewed.command.arguments, contains('-Xmx384m'));
+        router.setProvisioningSiteKeys({'demo'});
+        expect(router.preparedAvailability(site), isNull);
+        await router.prepareAvailability([site], foreground: true);
+        final provisioningRuntime = router.runtimeFor(site) as SidecarRuntime;
+        expect(provisioningRuntime.spider.manifest.limits.memoryMiB, 768);
+        expect(identical(renewed, provisioningRuntime), isFalse);
+        final unchangedDemoAvailability = router.preparedAvailability(site);
+        router.setProvisioningSiteKeys({'other', 'demo'});
+        expect(
+          identical(
+            router.preparedAvailability(site),
+            unchangedDemoAvailability,
+          ),
+          isTrue,
+        );
+        await router.prepareAvailability([site], foreground: true);
+        expect(identical(router.runtimeFor(site), provisioningRuntime), isTrue);
+        final reorderedRevision = router.siteRevision;
+        router.setProvisioningSiteKeys({'demo', 'other'});
+        expect(router.siteRevision, reorderedRevision);
+        router.setProvisioningSiteKeys({'demo'});
+        expect(
+          identical(
+            router.preparedAvailability(site),
+            unchangedDemoAvailability,
+          ),
+          isTrue,
+        );
+        expect(identical(router.runtimeFor(site), provisioningRuntime), isTrue);
         host.deleteSync();
         router.invalidateRuntimes();
         await router.prepareAvailability([site], foreground: true);
@@ -307,6 +418,52 @@ void main() {
           isA<UnsupportedRuntime>(),
           reason:
               'missing JVM host cannot reuse an old prepared launch descriptor',
+        );
+
+        final pendingTarget = Site(
+          key: 'pending',
+          name: 'Pending',
+          type: 3,
+          api: 'csp_Pending',
+        );
+        observed.clear();
+        final targetPreparation = router.prepareAvailability([
+          pendingTarget,
+        ], foreground: true);
+        router.setProvisioningSiteKeys({'pending'});
+        await targetPreparation;
+        expect(
+          router.preparedAvailability(pendingTarget)?.reason,
+          contains('正在自动安装站源'),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        router.setProvisioningSiteKeys(const {});
+        final unrelatedInFlight = Site(
+          key: 'unrelated',
+          name: 'Unrelated',
+          type: 3,
+          api: 'csp_Unrelated',
+        );
+        observed.clear();
+        final unrelatedPreparation = router.prepareAvailability([
+          unrelatedInFlight,
+        ], foreground: true);
+        router.setProvisioningSiteKeys({'demo'});
+        await unrelatedPreparation;
+        expect(
+          router.preparedAvailability(unrelatedInFlight)?.reason,
+          contains('缺少桌面 JVM 站源'),
+        );
+        await Future<void>.delayed(Duration.zero);
+        // ignore: avoid_print
+        print(
+          'PROVISIONING_UNRELATED_FLIGHT allIsolateEntryChecks=${observed.length}',
+        );
+        expect(
+          observed,
+          hasLength(1),
+          reason: 'another site changing provisioning must not rerun or drop preparation',
         );
       } finally {
         router.dispose();
@@ -503,6 +660,7 @@ void main() {
       final clock = Stopwatch()..start();
       final event = Completer<int>();
       Timer.run(() => event.complete(clock.elapsedMilliseconds));
+      unawaited(restored.prepareSiteAvailabilityInBackground());
       final items = restored.siteItems;
       final repeated = restored.siteItems;
       expect(items, hasLength(7));
@@ -611,6 +769,7 @@ void main() {
 
       state.addListener(onStateChanged);
       try {
+        unawaited(state.prepareSiteAvailabilityInBackground());
         await refreshed.future.timeout(const Duration(seconds: 3));
         expect(state.siteItems.last.availability.available, isFalse);
         expect(identical(state.siteItems, checking), isFalse);

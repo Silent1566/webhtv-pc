@@ -186,6 +186,7 @@ class _LateDirectState extends AppState {
       return directResult.future;
     };
     debugCspProvisionOverride = (_, {onProgress, onEntry}) {
+      entryCallback = onEntry;
       cspStarted.complete();
       return cspResult.future;
     };
@@ -196,6 +197,7 @@ class _LateDirectState extends AppState {
   final cspStarted = Completer<void>();
   final directStarted = Completer<void>();
   final cspResult = Completer<CspProbeReport>();
+  void Function(CspProbeEntry)? entryCallback;
   final directResult = Completer<Map<String, LocalSpider>>();
 
   @override
@@ -204,6 +206,8 @@ class _LateDirectState extends AppState {
   @override
   Future<void> loadHome(Site site) async {}
 
+  Future<void> loadSelectedHomeOnDemand() => super.loadHome(selectedSite!);
+
   @override
   Future<bool> importConfig(String input, {String? displayName}) =>
       ioZone.run(() async {
@@ -211,6 +215,34 @@ class _LateDirectState extends AppState {
         if (!imported.isCompleted) imported.complete(ok);
         return ok;
       });
+}
+
+class _OnDemandGroupProbe extends CspJarProbe {
+  _OnDemandGroupProbe({
+    required super.root,
+    required super.binding,
+    required this.afterEntry,
+  });
+  final Future<void> Function() afterEntry;
+
+  @override
+  Future<CspProbeReport> materialize(
+    AppConfig config, {
+    void Function(ShellUnpackTick)? onProgress,
+    void Function(CspProbeEntry)? onEntry,
+  }) async {
+    final entries = <CspProbeEntry>[];
+    for (final site in config.sites) {
+      final entry = CspProbeEntry(
+        siteKey: site.key,
+        outcome: CspProbeOutcome.failed,
+      );
+      entries.add(entry);
+      onEntry?.call(entry);
+      await afterEntry();
+    }
+    return CspProbeReport(entries: entries);
+  }
 }
 
 class _ObservedDirectSpider extends LocalSpider {
@@ -779,6 +811,8 @@ void main() {
     WidgetTester tester, {
     bool withCsp = false,
     bool withOther = false,
+    int cspCount = 1,
+    String? notice,
   }) async {
     final paths = AppPaths.resolve(
       overrides: {
@@ -814,6 +848,7 @@ void main() {
       find.byType(TextField).last,
       jsonEncode({
         if (withCsp) 'spider': _jar,
+        'notice': ?notice,
         'sites': [
           directSite,
           if (withOther) {...directSite, 'key': 'other'},
@@ -824,7 +859,8 @@ void main() {
               'type': 1,
               'api': 'https://example.test/api',
             },
-            _site('csp'),
+            for (var i = 0; i < cspCount; i++)
+              _site(cspCount == 1 ? 'csp' : 'csp-$i'),
           ],
         ],
       }),
@@ -886,6 +922,95 @@ void main() {
     expect(page.usableSiteCount, 2);
     expect(find.textContaining('可用 2 个'), findsOneWidget);
     expect(find.textContaining('可用 1 个'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('安装轮次逐站完成不重复扫描无关直连，收尾只补一次', (tester) async {
+    final page = await importDirectPage(tester, withCsp: true, cspCount: 3);
+    final reads = await finishDirect(tester, page);
+    final before = reads.length;
+    final entries = [
+      for (var i = 0; i < 3; i++)
+        CspProbeEntry(siteKey: 'csp-$i', outcome: CspProbeOutcome.failed),
+    ];
+    for (final entry in entries) {
+      await tester.runAsync(() async {
+        page.entryCallback!(entry);
+        await page.pythonEnvironmentIdle;
+      });
+      await tester.pump();
+      expect(reads.length, before, reason: '安装轮尚未结束，不能因每个settle重跑无关直连可用性');
+    }
+    await tester.runAsync(() async {
+      page.cspResult.complete(CspProbeReport(entries: entries));
+      await _whenState(
+        page,
+        () =>
+            !page.cspProvisionProgress.active &&
+            page.siteItems.first.availability.available,
+      );
+      await page.pythonEnvironmentIdle;
+    });
+    await tester.pump();
+    expect(reads.length, before + 1, reason: '安装轮收尾的一次补检应发布最新导入可用数');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('按需CSP分组逐站完成不重扫全配置，组收尾补检一次', (tester) async {
+    final page = await importDirectPage(tester, withCsp: true, cspCount: 3);
+    await tester.runAsync(() async {
+      page.cspResult.complete(const CspProbeReport());
+      await page.pythonEnvironmentIdle;
+    });
+    final reads = await finishDirect(tester, page);
+    final before = reads.length;
+    var settled = 0;
+    final readsAfterEntries = <int>[];
+    page.debugCspProvisionOverride = null;
+    page.debugCspProbeFactoryOverride = (binding, _) => _OnDemandGroupProbe(
+      root: page.spiderRoot,
+      binding: binding,
+      afterEntry: () async {
+        await page.siteService!.router.availabilityIdle;
+        await Future<void>.delayed(Duration.zero);
+        settled++;
+        readsAfterEntries.add(reads.length);
+      },
+    );
+    await tester.runAsync(() async {
+      await page.selectSite(
+        page.effectiveConfig!.sites.singleWhere((s) => s.key == 'csp-0'),
+      );
+      await page.loadSelectedHomeOnDemand();
+      await page.pythonEnvironmentIdle;
+    });
+    await tester.pump();
+    expect(settled, 3);
+    expect(
+      readsAfterEntries,
+      everyElement(before),
+      reason: '当前站点按需准备时，组内逐站settle也不能重扫无关站点',
+    );
+    expect(reads.length, before + 1);
+    expect(page.siteItems.first.availability.available, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('自定义配置提示不阻止安装后可用性检查', (tester) async {
+    final page = await importDirectPage(
+      tester,
+      withCsp: true,
+      notice: '保留配置自己的提示',
+    );
+    await tester.runAsync(() async {
+      page.cspResult.complete(const CspProbeReport());
+      await page.pythonEnvironmentIdle;
+    });
+    await tester.pump();
+    await finishDirect(tester, page);
+    expect(page.usableSiteCount, 2);
+    expect(find.textContaining('可用 2 个'), findsOneWidget);
+    expect(page.notice, '保留配置自己的提示');
     await tester.pumpWidget(const SizedBox());
   });
 

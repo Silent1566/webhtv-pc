@@ -30,7 +30,7 @@ import '../core/image_headers.dart';
 import '../core/live_site_keywords.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
-import '../core/protocol.dart' show Vod, HeaderRule;
+import '../core/protocol.dart' show HeaderRule;
 import '../core/push_parser.dart';
 import '../core/skip_segments.dart';
 import '../core/tmdb_identity.dart';
@@ -112,7 +112,7 @@ class HomeHeroSession extends ChangeNotifier {
           history: () => _state.homeTmdbRecommendationSeeds,
           diagnostic: (message) => _state.log.info(message, scope: 'home-tmdb'),
         )
-        ..setActive(_attached)
+        ..setActive(_attached && _pageVisible)
         ..addListener(_onHomeTmdbChanged);
 
   void _onHomeTmdbChanged() {
@@ -172,7 +172,6 @@ class HomeHeroSession extends ChangeNotifier {
   final List<String> _heroAcceptedOrder = [];
   bool _heroScanRunning = false;
   final Map<String, Future<TmdbItem?>> _heroMatches = {};
-  final Map<String, Future<Vod?>> _heroSources = {};
   final Map<String, Future<void>> _railMetaPending = {};
 
   late final _recommendationFeedback =
@@ -204,6 +203,7 @@ class HomeHeroSession extends ChangeNotifier {
   final Map<HotRankCategory, List<SearchSuggestItem>> _hot = {};
 
   bool _attached = false;
+  bool _pageVisible = true;
   bool _listeningFeedback = false;
   bool _recommendationsStarted = false;
   String _contextKey = '';
@@ -236,6 +236,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 页面挂上来了：可以花钱解码、可以写盘。
   void attach() {
     _attached = true;
+    _pageVisible = true;
     _homeTmdb?.setActive(true);
     _entered = true;
     // 已有资格图说明这是「返回首页」，可以直接吃磁盘副本。
@@ -275,6 +276,37 @@ class HomeHeroSession extends ChangeNotifier {
   bool get scanRunning => _heroScanRunning;
   bool get reserveHeroSlot => _reserveHeroSlot;
 
+  /// Pauses image probes and metadata commits while Home is under a modal route.
+  void setPageVisible(bool visible) {
+    if (_disposed || visible == _pageVisible) return;
+    _pageVisible = visible;
+    _homeTmdb?.setActive(_attached && visible);
+    if (!visible) {
+      _heroScanGeneration++;
+      _heroScanRunning = false;
+      _heroProbe.clear();
+      _startupEncoder.clear();
+      _startupSaveKey = '';
+      _sessionSaveKey = '';
+      _railMetaPending.clear();
+      _heroMatches.clear();
+      _resumeMetaKey = '';
+      _followingMetaKey = '';
+      _recommendationMetaKey = '';
+      _resumeMetaGeneration++;
+      _followingMetaGeneration++;
+      _recommendationMetaGeneration++;
+      return;
+    }
+    if (!_attached) return;
+    WidgetsBinding.instance.ensureVisualUpdate();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !_attached || !_pageVisible) return;
+      notifyListeners();
+      startBackgroundLoads();
+    });
+  }
+
   /// 某个榜单的原始条目（长按信息卡要按 key 找回排名来源）。
   List<SearchSuggestItem>? hotRows(HotRankCategory category) => _hot[category];
 
@@ -293,7 +325,7 @@ class HomeHeroSession extends ChangeNotifier {
   /// 首帧之后启动「推荐 / 热门 / 播出时间」三条链；重复进入不会重跑。
   void startBackgroundLoads() {
     // 没有页面就没有人在看这些结果：留到下一次挂载再取，避免没人收尾的限速定时器。
-    if (_disposed || !_attached) return;
+    if (_disposed || !_attached || !_pageVisible) return;
     if (!_listeningFeedback) {
       _listeningFeedback = true;
       _recommendationFeedback.addListener(_onFeedbackChanged);
@@ -439,7 +471,6 @@ class HomeHeroSession extends ChangeNotifier {
       _heroScanRunning = false;
       _heroProbe.clear();
       _heroMatches.clear();
-      _heroSources.clear();
       _railMetaPending.clear();
       _resumeMetaKey = '';
       _resumeMetaGeneration++;
@@ -852,9 +883,6 @@ class HomeHeroSession extends ChangeNotifier {
     });
   }
 
-  Future<Vod?> _heroHistorySource(PlaybackHistory row) => _heroSources
-      .putIfAbsent(homeHistoryKey(row), () => _state.historyVod(row));
-
   bool _hasResolvedMeta(HomeItem item) =>
       _heroCandidateMeta.containsKey(item.key) ||
       _resumeMeta.containsKey(item.key) ||
@@ -878,11 +906,12 @@ class HomeHeroSession extends ChangeNotifier {
     final overrides = state.metaOverrides;
     Map<String, HomeMeta> resolved;
     if (item.history case final row?) {
+      // The feed has a durable snapshot: enrich it via metadata providers without
+      // starting a historical site runtime on the detail page's shared UI isolate.
       resolved = await service.resolveHistory(
         [row],
         pipeline: pipeline,
         match: (entry) => _heroHistoryMatch(entry, current),
-        source: _heroHistorySource,
         siteName: (entry) =>
             (state.configForSourceKey(entry.sourceKey) ?? state.effectiveConfig)
                 ?.sites
@@ -895,11 +924,11 @@ class HomeHeroSession extends ChangeNotifier {
         isCurrent: current,
       );
     } else if (item.following case final row?) {
+      // Following cards retain their stored data; Home enrichment stays source-free.
       resolved = await service.resolveFollowings(
         [row],
         pipeline: pipeline,
         match: state.followingTmdbItem,
-        source: state.followingVod,
         siteName: (entry) =>
             state.siteInActiveSource(entry.siteKey)?.name ?? '',
         external: external,
@@ -930,6 +959,7 @@ class HomeHeroSession extends ChangeNotifier {
 
   /// 输入身份/字段规则变化后重算；详情返回时也失效，不能永久记住首次缺图的结果。
   void _ensureResumeMeta(HomeFeed feed) {
+    if (!_pageVisible) return;
     final rows = {
       for (final item in [
         ...feed.hero,
@@ -984,7 +1014,6 @@ class HomeHeroSession extends ChangeNotifier {
               }
               return _heroHistoryMatch(row, current);
             },
-            source: _heroHistorySource,
             siteName: (row) =>
                 (state.configForSourceKey(row.sourceKey) ??
                         state.effectiveConfig)
@@ -1005,6 +1034,7 @@ class HomeHeroSession extends ChangeNotifier {
   }
 
   void _ensureRecommendationMeta() {
+    if (!_pageVisible) return;
     final entries = {
       for (final row in [
         ..._recommendations.values,
@@ -1063,6 +1093,7 @@ class HomeHeroSession extends ChangeNotifier {
   }
 
   void _ensureFollowingMeta(HomeFeed feed) {
+    if (!_pageVisible) return;
     final items = {
       for (final item in [
         ...feed.hero,
@@ -1116,7 +1147,6 @@ class HomeHeroSession extends ChangeNotifier {
             pipeline: pipeline,
             external: enabled ? state.externalMetaService : null,
             pinned: (item) => overrides.of(item.vodId),
-            source: state.followingVod,
             siteName: (item) => siteNames[item.siteKey],
             timeout: _followingMetaTimeout,
             isCurrent: () =>
@@ -1473,7 +1503,7 @@ class HomeHeroSession extends ChangeNotifier {
   ///
   /// 写入在后台一次一版，列表没变就不重写；页面不在时连这次编码都不做。
   void _saveSessionImages(List<HomeItem> candidates, List<HeaderRule> rules) {
-    if (!_attached) return;
+    if (!_attached || !_pageVisible) return;
     final byKey = {for (final item in candidates) item.key: item};
     final picks = [
       for (final key in _heroAcceptedOrder.take(heroMax))
@@ -1547,6 +1577,7 @@ class HomeHeroSession extends ChangeNotifier {
   }
 
   void _saveStartupImages(List<HomeItem> candidates, List<HeaderRule> rules) {
+    if (!_attached || !_pageVisible) return;
     final byKey = {for (final item in candidates) item.key: item};
     final picks = [
       for (final key in _heroAcceptedOrder.take(3))
@@ -1635,6 +1666,7 @@ class HomeHeroSession extends ChangeNotifier {
 
   /// 图片真正通过解码和像素门槛才进轮播；其余作品仍保留在各自轨道。
   void _ensureHdHero(List<HomeItem> candidates, List<HeaderRule> rules) {
+    if (!_pageVisible) return;
     final state = _state;
     _restoreStartup(_startupScopeFor(rules));
     final scope = jsonEncode([_startupScope, state.tmdbConfigRevision]);
@@ -1674,7 +1706,6 @@ class HomeHeroSession extends ChangeNotifier {
         _heroAcceptedOrder.clear();
         _heroProbe.clear();
         _heroMatches.clear();
-        _heroSources.clear();
       } else {
         for (final itemKey in changed) {
           _heroInspected.remove(itemKey);
@@ -1810,7 +1841,7 @@ class HomeHeroSession extends ChangeNotifier {
     });
   }
 
-  /// 页面每一帧调一次：算好投影，顺手推进后台任务。
+  /// 页面每一帧调一次：算好投影，并只在可见时推进后台任务。
   ///
   /// **绝不在这里 `notifyListeners()`**：它由 `build` 调用，同步通知会触发
   /// 「setState during build」。需要通知的写入都发生在 post-frame 回调里。
@@ -1855,7 +1886,7 @@ class HomeHeroSession extends ChangeNotifier {
   }
 
   void _scheduleBackgroundLoads() {
-    if (_backgroundScheduled || _disposed) return;
+    if (_backgroundScheduled || _disposed || !_pageVisible) return;
     _backgroundScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _backgroundScheduled = false;
@@ -2040,7 +2071,6 @@ class HomeHeroSession extends ChangeNotifier {
     _followingMetaKey = '';
     _recommendationMetaKey = '';
     _heroMatches.clear();
-    _heroSources.clear();
     _heroCandidateMeta.clear();
     _candidateSignatures.clear();
     _heroScanKey = '';
