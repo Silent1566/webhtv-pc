@@ -16,3 +16,25 @@ abstract interface class CancellableProbeRuntime {
     required RequestCancellation cancellation,
   });
 }
+
+/// Request-local detail cancellation, independent from legacy probe fakes.
+abstract interface class CancellableDetailProbeRuntime {
+  Future<SiteResult> detailCancellable(
+    Site site,
+    String vodId, {
+    VodIdentityHint? identity,
+    required RequestCancellation cancellation,
+  });
+}
+
+/// Only implementations guaranteeing playback-owner isolation may opt in.
+abstract interface class DiagnosticPlayRuntime {
+  Future<SiteResult> playDiagnostic(
+    Site site, {
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  });
+}

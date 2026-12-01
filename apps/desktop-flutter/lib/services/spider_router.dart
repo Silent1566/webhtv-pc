@@ -176,7 +176,12 @@ class UnsupportedRuntime implements SiteRuntime {
 
 /// HTTP API 运行时（`type=0/1/2/4`）。
 class HttpApiRuntime
-    implements SiteRuntime, CancellableSearchRuntime, CancellableProbeRuntime {
+    implements
+        SiteRuntime,
+        CancellableSearchRuntime,
+        CancellableProbeRuntime,
+        CancellableDetailProbeRuntime,
+        DiagnosticPlayRuntime {
   HttpApiRuntime({
     required this.client,
     required this.globalHeaders,
@@ -279,6 +284,42 @@ class HttpApiRuntime
   }) {
     final call = _build(site, HttpApiAction.detail, vodId: vodId);
     return client.execute(call, siteKey: site.key, identity: identity);
+  }
+
+  @override
+  Future<SiteResult> detailCancellable(
+    Site site,
+    String vodId, {
+    VodIdentityHint? identity,
+    required RequestCancellation cancellation,
+  }) async {
+    cancellation.throwIfCancelled();
+    final call = _build(site, HttpApiAction.detail, vodId: vodId);
+    return client.execute(
+      call,
+      siteKey: site.key,
+      identity: identity,
+      cancellation: cancellation,
+    );
+  }
+
+  @override
+  Future<SiteResult> playDiagnostic(
+    Site site, {
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  }) async {
+    cancellation.throwIfCancelled();
+    if (!isCurrent()) throw AppError(AppErrorKind.siteCancelled, '播放探针已过期');
+    return playCancellable(
+      site,
+      episodeTarget: episodeTarget,
+      flag: flag,
+      cancellation: cancellation,
+    );
   }
 
   @override

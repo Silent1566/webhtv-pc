@@ -141,9 +141,12 @@ void main() {
     await state.pythonEnvironmentIdle;
     checkReady();
     await ready.future.timeout(const Duration(seconds: 5));
+    // 首次读取站点列表才启动异步可用性判定；Python 就绪不等于站点已 prepared。
+    final site = state.siteItems.single.site;
+    await state.pythonEnvironmentIdle;
     expect(state.siteItems.single.availability.available, isTrue);
     try {
-      await state.selectSite(state.siteItems.single.site);
+      await state.selectSite(site);
       expect(state.lastError, isNull);
       expect(state.homeResult!.list.single.vodName, '本地CatVod测试');
     } finally {
