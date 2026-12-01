@@ -115,10 +115,12 @@ class _PendingPlaybackState extends AppState with ExternalMetaOff {
 void main() {
   late Directory tempDir;
   late _PendingPlaybackState state;
+  late _SwapClient swapClient;
 
   setUp(() async {
     dismissAllToasts();
     tempDir = await Directory.systemTemp.createTemp('webhtv-detail-feedback');
+    swapClient = _SwapClient();
     state = _PendingPlaybackState(
       paths: AppPaths.resolve(
         overrides: {
@@ -130,7 +132,7 @@ void main() {
       ),
       log: MemoryOnlyLogService(),
       // 换源用例要走真实的搜索/探测/并入，用假客户端承接，不碰 socket。
-      httpClient: _SwapClient(),
+      httpClient: swapClient,
     );
     // 详情页 `initState` 会碰 `state.tmdb`（TMDB 身份服务由 bootstrap 装配）。
     await state.bootstrap();
@@ -452,6 +454,38 @@ void main() {
       findsOneWidget,
       reason: '前置条件：换源浮层已打开',
     );
+    expect(swapClient.searchRequests, isEmpty, reason: '打开浮层不发起站点搜索');
+    expect(
+      find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
+      findsNothing,
+      reason: '明确提交前不显示搜索候选',
+    );
+
+    final previousRunId = state.activeSearch?.runId;
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    for (var i = 0; i < 40; i++) {
+      final outcome = state.activeSearch;
+      if (outcome != null &&
+          outcome.runId != previousRunId &&
+          outcome.keyword == '换源目标影片' &&
+          outcome.finished) {
+        break;
+      }
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(
+      state.activeSearch?.runId,
+      isNot(previousRunId),
+      reason: '提交必须建立新的搜索批次',
+    );
+    expect(state.activeSearch?.keyword, '换源目标影片');
+    expect(state.activeSearch?.finished, isTrue, reason: '候选搜索批次已完成');
+    expect(swapClient.searchRequests, hasLength(1));
+    expect(
+      find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
+      findsOneWidget,
+      reason: '提交后必须显示实际搜索返回的候选',
+    );
 
     await tester.tap(
       find.byKey(const ValueKey('source-swap-check-ui-swap-swap-1')),
@@ -549,11 +583,14 @@ void main() {
 
 /// 换源流程的假站点客户端：搜索与探测都走这里，不碰真实 socket。
 class _SwapClient extends http.BaseClient {
+  final List<Uri> searchRequests = [];
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final query = request.url.queryParameters;
     Map<String, Object?> payload;
     if (query['wd'] != null) {
+      searchRequests.add(request.url);
       payload = {
         'page': 1,
         'pagecount': 1,
