@@ -630,6 +630,24 @@ class _CapturingSyncClient extends SyncClient {
   }
 }
 
+class _ExportTrackingAppState extends AppState {
+  _ExportTrackingAppState({
+    required super.paths,
+    required super.log,
+    required super.syncClient,
+  });
+
+  int exportCalls = 0;
+
+  @override
+  Future<Map<String, Object?>> exportSyncedSettings({
+    required bool allowSensitive,
+  }) {
+    exportCalls++;
+    return super.exportSyncedSettings(allowSensitive: allowSensitive);
+  }
+}
+
 void consumerContractTests() {
   AppPaths pathsOf(Directory temp) => AppPaths.resolve(
     overrides: {
@@ -763,11 +781,10 @@ void consumerContractTests() {
     }
   });
 
-  test('S05 真实 pushSettingsTo 回推本机当前TMDB/AI且不越权带凭据', () async {
-    final temp = await Directory.systemTemp.createTemp('parity-push-');
+  test('S05 真实 exportSyncedSettings 导出本机当前TMDB/AI且不越权带凭据', () async {
+    final temp = await Directory.systemTemp.createTemp('parity-export-');
     final paths = pathsOf(temp);
-    final client = _CapturingSyncClient();
-    final state = AppState(paths: paths, log: LogService(), syncClient: client);
+    final state = AppState(paths: paths, log: LogService());
     try {
       await state.bootstrap();
       // 先接收一份过期设置（enabled=false / key=A）。
@@ -790,32 +807,59 @@ void consumerContractTests() {
         ),
       );
 
-      final peer = const SyncPeer(
+      // 导出契约独立于生产发送门禁；只有显式授权才能读取敏感字段。
+      var prefers = await state.exportSyncedSettings(allowSensitive: false);
+      expect(prefers['tmdb_enabled'], isTrue);
+      expect(prefers['ai_title_extraction'], isTrue);
+      // 未授权敏感字段时，凭据和用户数据一律不出现。
+      expect(prefers.containsKey('tmdb_config'), isFalse);
+      expect(prefers.containsKey('ai_config'), isFalse);
+      expect(prefers.containsKey('ai_user_data'), isFalse);
+      expect(prefers['unknown_future'], {'keep': 1});
+
+      prefers = await state.exportSyncedSettings(allowSensitive: true);
+      expect(prefers['tmdb_enabled'], isTrue);
+      expect(prefers['ai_title_extraction'], isTrue);
+      expect(decodeAndroidJsonSetting(prefers['ai_config']), isNotNull);
+      final pushedTmdb = decodeAndroidJsonSetting(prefers['tmdb_config'])!;
+      expect(pushedTmdb['enabled'], isTrue);
+      expect(pushedTmdb['apiKey'], 'B', reason: '回推的是本机当前配置而不是旧的接收值');
+      expect(prefers['unknown_future'], {'keep': 1}, reason: '未知顶层键必须原样导出');
+    } finally {
+      state.dispose();
+      await temp.delete(recursive: true);
+    }
+  });
+
+  test('S05 真实 pushSettingsTo 无论设置开关均拒绝且不读取或发送业务数据', () async {
+    final temp = await Directory.systemTemp.createTemp('parity-push-denied-');
+    final client = _CapturingSyncClient();
+    final state = _ExportTrackingAppState(
+      paths: pathsOf(temp),
+      log: LogService(),
+      syncClient: client,
+    );
+    try {
+      await state.bootstrap();
+      await state.syncState.setPushEnabled(true);
+      const peer = SyncPeer(
         uuid: 'peer-1',
         name: '测试安卓',
         address: 'http://127.0.0.1:9',
       );
-      // 生产有推送门禁（_pushEnabled 默认关闭）；夹具必须显式打开，
-      // 否则 exporter 根本不会被调用，这不代表 exporter 缺失。
-      await state.syncState.setPushEnabled(true);
-      await state.syncState.pushSettingsTo(peer);
-      var prefers = (client.lastBackup!['prefers'] as Map)
-          .cast<String, Object?>();
-      expect(prefers['tmdb_enabled'], isTrue);
-      expect(prefers['ai_title_extraction'], isTrue);
-      // 未开启「设置同步」时敏感项一律不出现。
-      expect(prefers.containsKey('tmdb_config'), isFalse);
-      expect(prefers.containsKey('ai_config'), isFalse);
-      expect(client.lastSettingsOption, isFalse);
-
-      await state.syncState.setSettingsSyncEnabled(true);
-      await state.syncState.pushSettingsTo(peer);
-      prefers = (client.lastBackup!['prefers'] as Map).cast<String, Object?>();
-      expect(client.lastSettingsOption, isTrue);
-      final pushedTmdb = decodeAndroidJsonSetting(prefers['tmdb_config'])!;
-      expect(pushedTmdb['enabled'], isTrue);
-      expect(pushedTmdb['apiKey'], 'B', reason: '回推的是本机当前配置而不是旧的接收值');
-      expect(prefers['unknown_future'], {'keep': 1}, reason: '未知顶层键必须原样回推');
+      for (final settingsEnabled in [false, true]) {
+        await state.syncState.setSettingsSyncEnabled(settingsEnabled);
+        expect(state.syncState.settingsSyncEnabled, settingsEnabled);
+        expect(await state.syncState.pushSettingsTo(peer), isNull);
+        expect(state.syncState.lastError?.statusCode, 403);
+        expect(
+          state.syncState.lastError?.message,
+          '当前安全发送阶段不支持同步设置或备份；不会读取或发送本地设置',
+        );
+        expect(state.exportCalls, 0, reason: '发送入口必须在读取本机设置之前拒绝');
+        expect(client.lastBackup, isNull);
+        expect(client.lastSettingsOption, isNull);
+      }
     } finally {
       state.dispose();
       await temp.delete(recursive: true);

@@ -138,7 +138,7 @@ void main() {
     paths: paths,
     log: LogService(),
     androidBridgeService: _OfflineBridge(),
-    syncClient: SyncClient(log: LogService(), client: _NoNetworkClient()),
+    syncClient: SyncClient.forTesting(log: LogService(), client: _NoNetworkClient()),
     androidReadClient: readClient,
     realtimeScheduler: scheduler.call,
     syncServerFactory: (host) => SyncServer(

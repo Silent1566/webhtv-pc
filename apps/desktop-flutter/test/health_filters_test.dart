@@ -379,6 +379,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('self-check-result-bad')), findsNothing);
     await tester.ensureVisible(find.byKey(const ValueKey('self-check-retry')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('self-check-retry')).hitTestable(),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const ValueKey('self-check-retry')));
     await tester.pumpAndSettle();
     expect(runtime.homes.where((key) => key == 'bad'), hasLength(2));

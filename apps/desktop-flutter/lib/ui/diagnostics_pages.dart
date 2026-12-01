@@ -43,6 +43,7 @@ import 'subtitle_settings_page.dart';
 import 'settings_detail_pages.dart';
 import 'settings_layout.dart';
 import 'site_self_check_panel.dart';
+import '../services/site_self_check_store.dart';
 import 'runtime_dependencies_page.dart';
 import 'shell_dock_insets.dart';
 import 'tokens.dart';
@@ -1092,6 +1093,17 @@ class SiteHealthPage extends StatefulWidget {
 
 class _SiteHealthPageState extends State<SiteHealthPage> {
   AppState get state => widget.state;
+  SiteCheckStore? _selfCheckStore;
+  String? _selfCheckDataDir;
+  SiteCheckStore get _checkStore {
+    final directory = state.paths.dataDir;
+    if (_selfCheckStore == null || _selfCheckDataDir != directory) {
+      _selfCheckDataDir = directory;
+      _selfCheckStore = SiteCheckStore(dataDirectory: directory);
+    }
+    return _selfCheckStore!;
+  }
+
   final TextEditingController _nameFilter = TextEditingController();
   final Map<HealthAction, _HealthStageFilter> _stageFilters = {
     for (final action in HealthAction.values) action: _HealthStageFilter.any,
@@ -1180,7 +1192,13 @@ class _SiteHealthPageState extends State<SiteHealthPage> {
               children: [
                 SiteSelfCheckPanel(
                   service: state.siteService,
-                  sites: [for (final item in state.siteItems) item.site],
+                  sites:
+                      state.effectiveConfig?.sites ??
+                      [for (final item in state.siteItems) item.site],
+                  store: _checkStore,
+                  scopeKey: state.siteListScopeKey,
+                  blockedSiteKeys: state.blockedSiteKeys,
+                  onSetBlocked: state.setSiteBlocked,
                   showTitle: false,
                 ),
               ],

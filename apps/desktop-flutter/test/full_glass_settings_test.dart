@@ -383,7 +383,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.widgetWithText(AppBar, '手动站点体检'), findsOneWidget);
         expect(find.text('手动站点体检'), findsOneWidget);
-        expect(find.text('只检查首页和分类，不检查详情、搜索或播放；结果不代表已验证能播。'), findsOneWidget);
+        expect(
+          find.text('快速模式只检查首页和分类，不检查详情、搜索或播放；结果不代表已验证能播。'),
+          findsOneWidget,
+        );
         expect(
           tester
               .widget<FilledButton>(

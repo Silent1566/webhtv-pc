@@ -31,9 +31,7 @@ class FakeClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
-    bodies.add(
-      request is http.Request ? request.body : await _drain(request),
-    );
+    bodies.add(request is http.Request ? request.body : await _drain(request));
     final error = failure;
     if (error != null) throw error;
     return http.StreamedResponse(
@@ -82,7 +80,10 @@ const String configJson =
 const String deviceBase = 'http://192.168.50.9:9978';
 
 /// 捕获同步调用抛出的 [AppError]。
-Future<AppError> throwsAppError(Future<void> Function() body, AppErrorKind kind) async {
+Future<AppError> throwsAppError(
+  Future<void> Function() body,
+  AppErrorKind kind,
+) async {
   try {
     await body();
   } on AppError catch (error) {
@@ -97,10 +98,39 @@ Future<AppError> throwsAppError(Future<void> Function() body, AppErrorKind kind)
 }
 
 void main() {
+  group('Stage1 production fail closed', () {
+    test(
+      'unpaired production has no HTTP transport seam and refuses before send',
+      () async {
+        final wire = FakeClient();
+        final sync = SyncClient(log: LogService());
+        addTearDown(sync.close);
+        await expectLater(
+          sync.pushKeep(deviceBase: deviceBase, items: []),
+          throwsA(isA<AppError>()),
+        );
+        expect(wire.requests, isEmpty);
+      },
+    );
+    test('production backup refuses even explicit sensitive settings without payload', () async {
+      final wire = FakeClient();
+      final sync = SyncClient.forTesting(log: LogService(), client: wire);
+      addTearDown(sync.close);
+      await expectLater(
+        sync.pushBackup(
+          deviceBase: deviceBase,
+          backup: {'secret': 'never-send'},
+          options: SyncOptions.pcDefault.copyWith(settings: true),
+        ),
+        throwsA(isA<AppError>()),
+      );
+      expect(wire.requests, isEmpty);
+    });
+  });
   group('推送历史（design/02 §3.2）', () {
     test('1 · 打到 /action?do=sync&mode=1&type=history', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final result = await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
@@ -129,11 +159,14 @@ void main() {
 
     test('2 · 表单含 config 与 targets，且都是合法 JSON', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
-        items: [localItem(), localItem(vodId: 'demo-002', episodeId: 'http://h/ep-2.m3u8')],
+        items: [
+          localItem(),
+          localItem(vodId: 'demo-002', episodeId: 'http://h/ep-2.m3u8'),
+        ],
       );
 
       final form = lastForm(client);
@@ -155,7 +188,7 @@ void main() {
 
     test('3 · 每条记录的 key 以 @@@0 结尾（cid 交给安卓）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
@@ -164,8 +197,7 @@ void main() {
           localItem(vodId: 'demo-002', episodeId: 'http://h/ep-2.m3u8'),
         ],
       );
-      final targets =
-          jsonDecode(lastForm(client)['targets']!) as List<Object?>;
+      final targets = jsonDecode(lastForm(client)['targets']!) as List<Object?>;
       for (final item in targets) {
         final key = (item as Map<String, Object?>)['key'] as String;
         expect(key.endsWith('@@@0'), isTrue, reason: key);
@@ -179,7 +211,7 @@ void main() {
 
     test('4 · 默认请求不含 settings=true（含凭据项不发）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
@@ -196,7 +228,7 @@ void main() {
 
     test('9 · Host 头与可达地址一致（缺端口补 9978）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.pushHistory(
         deviceBase: '192.168.50.9',
         configJson: configJson,
@@ -209,7 +241,7 @@ void main() {
 
     test('config 缺 url 时本地就拒绝（防安卓静默无操作）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final error = await throwsAppError(
         () => sync.pushHistory(
           deviceBase: deviceBase,
@@ -219,18 +251,13 @@ void main() {
         AppErrorKind.syncPayloadInvalid,
       );
       expect(error.message, contains('静默忽略'));
-      expect(
-        client.requests,
-        isEmpty,
-        reason: '校验失败不得发出请求：否则用户看到"成功"但安卓什么都没写',
-      );
+      expect(client.requests, isEmpty, reason: '校验失败不得发出请求：否则用户看到"成功"但安卓什么都没写');
     });
 
-    group('网关地址当 config.url 时本地拒绝（方案 B，用户现象「反而新增桥接源」）',
-        () {
+    group('网关地址当 config.url 时本地拒绝（方案 B，用户现象「反而新增桥接源」）', () {
       test('gateway url · 与设备同 host:port → syncPayloadInvalid 且不发请求', () async {
         final client = FakeClient();
-        final sync = SyncClient(log: LogService(), client: client);
+        final sync = SyncClient.forTesting(log: LogService(), client: client);
         final error = await throwsAppError(
           () => sync.pushHistory(
             deviceBase: deviceBase,
@@ -253,7 +280,7 @@ void main() {
           'http://192.168.50.9:9978',
         ]) {
           final client = FakeClient();
-          final sync = SyncClient(log: LogService(), client: client);
+          final sync = SyncClient.forTesting(log: LogService(), client: client);
           await throwsAppError(
             () => sync.pushHistory(
               deviceBase: deviceBase,
@@ -268,11 +295,10 @@ void main() {
 
       test('该源自己的订阅地址照常推送（不同 host 不受影响）', () async {
         final client = FakeClient();
-        final sync = SyncClient(log: LogService(), client: client);
+        final sync = SyncClient.forTesting(log: LogService(), client: client);
         await sync.pushHistory(
           deviceBase: deviceBase,
-          configJson:
-              '{"url":"https://sub.example.com/catvod/index.js.md5"}',
+          configJson: '{"url":"https://sub.example.com/catvod/index.js.md5"}',
           items: [localItem()],
         );
         expect(client.requests, hasLength(1));
@@ -284,8 +310,8 @@ void main() {
     test('5 · 403 → syncLocalWriteRejected 且文案含安卓侧开关指引', () async {
       final client = FakeClient()
         ..status = 403
-        ..body = '本机 API 修改未开启';
-      final sync = SyncClient(log: LogService(), client: client);
+        ..body = 'LAN sensitive write disabled';
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final error = await throwsAppError(
         () => sync.pushHistory(
           deviceBase: deviceBase,
@@ -294,15 +320,20 @@ void main() {
         ),
         AppErrorKind.syncLocalWriteRejected,
       );
-      expect(error.message, contains('观影记录同步'));
-      expect(error.message, contains('本机 API 修改'));
+      expect(error.message, contains('APK'));
+      expect(error.message, contains('增强功能 → 局域网控制授权'));
+      expect(error.message, contains('开启局域网控制接收'));
+      expect(error.message, contains('允许配对设备改设置、传文件、同步和推 APK'));
+      expect(error.message, contains('撤销'));
+      expect(error.message, isNot(contains('本机 API 修改')));
+      expect(error.message, contains('配对'));
       expect(error.statusCode, 403);
     });
 
     test('6 · 连接被拒 → syncPeerUnreachable（可重试）', () async {
       final client = FakeClient()
         ..failure = const SocketException('Connection refused');
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final error = await throwsAppError(
         () => sync.pushHistory(
           deviceBase: deviceBase,
@@ -317,7 +348,7 @@ void main() {
 
     test('7 · 超时 → syncPeerUnreachable', () async {
       final client = FakeClient()..failure = TimeoutException('slow');
-      final sync = SyncClient(
+      final sync = SyncClient.forTesting(
         log: LogService(),
         client: client,
         timeout: const Duration(milliseconds: 50),
@@ -338,7 +369,7 @@ void main() {
       final client = FakeClient()
         ..status = 500
         ..body = 'targets 必须是 JSON 数组';
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final error = await throwsAppError(
         () => sync.pushHistory(
           deviceBase: deviceBase,
@@ -357,7 +388,7 @@ void main() {
       final client = FakeClient()
         ..status = 400
         ..body = 'config 不能为空';
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final error = await throwsAppError(
         () => sync.pushHistory(
           deviceBase: deviceBase,
@@ -372,8 +403,9 @@ void main() {
     });
 
     test('对端返回 200 但明细不闭合时被标记（不折叠成成功）', () async {
-      final client = FakeClient()..body = 'OK applied=1 skipped=0 failed=0 total=9 INCONSISTENT';
-      final sync = SyncClient(log: LogService(), client: client);
+      final client = FakeClient()
+        ..body = 'OK applied=1 skipped=0 failed=0 total=9 INCONSISTENT';
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final result = await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
@@ -385,7 +417,7 @@ void main() {
 
     test('对端没有明细时 stats 为 null（不伪造 0）', () async {
       final client = FakeClient()..body = 'OK';
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       final result = await sync.pushHistory(
         deviceBase: deviceBase,
         configJson: configJson,
@@ -398,7 +430,7 @@ void main() {
   group('收藏 / 设置 / 拉取（design/02 §3.2 / §3.6）', () {
     test('pushKeep 用 type=keep 且 key 以 @@@0 结尾', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.pushKeep(
         deviceBase: deviceBase,
         items: const [
@@ -420,38 +452,57 @@ void main() {
       expect(lastForm(client).containsKey('configs'), isTrue);
     });
 
-    test('pushBackup 默认不带 allowSensitive（凭据不同步）', () async {
+    test('pushBackup refuses settings and backup without payload', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
-      await sync.pushBackup(
-        deviceBase: deviceBase,
-        backup: const {
-          'prefers': {'tmdb_enabled': true},
-        },
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
+      await expectLater(
+        sync.pushBackup(
+          deviceBase: deviceBase,
+          backup: const {
+            'prefers': {'tmdb_enabled': true},
+          },
+        ),
+        throwsA(
+          isA<AppError>().having(
+            (error) => error.statusCode,
+            'statusCode',
+            403,
+          ),
+        ),
       );
-      expect(lastUri(client).queryParameters['type'], 'backup');
-      expect(lastForm(client).containsKey('allowSensitive'), isFalse);
-      final options =
-          jsonDecode(lastForm(client)['options']!) as Map<String, Object?>;
-      expect(options['settings'], isFalse);
+      expect(client.requests, isEmpty);
+      expect(client.bodies, isEmpty);
     });
 
-    test('pushBackup 在显式开启 settings 时才带 allowSensitive', () async {
-      final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
-      await sync.pushBackup(
-        deviceBase: deviceBase,
-        backup: const {
-          'prefers': {'tmdb_config': '{"apiKey":"k"}'},
-        },
-        options: SyncOptions.pcDefault.copyWith(settings: true),
-      );
-      expect(lastForm(client)['allowSensitive'], 'true');
-    });
+    test(
+      'pushBackup refuses explicitly sensitive settings without payload',
+      () async {
+        final client = FakeClient();
+        final sync = SyncClient.forTesting(log: LogService(), client: client);
+        await expectLater(
+          sync.pushBackup(
+            deviceBase: deviceBase,
+            backup: const {
+              'prefers': {'tmdb_config': '{"apiKey":"k"}'},
+            },
+            options: SyncOptions.pcDefault.copyWith(settings: true),
+          ),
+          throwsA(
+            isA<AppError>().having(
+              (error) => error.statusCode,
+              'statusCode',
+              403,
+            ),
+          ),
+        );
+        expect(client.requests, isEmpty);
+        expect(client.bodies, isEmpty);
+      },
+    );
 
     test('requestPull 用 mode=2 + device（mode 语义锁定）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       await sync.requestPull(
         deviceBase: deviceBase,
         type: 'history',
@@ -468,7 +519,7 @@ void main() {
 
     test('非法 mode/type 在构造路径时就抛（不发畸形请求）', () async {
       final client = FakeClient();
-      final sync = SyncClient(log: LogService(), client: client);
+      final sync = SyncClient.forTesting(log: LogService(), client: client);
       expect(
         () => buildSyncActionPath(mode: '9', type: 'history'),
         throwsArgumentError,

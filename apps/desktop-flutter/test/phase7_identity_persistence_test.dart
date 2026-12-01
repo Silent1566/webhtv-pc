@@ -100,7 +100,7 @@ void main() {
     paths: paths,
     log: LogService(),
     androidBridgeService: _OfflineBridge(),
-    syncClient: SyncClient(log: LogService(), client: _NoNetworkClient()),
+    syncClient: SyncClient.forTesting(log: LogService(), client: _NoNetworkClient()),
     // 固定回环 + 测试端口区间：不占 9978，也不碰局域网。
     syncServerFactory: (host) => SyncServer(
       log: LogService(),

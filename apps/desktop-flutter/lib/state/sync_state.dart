@@ -1105,6 +1105,7 @@ class SyncState extends ChangeNotifier {
   }
 
   Future<void> revokePeer(String uuid) async {
+    _client.revokePairing(uuid);
     _peers = _peers.where((peer) => peer.uuid != uuid).toList();
     _notice = '已移除设备授权';
     log.info(
@@ -1112,6 +1113,42 @@ class SyncState extends ChangeNotifier {
       scope: 'sync',
     );
     await _persist();
+    notifyListeners();
+  }
+
+  /// Probe the APK's presented leaf certificate using TLS only.
+  Future<String> probeLanFingerprint(String deviceBase) =>
+      _client.probeFingerprint(deviceBase);
+
+  /// Pair only after the caller has displayed and confirmed [fingerprint].
+  Future<void> pairLanPeer({
+    required String deviceBase,
+    required String targetUuid,
+    required String fingerprint,
+    required String code,
+  }) async {
+    if (_deviceUuid.isEmpty) {
+      throw AppError(AppErrorKind.syncPeerError, '同步设备身份尚未初始化，请重启后重试');
+    }
+    await _client.pair(
+      deviceBase: deviceBase,
+      targetUuid: targetUuid,
+      deviceUuid: _deviceUuid,
+      fingerprint: fingerprint,
+      code: code,
+    );
+    _notice = '已建立本次运行的安全发送配对；应用重启后需重新核对';
+    notifyListeners();
+  }
+
+  bool isLanPeerPaired({
+    required String deviceBase,
+    required String targetUuid,
+  }) => _client.isPaired(deviceBase: deviceBase, targetUuid: targetUuid);
+
+  Future<void> revokeLanPairing(String targetUuid) async {
+    _client.revokePairing(targetUuid);
+    _notice = '已撤销本次运行的安全发送配对';
     notifyListeners();
   }
 
@@ -1800,6 +1837,7 @@ class SyncState extends ChangeNotifier {
   /// 推送本地历史到指定对端（`design/02` §3.5）。
   Future<SyncPushResult?> pushHistoryTo(SyncPeer peer) =>
       _guardedPush(peer, () {
+        _requireLanPairing(peer);
         final config = host.syncConfigJson();
         if (config == null || config.trim().isEmpty) {
           throw AppError(
@@ -1817,26 +1855,35 @@ class SyncState extends ChangeNotifier {
       });
 
   /// 推送本地收藏到指定对端。
-  Future<SyncPushResult?> pushKeepTo(SyncPeer peer) => _guardedPush(
-    peer,
-    () => _client.pushKeep(
+  Future<SyncPushResult?> pushKeepTo(SyncPeer peer) => _guardedPush(peer, () {
+    _requireLanPairing(peer);
+    return _client.pushKeep(
       deviceBase: peer.address,
       items: host.syncFavoriteItems(),
-    ),
-  );
+    );
+  });
+
+  void _requireLanPairing(SyncPeer peer) {
+    if (!isLanPeerPaired(deviceBase: peer.address, targetUuid: peer.uuid)) {
+      throw AppError(
+        AppErrorKind.syncPeerError,
+        '安全发送前请核对 APK 屏幕指纹并配对；设备地址或身份变化后需重新配对',
+        retryable: false,
+      );
+    }
+  }
 
   /// 推送设置到指定对端（`settings` 未开启时不带凭据项）。
   Future<SyncPushResult?> pushSettingsTo(SyncPeer peer) => _guardedPush(
     peer,
-    () async => _client.pushBackup(
-      deviceBase: peer.address,
-      backup: {
-        'prefers':
-            await settingsExporter?.call(_settingsSyncEnabled) ??
-            const <String, Object?>{},
-      },
-      options: SyncOptions.pcDefault.copyWith(settings: _settingsSyncEnabled),
-    ),
+    () async {
+      throw AppError(
+        AppErrorKind.syncPeerError,
+        '当前安全发送阶段不支持同步设置或备份；不会读取或发送本地设置',
+        statusCode: 403,
+        retryable: false,
+      );
+    },
   );
 
   /// 请求对端主动把数据推给 PC（`mode=2` + `device`，§3.2 便利路径）。

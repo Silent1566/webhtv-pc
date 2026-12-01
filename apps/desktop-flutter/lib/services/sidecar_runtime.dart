@@ -81,7 +81,12 @@ final class JvmPlaybackPreload {
 }
 
 class SidecarRuntime
-    implements SiteRuntime, CancellableSearchRuntime, CancellableProbeRuntime {
+    implements
+        SiteRuntime,
+        CancellableSearchRuntime,
+        CancellableProbeRuntime,
+        CancellableDetailProbeRuntime,
+        DiagnosticPlayRuntime {
   SidecarRuntime({
     required this.site,
     required this.spider,
@@ -138,6 +143,89 @@ class SidecarRuntime
         globalHeaders: globalHeaders,
       ),
     );
+  }
+
+  static int _diagnosticSequence = 0;
+
+  @override
+  Future<SiteResult> detailCancellable(
+    Site site,
+    String vodId, {
+    VodIdentityHint? identity,
+    required RequestCancellation cancellation,
+  }) => _invoke(
+    SpiderMethod.detail,
+    {'id': vodId},
+    identity: identity,
+    cancellation: cancellation,
+  );
+
+  @override
+  Future<SiteResult> playDiagnostic(
+    Site site, {
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  }) async {
+    void current() {
+      cancellation.throwIfCancelled();
+      if (!isCurrent()) throw AppError(AppErrorKind.siteCancelled, '播放探针已过期');
+    }
+
+    current();
+    final isolated = SpiderHostSupervisor(
+      workRoot: p.join(
+        supervisor.workRoot,
+        'site-check-${++_diagnosticSequence}',
+      ),
+      log: supervisor.log,
+      isSourceEnabled: supervisor.isSourceEnabled,
+      maxFailures: supervisor.maxFailures,
+      baseBackoff: supervisor.baseBackoff,
+      maxBackoff: supervisor.maxBackoff,
+      idleTimeout: supervisor.idleTimeout,
+    );
+    final worker = SidecarRuntime(
+      site: this.site,
+      spider: spider,
+      command: command,
+      supervisor: isolated,
+      log: log,
+      globalHeaders: globalHeaders,
+    );
+    SpiderProxySession? owner;
+    try {
+      await cancellation.bind(worker._ensureHost());
+      current();
+      final opening = worker.prepareProxySession(
+        Object(),
+        isCurrent: () => !cancellation.isCancelled && isCurrent(),
+      );
+      owner = await cancellation.bind(opening);
+      current();
+      final params = <String, Object?>{'id': episodeTarget, 'flag': flag ?? ''};
+      final result = await (owner == null
+          ? worker._invoke(
+              SpiderMethod.play,
+              params,
+              cancellation: cancellation,
+            )
+          : owner.run(
+              (_) => worker._invoke(
+                SpiderMethod.play,
+                params,
+                cancellation: cancellation,
+              ),
+            ));
+      current();
+      return result;
+    } finally {
+      // This supervisor and every session under it belong only to this probe.
+      await owner?.close();
+      await isolated.shutdownAll();
+    }
   }
 
   Future<SpiderProxySession?> prepareProxySession(
@@ -479,7 +567,12 @@ class SidecarRuntime
 
 /// 把 `webhtv-cat-http-v1` 接到站点运行时接口（§8.1、§9.4）。
 class CatHttpSiteRuntime
-    implements SiteRuntime, CancellableSearchRuntime, CancellableProbeRuntime {
+    implements
+        SiteRuntime,
+        CancellableSearchRuntime,
+        CancellableProbeRuntime,
+        CancellableDetailProbeRuntime,
+        DiagnosticPlayRuntime {
   CatHttpSiteRuntime({
     required this.client,
     required this.siteKey,
@@ -590,6 +683,37 @@ class CatHttpSiteRuntime
     String vodId, {
     VodIdentityHint? identity,
   }) => _call(site, CatHttpRoute.detail, vodId: vodId, identity: identity);
+
+  @override
+  Future<SiteResult> detailCancellable(
+    Site site,
+    String vodId, {
+    VodIdentityHint? identity,
+    required RequestCancellation cancellation,
+  }) => _call(
+    site,
+    CatHttpRoute.detail,
+    vodId: vodId,
+    identity: identity,
+    cancellation: cancellation,
+  );
+
+  @override
+  Future<SiteResult> playDiagnostic(
+    Site site, {
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  }) async {
+    cancellation.throwIfCancelled();
+    // Cat HTTP has no request-local/isolated host session ownership contract.
+    throw AppError(
+      AppErrorKind.siteUnsupported,
+      '跳过：避免影响在播会话；Cat HTTP 无隔离会话能力',
+    );
+  }
 
   @override
   Future<SiteResult> search(
