@@ -235,7 +235,7 @@ void main() {
       await pumpPage(tester);
       final today = selectedToday(tester);
       await tester.pumpWidget(const SizedBox.shrink());
-      if (denseLocal && today.day > 1) {
+      if (denseLocal) {
         for (var index = 2; index <= 10; index++) {
           final item = state.followFromDetail(
             site: Site(
@@ -371,14 +371,18 @@ void main() {
         tester,
         denseLocal: true,
       );
+      final firstDay = DateTime(today.year, today.month, 1);
+      await tester.tap(find.byKey(ValueKey(_dayKey(firstDay))));
+      await tester.pumpAndSettle();
       final position = listPosition(tester);
       await tester.drag(
         find.byKey(const ValueKey('calendar-list')),
-        const Offset(0, 300),
+        const Offset(0, -300),
       );
       await tester.pumpAndSettle();
       final offset = position.pixels;
-      episodes.complete(loadedEpisodes(today));
+      expect(offset, greaterThan(0), reason: '首日分段夹具应允许列表发生手动滚动');
+      episodes.complete(loadedEpisodes(firstDay));
       await tester.pumpAndSettle();
       expect(listPosition(tester), same(position));
       expect(position.pixels, offset);

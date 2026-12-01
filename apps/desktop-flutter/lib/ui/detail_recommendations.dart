@@ -237,7 +237,11 @@ class _DetailRecommendationsState extends State<DetailRecommendations> {
                 ),
               ),
             ),
-        ?widget.trailing,
+        if (widget.trailing case final trailing?)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+            child: trailing,
+          ),
       ],
     ),
   );

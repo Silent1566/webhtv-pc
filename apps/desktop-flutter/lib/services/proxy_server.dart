@@ -29,6 +29,7 @@ import '../core/dash_playlist.dart';
 import '../core/proxy_policy.dart';
 import '../core/playback_diagnostics.dart' show MediaFormat;
 import '../core/png_wrapped_transport_stream.dart';
+import '../core/edited_hls_timeline.dart';
 import 'log_service.dart';
 import 'tolerant_http_reader.dart';
 
@@ -359,13 +360,31 @@ class LocalProxyServer {
     }
   }
 
-  void _indexPrefetch(ProxySession session, Uri playlist, String text) {
+  void _indexPrefetch(
+    ProxySession session,
+    Uri playlist,
+    HlsCleanResult cleaned,
+  ) {
+    final text = cleaned.text;
     final existing = _prefetchSessions[session.fingerprint];
     final state = existing != null && identical(existing.session, session)
         ? existing
         : (_prefetchSessions[session.fingerprint] = _PrefetchSession(session));
-    if (text.contains('#EXT-X-STREAM-INF')) state.masterPlaylists.add(playlist);
+    if (text.contains('#EXT-X-STREAM-INF')) {
+      state.masterPlaylists.add(playlist);
+      if (session.observeEditedHlsTiming) {
+        final variant = _singleHlsVariant(playlist, text);
+        if (variant == null) {
+          state.clockVariants.remove(playlist);
+        } else {
+          state.clockVariants[playlist] = variant;
+        }
+      }
+    }
     final index = _HlsPrefetchIndex.parse(playlist, text);
+    if (session.observeEditedHlsTiming) {
+      _indexEditedHlsClock(state, playlist, cleaned, index);
+    }
     if (index == null) {
       if (!text.contains('#EXT-X-STREAM-INF')) {
         state.disabled = true;
@@ -377,6 +396,69 @@ class LocalProxyServer {
     }
     state.indexes[playlist] = index;
     _queuePrefetch();
+  }
+
+  void _indexEditedHlsClock(
+    _PrefetchSession state,
+    Uri playlist,
+    HlsCleanResult cleaned,
+    _HlsPrefetchIndex? index,
+  ) {
+    final discontinuous = RegExp(
+      r'^#EXT-X-DISCONTINUITY[ \t]*\r?$',
+      multiLine: true,
+    ).hasMatch(cleaned.text);
+    if ((!cleaned.changed && !discontinuous) ||
+        index == null ||
+        index.segments.isEmpty ||
+        index.segments.length > ProxySession.maxChildTargets ||
+        cleaned.text.contains('#EXT-X-PART') ||
+        cleaned.text.contains('#EXT-X-GAP') ||
+        index.segments.any((s) => s.key != null || s.initialization != null)) {
+      state.editedClocks.remove(playlist);
+      return;
+    }
+    final parts = [
+      for (final s in index.segments)
+        (
+          uri: s.uri,
+          startMs: (s.start * 1000).round(),
+          durationMs:
+              ((s.start + s.duration) * 1000).round() -
+              (s.start * 1000).round(),
+        ),
+    ];
+    if (parts.any((s) => s.durationMs <= 0)) {
+      state.editedClocks.remove(playlist);
+      return;
+    }
+    final existing = state.editedClocks[playlist];
+    if (existing == null ||
+        existing.wasEdited != cleaned.changed ||
+        !existing.hasSameSegments(parts)) {
+      state.editedClocks[playlist] = EditedHlsTimeline(
+        parts,
+        wasEdited: cleaned.changed,
+      );
+    }
+  }
+
+  void Function(List<int>)? _captureEditedHlsClock(
+    ProxySession session,
+    Uri target,
+  ) {
+    if (!session.observeEditedHlsTiming) return null;
+    final state = _prefetchSessions[session.fingerprint];
+    if (state == null || !identical(state.session, session)) return null;
+    final captures = [
+      for (final clock in state.editedClocks.values) ?clock.capture(target),
+    ];
+    if (captures.isEmpty) return null;
+    return (chunk) {
+      for (final capture in captures) {
+        capture(chunk);
+      }
+    };
   }
 
   void _queuePrefetch() {
@@ -1010,7 +1092,9 @@ class LocalProxyServer {
     }
     response.contentLength = end - start + 1;
     if (request.method != 'HEAD') {
-      response.add(entry.bytes.sublist(start, end + 1));
+      final body = entry.bytes.sublist(start, end + 1);
+      if (start == 0) _captureEditedHlsClock(session, target)?.call(body);
+      response.add(body);
     }
     await response.close();
     return true;
@@ -1088,6 +1172,23 @@ class LocalProxyServer {
     final session = sessions.byToken(parts[1]);
     if (session == null) return null;
     return (sessionId: session.id, receivedBytes: session.receivedBytes);
+  }
+
+  EditedHlsTimelineLookup? observeEditedHlsTimelineFor(String playbackUrl) {
+    if (trafficFor(playbackUrl) == null) return null;
+    final path = Uri.parse(playbackUrl).pathSegments;
+    if (path.length != 3) return null;
+    final playback = decodeTarget(path[2]);
+    final session = sessions.byToken(path[1]);
+    if (playback == null || session == null) return null;
+    session.observeEditedHlsTiming = true;
+    return () {
+      if (!identical(sessions.byToken(path[1]), session)) return null;
+      final state = _prefetchSessions[session.fingerprint];
+      if (state == null || !identical(state.session, session)) return null;
+      return state.editedClocks[playback] ??
+          state.editedClocks[state.clockVariants[playback]];
+    };
   }
 
   /// Signature evidence for exactly this live proxy/session/path, never URL guesses.
@@ -1300,7 +1401,7 @@ class LocalProxyServer {
       );
       onAdBlockClean?.call(cleaned, session.fingerprint);
     }
-    _indexPrefetch(session, logicalCurrent, cleaned.text);
+    _indexPrefetch(session, logicalCurrent, cleaned);
     final rewritten = _aliasPngTsMedia(
       session,
       HlsPlaylistRewriter.rewrite(
@@ -2053,7 +2154,12 @@ class LocalProxyServer {
           if (upstream.contentLength >= 0) {
             response.contentLength = upstream.contentLength - png.offset!;
           }
-          await _copyPngBody(response, png.stream, session);
+          await _copyPngBody(
+            response,
+            png.stream,
+            session,
+            observe: _captureEditedHlsClock(session, target),
+          );
           _record(
             session,
             target,
@@ -2086,18 +2192,30 @@ class LocalProxyServer {
     _copySafeHeaders(response, upstream, contentLength: upstream.contentLength);
     response.bufferOutput = false;
     var bytes = 0;
+    final startsAtZero =
+        upstream.statusCode == HttpStatus.ok ||
+        (upstream.statusCode == HttpStatus.partialContent &&
+            (upstream.headers
+                    .value(HttpHeaders.contentRangeHeader)
+                    ?.startsWith('bytes 0-') ??
+                false));
+    final captureClock = startsAtZero
+        ? _captureEditedHlsClock(session, target)
+        : null;
     try {
       if (png == null) {
         await response.addStream(
           bodyStream.map((chunk) {
             bytes += chunk.length;
             session.recordReceivedBytes(chunk.length);
+            captureClock?.call(chunk);
             return chunk;
           }),
         );
       } else {
         await for (final chunk in bodyStream) {
           bytes += chunk.length;
+          captureClock?.call(chunk);
           response.add(chunk);
           await response.flush().timeout(requestTimeout);
         }
@@ -2846,11 +2964,13 @@ class LocalProxyServer {
   Future<void> _copyPngBody(
     HttpResponse response,
     Stream<List<int>> source,
-    ProxySession session,
-  ) async {
+    ProxySession session, {
+    void Function(List<int>)? observe,
+  }) async {
     try {
       await for (final chunk in source) {
         _checkPngSession(session);
+        observe?.call(chunk);
         response.add(chunk);
         await response.flush().timeout(requestTimeout);
       }
@@ -3403,6 +3523,8 @@ class _PrefetchSession {
   bool disabled = false;
   int bytes = 0;
   final indexes = <Uri, _HlsPrefetchIndex>{};
+  final editedClocks = <Uri, EditedHlsTimeline>{};
+  final clockVariants = <Uri, Uri>{};
   final masterPlaylists = <Uri>{};
   final cache = <Uri, _CachedPrefetch>{};
   _EpisodePrefetch? promotedManifests;

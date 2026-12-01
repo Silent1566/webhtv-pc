@@ -9,6 +9,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
+
+import '../services/mdk_player.dart';
+import '../services/texture_playback_backend.dart';
+
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'dart:io';
@@ -19,6 +23,7 @@ import '../core/mpv_start_option.dart';
 import '../core/playback_diagnostics.dart';
 import '../core/playback_open_policy.dart';
 import '../core/player_options.dart';
+import '../core/edited_hls_timeline.dart';
 import '../core/player_tracks.dart';
 import '../core/protocol.dart';
 import '../core/proxy_policy.dart' show ProxyTrafficSnapshot;
@@ -191,6 +196,7 @@ const String _secondarySidKey = 'secondary-sid';
 /// 播放器控制器。
 class PlayerController extends ChangeNotifier {
   PlayerController({
+    PlayerCore core = PlayerCore.mpv,
     Player? player,
     SubtitleLoader? subtitleLoader,
     PlayerThumbnailService? thumbnailService,
@@ -201,8 +207,9 @@ class PlayerController extends ChangeNotifier {
     Duration Function()? networkClock,
     this.prefetchProbe,
     this.observedMediaFormatFor,
+    EditedHlsTimelineLookup? Function(String url)? observeEditedHlsTimelineFor,
   }) : _networkClockOverride = networkClock,
-       _player = player ?? Player(),
+       _player = player ?? _createPlayer(core, observeEditedHlsTimelineFor),
        _thumbnails = thumbnailService ?? PlayerThumbnailService(),
        _subtitleLoader = subtitleLoader ?? SubtitleService() {
     _volume = _safeVolume(initialVolume ?? 100);
@@ -211,7 +218,10 @@ class PlayerController extends ChangeNotifier {
     if (_volumeBeforeMute <= 0) _volumeBeforeMute = 100;
     _muted = _volume == 0;
     _volumeOverridden = initialVolume != null;
-    _videoController = VideoController(_player);
+    // MDK 的帧是引擎自己的纹理，没有 media-kit 的视频控制器。
+    if (_player.platform is! TexturePlaybackBackend) {
+      _videoController = VideoController(_player);
+    }
     _bind();
     unawaited(_observeSeeking());
   }
@@ -263,7 +273,7 @@ class PlayerController extends ChangeNotifier {
           _selectedSubtitle?.url == _selectedSubtitleDocument?.sourceUrl
       ? _selectedSubtitleDocument
       : null;
-  late final VideoController _videoController;
+  VideoController? _videoController;
 
   /// 字幕加载器（§10.3）：用宿主自己的 HTTP 客户端携带 Header 拉取，
   /// 再把文本交给播放器，避免字幕请求丢失 Referer/UA/Cookie。
@@ -429,7 +439,34 @@ class PlayerController extends ChangeNotifier {
   PlaybackDiagnostics? _diagnostics;
   PlaybackDiagnosticsBuilder? _diagnosticsBuilder;
 
-  VideoController get videoController => _videoController;
+  /// media-kit 的视频输出。MDK 核心没有它，取用即抛——页面必须走 [MdkVideo]。
+  VideoController get videoController {
+    final controller = _videoController;
+    if (controller == null) {
+      throw StateError('MDK 核心没有 media-kit 视频控制器，请用 MdkVideo 渲染纹理');
+    }
+    return controller;
+  }
+
+  /// 当前核心是否是「自带纹理」的实现（MDK）。
+  TexturePlaybackBackend? get textureBackend {
+    final platform = _player.platform;
+    if (platform is TexturePlaybackBackend) {
+      return platform as TexturePlaybackBackend;
+    }
+    return null;
+  }
+
+  static Player _createPlayer(
+    PlayerCore core,
+    EditedHlsTimelineLookup? Function(String url)? observeEditedHlsTimelineFor,
+  ) => core == PlayerCore.mdk
+      ? Player(
+          platformPlayer: MdkPlatformPlayer(
+            observeEditedHlsTimelineFor: observeEditedHlsTimelineFor,
+          ),
+        )
+      : Player();
   Player get player => _player;
 
   Future<Uint8List?>? _transitionCapture;
@@ -867,8 +904,18 @@ class PlayerController extends ChangeNotifier {
   }
 
   /// 应用播放参数（Phase 9）。失败不阻断播放，只留错误文本。
-  Future<bool> applyPlayerOptions(PlayerOptions options) {
+  Future<bool> applyPlayerOptions(PlayerOptions options) async {
     setThumbnailPreviewEnabled(options.showThumbnailPreview);
+    final backend = textureBackend;
+    if (backend != null) {
+      try {
+        await backend.applyOptions(options);
+        return true;
+      } catch (error) {
+        if (!_disposed) _lastEngineError = '$error';
+        return false;
+      }
+    }
     return applyMpvProperties(options.mpvProperties);
   }
 
@@ -887,6 +934,22 @@ class PlayerController extends ChangeNotifier {
   /// 播放器继续能播。失败原因从 [rejectedMpvProperties] 可读（与整表注入同一口径）。
   Future<bool> setTrackOffset(TrackOffset offset) async {
     if (_disposed) return false;
+    // 自带纹理的核心没有 mpv 的 sub-delay/audio-delay：偏移由它自己记录与消费。
+    final backend = textureBackend;
+    if (backend != null) {
+      try {
+        if (offset.kind == TrackOffsetKind.subtitle) {
+          await backend.setSubtitleOffset(offset.milliseconds);
+        } else {
+          await backend.setAudioOffset(offset.milliseconds);
+        }
+        _rejectedMpvProperties = const [];
+        return true;
+      } catch (error) {
+        if (!_disposed) _lastEngineError = '$error';
+        return false;
+      }
+    }
     final platform = _player.platform;
     if (platform is! NativePlayer) {
       debugPrint(
@@ -912,6 +975,10 @@ class PlayerController extends ChangeNotifier {
 
   /// 最近一次播放的诊断快照（§23）。未开始播放时为 null。
   PlaybackDiagnostics? get diagnostics => _diagnostics;
+
+  /// 诊断里的引擎名：按**实际核心**报告，而不是写死 media-kit。
+  String get _diagnosticsEngine =>
+      textureBackend == null ? PlaybackEngine.mediaKit : PlaybackEngine.mdk;
 
   // ---------------------------------------------------------------- 字幕
 
@@ -1364,6 +1431,7 @@ class PlayerController extends ChangeNotifier {
     final builder =
         diagnosticsBuilder ??
         PlaybackDiagnosticsBuilder(
+          engine: _diagnosticsEngine,
           siteKey: siteKey,
           flag: flag,
           episodeName: episodeName,
@@ -1402,11 +1470,18 @@ class PlayerController extends ChangeNotifier {
         if (value > Duration.zero) completeLoad();
       }),
     );
+    final platform = _player.platform;
+    final mdk = platform is MdkPlatformPlayer ? platform : null;
     localSubscriptions.add(
-      _player.stream.position.listen((value) {
-        if (!openIssued || value <= Duration.zero) return;
-        firstFrame ??= stopwatch.elapsed;
-      }),
+      mdk != null
+          ? mdk.onRenderedVideoFrame.listen((_) {
+              if (openIssued) firstFrame ??= stopwatch.elapsed;
+            })
+          : _player.stream.position.listen((value) {
+              if (openIssued && value > Duration.zero) {
+                firstFrame ??= stopwatch.elapsed;
+              }
+            }),
     );
     localSubscriptions.add(
       _player.stream.playing.listen((value) {
@@ -1467,6 +1542,7 @@ class PlayerController extends ChangeNotifier {
           }),
         );
       }
+      if (mdk != null) openIssued = true;
       final nativeOpen = _player
           .open(
             Media(
@@ -1495,13 +1571,17 @@ class PlayerController extends ChangeNotifier {
             )
           : await _awaitLiveOpen(loadCompleter.future, timeout, cancellation);
 
-      if (awaitFirstFrame && firstFrame == null) {
+      if (awaitFirstFrame &&
+          firstFrame == null &&
+          (mdk == null || mdk.hasVideo)) {
         final deadline = stopwatch.elapsed + firstFrameTimeout;
         while (firstFrame == null &&
             stopwatch.elapsed < deadline &&
             (isCurrent == null || (!_disposed && isCurrent()))) {
           await Future<void>.delayed(const Duration(milliseconds: 25));
-          if (openIssued && _player.state.position > Duration.zero) {
+          if (mdk == null &&
+              openIssued &&
+              _player.state.position > Duration.zero) {
             firstFrame ??= stopwatch.elapsed;
           }
         }
@@ -1673,6 +1753,7 @@ class PlayerController extends ChangeNotifier {
       );
     }
     final builder = PlaybackDiagnosticsBuilder(
+      engine: _diagnosticsEngine,
       siteKey: siteKey,
       flag: flag,
       episodeName: episodeName,

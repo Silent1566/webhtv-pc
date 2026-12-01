@@ -677,6 +677,27 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      void expectRecommendationInsets() {
+        final reference = tester.getRect(key('recommendation-row-douban'));
+        for (final name in ['related', 'tmdb', 'douban', 'ai']) {
+          final heading = tester.getRect(key('recommendation-heading-$name'));
+          final row = key('recommendation-row-$name');
+          final rowRect = tester.getRect(row);
+          expect(heading.left, reference.left, reason: '$name 推荐标题应与其他推荐对齐');
+          expect(heading.right, reference.right, reason: '$name 推荐标题右侧缩进应一致');
+          expect(rowRect.left, reference.left, reason: '$name 推荐海报条左侧缩进应一致');
+          expect(rowRect.right, reference.right, reason: '$name 推荐海报条右侧缩进应一致');
+          final poster = find
+              .descendant(of: row, matching: find.byType(PosterImage))
+              .first;
+          final title = find
+              .descendant(of: row, matching: find.byType(Text))
+              .first;
+          expect(tester.getTopLeft(poster).dx, reference.left);
+          expect(tester.getTopLeft(title).dx, reference.left);
+        }
+      }
+
       const size = Size(1024, 640);
       await mount(
         tester,
@@ -716,6 +737,9 @@ void main() {
       }
       final sourcePanes = bodyPaneCount(find.byType(DetailPage));
       await _capture(tester, root, 'detail-sections-bottom');
+      await reveal('recommendation-heading-douban', .02);
+      await _capture(tester, root, 'recommendation-insets-source');
+      expectRecommendationInsets();
 
       // Cast -> person work opens the production pure TMDB route.
       await reveal('tmdb-person-8', .45);
@@ -723,14 +747,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(TmdbPersonPage), findsOneWidget);
       expect(key('tmdb-person-biography'), findsOneWidget);
+      await _capture(tester, root, 'detail-sections-person');
       expect(
         find.descendant(
           of: find.byType(AppBar),
           matching: find.byType(GlassPane),
         ),
-        findsOneWidget,
+        findsNothing,
+        reason: '人物页顶栏不应绘制玻璃底板',
       );
-      await _capture(tester, root, 'detail-sections-person');
       final personPanes = bodyPaneCount(find.byType(TmdbPersonPage));
       await reveal('tmdb-person-work-movie:94', .45);
       await tester.tap(key('tmdb-person-work-movie:94'));
@@ -740,6 +765,9 @@ void main() {
       final fallbackPanes = bodyPaneCount(find.byType(TmdbDetailPage));
       await reveal('recommendation-heading-ai', .1);
       await _capture(tester, root, 'detail-sections-tmdb');
+      await reveal('recommendation-heading-douban', .02);
+      await _capture(tester, root, 'recommendation-insets-tmdb');
+      expectRecommendationInsets();
 
       await tester.pumpWidget(const SizedBox.shrink());
       await mount(
@@ -947,8 +975,7 @@ void main() {
     _expectUnframed(find.text('没有搜索结果'));
   });
 
-  // 人物页正文自本轮起也去掉了页面级玻璃面：加载/失败两种状态都直接铺在
-  // 页面背景上，顶栏那个 GlassPane 属于外壳，不是正文。
+  // 人物页的正文与顶栏都直接铺在页面背景上，不额外绘制玻璃底板。
   testWidgets('person loading and failed bodies sit on the page backdrop', (
     tester,
   ) async {
@@ -973,8 +1000,8 @@ void main() {
         of: find.byType(AppBar),
         matching: find.byType(GlassPane),
       ),
-      findsOneWidget,
-      reason: '顶栏是小屋外壳，不是正文',
+      findsNothing,
+      reason: '人物页顶栏不应绘制玻璃底板',
     );
   });
 

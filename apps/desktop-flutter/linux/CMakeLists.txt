@@ -70,6 +70,11 @@ set_target_properties(${BINARY_NAME}
 )
 
 
+# Pin the MDK SDK (libmdk) that fvp links and deploys. This must run before the
+# plugin rules below: fvp's cmake/deps.cmake reads FVP_DEPS_URL/FVP_DEPS_SHA256
+# when its own CMakeLists is processed.
+include(mdk_sdk_config.cmake)
+
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
 include(flutter/generated_plugins.cmake)

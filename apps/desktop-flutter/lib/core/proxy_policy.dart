@@ -310,6 +310,7 @@ class ProxySession {
   /// 来源已在 Android 执行：未知类型的成功媒体 GET 可按内容补判清单。
   /// 仅影响有界清单检查，绝不授权地址或改变目标策略/传输映射。
   final bool inspectPlaylistContent;
+  bool observeEditedHlsTiming = false;
 
   /// 该会话已确立的来源（首次请求的目标 host:port），用于同源凭据传播。
   String? establishedOrigin;

@@ -28,6 +28,7 @@ import '../core/mpv_properties.dart';
 import '../core/osd_config.dart';
 import '../core/osd_diagnostics.dart';
 import '../core/osd_style.dart';
+import 'mdk_video.dart';
 import '../core/playback.dart';
 import '../core/playback_diagnostics.dart';
 import '../core/playback_error_gate.dart';
@@ -632,6 +633,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// 播放参数（缓冲/硬解/自动连播/失败回退/片头片尾开关/LUT）。
   PlayerOptions _options = const PlayerOptions.defaults();
 
+  /// 本页使用的播放核心。
+  ///
+  /// **只在进入页面时读一次**：核心不能在一次播放中途换掉（换引擎等于换掉整条
+  /// 播放链路），所以设置页改核心后要重新打开播放器才生效。同页内的控制器
+  /// 替换（直播/队列重开）继续用同一个核心。
+  PlayerCore _playerCore = PlayerCore.mpv;
+
   /// 拖动进度条与播放状态的衔接（见 [PlayerDragPauseGate]）。
   final PlayerDragPauseGate _dragPauseGate = PlayerDragPauseGate();
 
@@ -889,12 +897,15 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _subtitleStyle = widget.state.subtitleStyle;
     _osdStyle = widget.state.osdStyle;
     _options = widget.state.playerOptions;
+    _playerCore = _options.playbackCore;
     _skipSegments = widget.state.skipSegmentsFor(
       siteKey: _request.siteKey,
       vodId: _request.vodId,
     );
     _controller = PlayerController(
+      core: _playerCore,
       observedMediaFormatFor: widget.state.proxyObservedFormatFor,
+      observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
       initialVolume: widget.state.hasExplicitPlayerVolume
           ? widget.state.playerVolume
           : null,
@@ -1659,6 +1670,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// 4. [isPositionJump] 排除 seek 伪结束——点击/拖动进度条到未缓冲
   ///    位置时 mpv 会短暂走到末尾，这一帧与「自然播完」的数字完全一样。
   void _maybeAdvanceOnGenuineEnd() {
+    // **拒绝路径不写日志**：这个闸门挂在位置上报上（50ms 一次），而日志落盘
+    // 会拉起一个周期性 flush 定时器——实测它让播放器页的回归测试在销毁后仍留
+    // 下 pending timer（`A Timer is still pending`），同时把日志刷成每秒几十行。
+    // 拒绝本身是常态，只有「真的该连播」与「裁决不连播」才值得留一行。
     if (_advanceInFlight) return;
     if (_isLive || _isCatchup) return;
     if (!_progressReady) return;
@@ -1695,6 +1710,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         _isCatchup ||
         !_progressReady ||
         _sleepStoppedAtCompletion) {
+      widget.state.log.debug(
+        '连播闸门：二次检查拦截 progressReady=$_progressReady '
+        'sleepStopped=$_sleepStoppedAtCompletion',
+        scope: 'player',
+      );
       return;
     }
     if (_sleepTimer.shouldStopOnEpisodeEnd()) {
@@ -1721,15 +1741,24 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         (version) => version.sourceIndex == _request.episodeIndex,
       ),
     );
+    final episodeCount = groups?.length ?? episodes.length;
     final decision = decidePlaybackAdvance(
       repeat: _repeat,
       autoNext: _options.autoNext,
       currentIndex: groupIndex ?? _request.episodeIndex,
-      episodeCount: groups?.length ?? episodes.length,
+      episodeCount: episodeCount,
       genuineEnd: true,
     );
 
-    if (decision.action == PlaybackAdvanceAction.stop) return;
+    if (decision.action == PlaybackAdvanceAction.stop) {
+      widget.state.log.debug(
+        '连播闸门：裁决 stop currentIndex=${groupIndex ?? _request.episodeIndex} '
+        'episodeCount=$episodeCount repeat=${_repeat.name} '
+        'autoNext=${_options.autoNext} 说明=${episodeCount <= 1 ? '没有下一集可跳' : '到达末集或开关关闭'}',
+        scope: 'player',
+      );
+      return;
+    }
 
     _advanceInFlight = true;
     unawaited(
@@ -3966,7 +3995,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       final rate = previous.rate;
       previous.removeListener(_onControllerChanged);
       _controller = PlayerController(
+        core: _playerCore,
         observedMediaFormatFor: widget.state.proxyObservedFormatFor,
+        observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
         initialVolume: volume.volume,
         initialResumeVolume: volume.resumeVolume,
         onVolumeChanged: _rememberVolume,
@@ -5202,8 +5233,32 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     );
   }
 
+  /// 关键帧跳转依赖 mpv 的 `frame-back-step`/`keyframe` 命令，MDK 没有等价物。
   bool get _navigationAvailable =>
-      !_isLive && _controller.duration > Duration.zero;
+      _playerCore == PlayerCore.mpv &&
+      !_isLive &&
+      _controller.duration > Duration.zero;
+
+  /// 画面本体：MPV 走 media-kit 的 [Video]，MDK 走自己的纹理渲染。
+  Widget _buildVideoSurface() {
+    final backend = _controller.textureBackend;
+    if (backend != null) {
+      return MdkVideo(
+        player: _controller.player,
+        backend: backend,
+        fit: _videoFitMode.fit,
+        aspectRatio: _videoFitMode.aspectRatio,
+        subtitleViewConfiguration: _subtitleStyle.configuration,
+      );
+    }
+    return Video(
+      controller: _controller.videoController,
+      fit: _videoFitMode.fit,
+      aspectRatio: _videoFitMode.aspectRatio,
+      controls: NoVideoControls,
+      subtitleViewConfiguration: _subtitleStyle.configuration,
+    );
+  }
 
   Future<void> _seekToKeyframe({required bool forward}) async {
     if (!_navigationAvailable) return;
@@ -5397,16 +5452,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                             _openContextMenu(details.globalPosition),
                         child: Stack(
                           children: [
-                            Positioned.fill(
-                              child: Video(
-                                controller: _controller.videoController,
-                                fit: _videoFitMode.fit,
-                                aspectRatio: _videoFitMode.aspectRatio,
-                                controls: NoVideoControls,
-                                subtitleViewConfiguration:
-                                    _subtitleStyle.configuration,
-                              ),
-                            ),
+                            Positioned.fill(child: _buildVideoSurface()),
                             if (_episodeSwitchFrame case final frame?)
                               Positioned.fill(
                                 child: IgnorePointer(
@@ -7056,21 +7102,20 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
 
   void _bindGesturePlaybackStream() {
     unawaited(_gesturePlayingSubscription?.cancel());
-    _gesturePlayingSubscription = _controller
-        .videoController
-        .player
-        .stream
-        .playing
-        .listen((playing) {
-          _clearGesturePlaybackIntent();
-          if (_skippedProgress == null && !_sleepStoppedAtCompletion) return;
-          if (!playing) {
-            _completionPaused = true;
-          } else if (_completionPaused) {
-            _clearCompletionProgress();
-            _skipArmed = true;
-          }
-        });
+    // 直接读 [PlayerController.player]：MDK 核心没有 media-kit 的
+    // VideoController，但 stream 是同一套。
+    _gesturePlayingSubscription = _controller.player.stream.playing.listen((
+      playing,
+    ) {
+      _clearGesturePlaybackIntent();
+      if (_skippedProgress == null && !_sleepStoppedAtCompletion) return;
+      if (!playing) {
+        _completionPaused = true;
+      } else if (_completionPaused) {
+        _clearCompletionProgress();
+        _skipArmed = true;
+      }
+    });
   }
 
   /// 显式应用点击目标；仅在双击窗口内保留未获引擎确认的意图。
@@ -7123,7 +7168,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         !identical(controller, _controller)) {
       return;
     }
-    if (resume) {
+    if (resume && !controller.isCompleted) {
       _applyDragPausePlayback(controller.play());
     }
   }

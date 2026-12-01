@@ -62,7 +62,7 @@ void main() {
   });
 
   Future<void> pumpPage(WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1280, 1200);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -122,15 +122,14 @@ void main() {
     await pumpPage(tester);
     final toggle = find.byKey(_toggleKey);
     expect(toggle, findsOneWidget);
-    await tester.ensureVisible(toggle);
+    final control = find.descendant(of: toggle, matching: find.byType(Switch));
+    expect(control, findsOneWidget);
     for (final enabled in [true, false]) {
-      await tester.runAsync(() async {
-        await tester.tap(toggle);
-        // The real-zone store write queue must finish before reload.
-        await Future<void>.delayed(Duration.zero);
-        await expectPersisted(enabled);
-      });
-      await tester.pumpAndSettle();
+      expect(tester.getRect(control).top, greaterThanOrEqualTo(0));
+      await tester.tap(control);
+      await tester.pump();
+      await tester.runAsync(() async => expectPersisted(enabled));
+      await tester.pump();
       expect(state.playerOptions.audioNormalization, enabled);
       expect(tester.widget<SwitchListTile>(toggle).value, enabled);
       expect(state.playerOptions.audioPassthrough, isTrue);

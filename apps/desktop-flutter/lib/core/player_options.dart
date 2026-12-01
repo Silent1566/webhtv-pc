@@ -12,9 +12,12 @@ library;
 
 import 'mpv_properties.dart';
 import 'playback_open_policy.dart';
+import 'player_core.dart';
 import 'player_tracks.dart';
 import 'skip_plan.dart';
 import 'skip_segment_colors.dart';
+
+export 'player_core.dart';
 
 /// 失败回退阶梯。
 ///
@@ -144,6 +147,7 @@ enum PlayerDoubleClickAction {
 /// 播放器参数。
 class PlayerOptions {
   const PlayerOptions({
+    this.playbackCore = PlayerCore.mpv,
     this.hardwareDecoding = true,
     this.cache = true,
     this.showThumbnailPreview = false,
@@ -208,6 +212,8 @@ class PlayerOptions {
 
   /// 设置页与右键菜单提供的常用档位（区间内还允许手改成别的值，见 [normalized]）。
   static const List<double> longPressSpeedChoices = [2, 2.5, 3, 4];
+
+  final PlayerCore playbackCore;
 
   /// `hwdec=auto-safe`；关闭时 `no`。
   final bool hardwareDecoding;
@@ -394,6 +400,7 @@ class PlayerOptions {
         : defaultLongPressSpeed;
 
     return PlayerOptions(
+      playbackCore: playbackCore,
       hardwareDecoding: hardwareDecoding,
       cache: cache,
       showThumbnailPreview: showThumbnailPreview,
@@ -468,6 +475,7 @@ class PlayerOptions {
   };
 
   PlayerOptions copyWith({
+    PlayerCore? playbackCore,
     bool? hardwareDecoding,
     bool? cache,
     bool? showThumbnailPreview,
@@ -499,6 +507,7 @@ class PlayerOptions {
     int? audioOffsetMs,
     String? secondarySubtitleId,
   }) => PlayerOptions(
+    playbackCore: playbackCore ?? this.playbackCore,
     hardwareDecoding: hardwareDecoding ?? this.hardwareDecoding,
     cache: cache ?? this.cache,
     showThumbnailPreview: showThumbnailPreview ?? this.showThumbnailPreview,
@@ -534,6 +543,7 @@ class PlayerOptions {
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
+    'playbackCore': playbackCore.id,
     'hardwareDecoding': hardwareDecoding,
     'cache': cache,
     'showThumbnailPreview': showThumbnailPreview,
@@ -600,6 +610,7 @@ class PlayerOptions {
         (legacyOutro ? SkipKindBits.outro : 0);
 
     return PlayerOptions(
+      playbackCore: PlayerCore.fromId(map['playbackCore']),
       hardwareDecoding: boolOf('hardwareDecoding', true),
       cache: boolOf('cache', true),
       showThumbnailPreview: boolOf('showThumbnailPreview', false),
@@ -653,6 +664,7 @@ class PlayerOptions {
   @override
   bool operator ==(Object other) =>
       other is PlayerOptions &&
+      other.playbackCore == playbackCore &&
       other.hardwareDecoding == hardwareDecoding &&
       other.cache == cache &&
       other.showThumbnailPreview == showThumbnailPreview &&
@@ -684,6 +696,7 @@ class PlayerOptions {
 
   @override
   int get hashCode => Object.hashAll([
+    playbackCore,
     hardwareDecoding,
     cache,
     showThumbnailPreview,
@@ -716,7 +729,7 @@ class PlayerOptions {
 
   @override
   String toString() =>
-      'PlayerOptions(hwdec=$hardwareDecoding cache=$cache '
+      'PlayerOptions(core=${playbackCore.id} hwdec=$hardwareDecoding cache=$cache '
       'max=${demuxerMaxBytesMiB}MiB back=${demuxerMaxBackBytesMiB}MiB '
       'spdif=$audioPassthrough normalizer=$audioNormalization '
       'tone=${toneMapping.id} '

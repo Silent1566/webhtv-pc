@@ -12,8 +12,11 @@
 library;
 
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
@@ -22,10 +25,36 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
+import 'package:webhtv_pc/ui/desktop_window_frame.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
 
 import 'support/detail_test_seams.dart';
+import 'support/test_fonts.dart';
+
+Future<void> _captureViewport(
+  WidgetTester tester,
+  GlobalKey boundary,
+  String name,
+) async {
+  final directory = Platform.environment['DETAIL_HERO_VIEWPORT_CAPTURE'];
+  if (directory == null) return;
+  await tester.runAsync(() async {
+    final render =
+        boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final image = await render.toImage();
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      File('$directory/$name.png')
+        ..parent.createSync(recursive: true)
+        ..writeAsBytesSync(
+          bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+        );
+    } finally {
+      image.dispose();
+    }
+  });
+}
 
 TmdbDetailData _data() => const TmdbDetailData(
   title: '测试剧集',
@@ -152,6 +181,108 @@ void main() {
         await temp.delete(recursive: true);
       } catch (_) {}
     });
+
+    for (final brightness in Brightness.values) {
+      for (final size in [const Size(1280, 800), const Size(1024, 640)]) {
+        testWidgets(
+          'desktop detail retains bottom breathing room in ${brightness.name} at $size',
+          (tester) async {
+            tester.view.physicalSize = size;
+            tester.view.devicePixelRatio = 1;
+            addTearDown(tester.view.reset);
+            const channel = MethodChannel('window_manager');
+            tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+              channel,
+              (call) async => switch (call.method) {
+                'isFullScreen' || 'isMaximized' => false,
+                _ => null,
+              },
+            );
+            addTearDown(
+              () => tester.binding.defaultBinaryMessenger
+                  .setMockMethodCallHandler(channel, null),
+            );
+            await tester.runAsync(
+              () => loadFixtureFonts(cjkFamily: 'FixtureCJK'),
+            );
+            final theme = buildAppTheme(brightness);
+            final vod = Vod(
+              vodId: 'hero-caption',
+              vodName: '首屏留白回归样片',
+              vodPic: 'https://img.invalid/poster.jpg',
+              vodContent:
+                  '海报、片名、标签、简介和播放按钮应作为一组位于首屏下部。'
+                      '播放入口下方仍留出轮播安全区，不应被自绘标题栏挤到窗口边缘。' *
+                  3,
+              vodYear: '2026',
+              vodArea: '中国',
+              extra: const {'vod_lang': '汉语', 'vod_class': '剧情 / 冒险'},
+              vodPlayFrom: '线路一',
+              vodPlayUrl: r'第1集$https://media.invalid/1.m3u8',
+            );
+            state.seedDetailForTest(vod: vod);
+            final boundary = GlobalKey();
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: theme.copyWith(
+                  textTheme: theme.textTheme.apply(fontFamily: 'FixtureCJK'),
+                  primaryTextTheme: theme.primaryTextTheme.apply(
+                    fontFamily: 'FixtureCJK',
+                  ),
+                ),
+                builder: (_, child) => RepaintBoundary(
+                  key: boundary,
+                  child: DesktopWindowFrame(child: child!),
+                ),
+                home: DetailPage(state: state, vod: vod),
+              ),
+            );
+            await tester.pumpAndSettle();
+            final navigator = tester.element(find.byType(Navigator));
+            for (final fullscreen in [false, true, false]) {
+              if (fullscreen || find.byTooltip('最小化').evaluate().isEmpty) {
+                await tester.binding.defaultBinaryMessenger
+                    .handlePlatformMessage(
+                      channel.name,
+                      const StandardMethodCodec().encodeMethodCall(
+                        MethodCall('onEvent', {
+                          'eventName': fullscreen
+                              ? 'enter-full-screen'
+                              : 'leave-full-screen',
+                        }),
+                      ),
+                      (_) {},
+                    );
+                await tester.pumpAndSettle();
+              }
+              final mode = fullscreen ? 'fullscreen' : 'window';
+              await _captureViewport(
+                tester,
+                boundary,
+                '${brightness.name}-${size.width.toInt()}x${size.height.toInt()}-$mode',
+              );
+              final page = tester.getRect(find.byType(DetailPage));
+              final hero = tester.getRect(
+                find.byKey(const ValueKey('tmdb-detail-hero')),
+              );
+              final play = find.byKey(const ValueKey('detail-hero-play'));
+              expect(
+                hero.bottom,
+                closeTo(page.bottom, .1),
+                reason: 'Hero 必须以 Navigator 内容视口而非完整窗口高度定位',
+              );
+              expect(
+                page.bottom - tester.getRect(play).bottom,
+                greaterThanOrEqualTo(44),
+              );
+              expect(play.hitTestable(), findsOneWidget);
+              expect(tester.element(find.byType(Navigator)), same(navigator));
+              expect(tester.takeException(), isNull);
+            }
+          },
+        );
+      }
+    }
 
     testWidgets('实底 AppBar 与全幅 Hero', (tester) async {
       tester.view.physicalSize = const Size(1200, 900);
