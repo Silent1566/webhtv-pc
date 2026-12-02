@@ -146,7 +146,9 @@ class HomePosterCard extends StatelessWidget {
                         style: theme.textTheme.bodySmall?.copyWith(
                           fontSize: _captionSecondarySize,
                           height: _captionLineHeight,
-                          color: scheme.onSurfaceVariant,
+                          color: scheme.brightness == Brightness.light
+                              ? scheme.onSurface
+                              : scheme.onSurfaceVariant,
                         ),
                       ),
                     ],

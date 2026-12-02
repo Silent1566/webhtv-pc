@@ -7,6 +7,7 @@
 /// 也就不该为了测一张卡片把网络与配置拖进来。
 library;
 
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -17,6 +18,7 @@ import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/core/home_feed.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/storage.dart';
+import 'package:webhtv_pc/ui/backdrop_scrim.dart';
 import 'package:webhtv_pc/ui/home_cards.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
@@ -44,9 +46,11 @@ Future<void> _pumpCard(
   HomeItem item, {
   double width = 200,
   VoidCallback? onTap,
+  ThemeData? theme,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
       home: Scaffold(
         body: Center(
           child: HomePosterCard(
@@ -143,13 +147,186 @@ Future<void> _captureRail(
 
 void main() {
   const capturePath = String.fromEnvironment('HOME_CAPTION_CAPTURE');
+  const inkCapturePrefix = String.fromEnvironment('CARD_INK_CAPTURE_PREFIX');
   const captureFont = 'Noto Sans CJK SC';
-  if (capturePath.isNotEmpty) {
+  const inkCaptureFont = 'CardInkCJK';
+  if (capturePath.isNotEmpty || inkCapturePrefix.isNotEmpty) {
     setUpAll(() async {
       expectFontsAvailableOrSkip();
-      await loadFixtureFonts(cjkFamily: captureFont);
+      if (capturePath.isNotEmpty) {
+        await loadFixtureFonts(cjkFamily: captureFont);
+      }
+      if (inkCapturePrefix.isNotEmpty) {
+        await loadFixtureFonts(cjkFamily: inkCaptureFont);
+      }
     });
   }
+
+  for (final brightness in Brightness.values) {
+    testWidgets('card subtitle uses theme ink in ${brightness.name}', (
+      tester,
+    ) async {
+      final baseTheme = buildAppTheme(brightness);
+      final theme = capturePath.isEmpty
+          ? baseTheme
+          : baseTheme.copyWith(
+              textTheme: baseTheme.textTheme.apply(fontFamily: captureFont),
+            );
+      final item = _captionFixture().rails
+          .singleWhere((rail) => rail.kind == HomeRailKind.resume)
+          .items
+          .single;
+      await _pumpCard(tester, item, theme: theme);
+
+      final title = tester.widget<Text>(find.text(item.title));
+      final subtitle = tester.widget<Text>(find.text(item.reason));
+      expect(
+        subtitle.style?.color,
+        brightness == Brightness.light
+            ? theme.colorScheme.onSurface
+            : theme.colorScheme.onSurfaceVariant,
+      );
+      expect(title.style?.color, theme.colorScheme.onSurface);
+      expect(title.style?.fontSize, 13);
+      expect(title.style?.fontWeight, theme.textTheme.bodyMedium?.fontWeight);
+      expect(title.style?.height, 1.2);
+      expect(subtitle.style?.fontSize, 11);
+      expect(subtitle.style?.fontWeight, theme.textTheme.bodySmall?.fontWeight);
+      expect(subtitle.style?.height, 1.2);
+      expect(tester.getSize(find.byType(HomePosterCard)), const Size(200, 340));
+    });
+  }
+
+  testWidgets('card ink mixed-backdrop raster evidence', (tester) async {
+    tester.view.physicalSize = const Size(1024, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final captureKey = GlobalKey();
+    // Synthetic warm midtone image, not a reproduction of the user screenshot.
+    final background = await tester.runAsync(() async {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      const colors = [
+        Color(0xFF786B5F),
+        Color(0xFFA49481),
+        Color(0xFFC7AD91),
+        Color(0xFF71665B),
+      ];
+      for (var i = 0; i < colors.length; i++) {
+        canvas.drawRect(
+          Rect.fromLTWH(i * 256, 0, 256, 640),
+          Paint()..color = colors[i],
+        );
+      }
+      final picture = recorder.endRecording();
+      final image = await picture.toImage(1024, 640);
+      picture.dispose();
+      return image;
+    });
+    addTearDown(background!.dispose);
+    final resume = _captionFixture().rails.singleWhere(
+      (rail) => rail.kind == HomeRailKind.resume,
+    );
+    final rail = HomeRail(
+      kind: resume.kind,
+      title: resume.title,
+      seeAll: resume.seeAll,
+      items: [
+        resume.items.single,
+        for (final title in ['隐秘的角落', '谷雨', '千方狂花入梦来'])
+          _item(
+            kind: HomeItemKind.resume,
+            title: title,
+            reason: resume.items.single.reason,
+            progress: resume.items.single.progress,
+          ),
+      ],
+    );
+    List<double> rectOf(Finder finder) {
+      final rect = tester.getRect(finder);
+      return [rect.left, rect.top, rect.width, rect.height];
+    }
+
+    for (final brightness in Brightness.values) {
+      final theme = buildAppTheme(brightness);
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: captureKey,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: theme.copyWith(
+              textTheme: theme.textTheme.apply(fontFamily: inkCaptureFont),
+            ),
+            home: Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RawImage(image: background, fit: BoxFit.cover),
+                  const BackdropScrim(kind: BackdropScrimKind.page),
+                  // Crop the upper posters as in the reported scrolled rail.
+                  ClipRect(
+                    child: Transform.translate(
+                      offset: const Offset(0, -240),
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: HomeRailView(
+                          rail: rail,
+                          onTap: (_) {},
+                          onSeeAll: () {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await _captureRail(
+        tester,
+        captureKey,
+        '$inkCapturePrefix-${brightness.name}.png',
+      );
+      final cards = <Map<String, Object?>>[];
+      for (final item in rail.items) {
+        final card = find.ancestor(
+          of: find.text(item.title),
+          matching: find.byType(HomePosterCard),
+        );
+        final title = find.text(item.title);
+        final subtitle = find.descendant(
+          of: card,
+          matching: find.text(item.reason),
+        );
+        final subtitleStyle = tester.widget<Text>(subtitle).style!;
+        expect(tester.getSize(card), const Size(185.25, 317.875));
+        cards.add({
+          'card': rectOf(card),
+          'poster': rectOf(
+            find.descendant(
+              of: card,
+              matching: find.byKey(HomePosterCard.posterFrameKey),
+            ),
+          ),
+          'title': rectOf(title),
+          'subtitle': rectOf(subtitle),
+          'titleStyle': tester.widget<Text>(title).style.toString(),
+          'subtitleColor': subtitleStyle.color!.toARGB32(),
+          'subtitleStyleWithoutColor': subtitleStyle
+              .copyWith(color: Colors.transparent)
+              .toString(),
+        });
+      }
+      final geometry = jsonEncode({
+        'brightness': brightness.name,
+        'cards': cards,
+      });
+      debugPrint('CARD_INK_GEOMETRY $geometry', wrapWidth: 100000);
+    }
+  }, skip: inkCapturePrefix.isEmpty);
 
   for (final scale in [1.0, 1.5, 2.0]) {
     for (final kind in [HomeRailKind.resume, HomeRailKind.recommendTmdb]) {
