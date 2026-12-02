@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'common.dart';
-import 'glass_widgets.dart';
 import 'tokens.dart';
 
 /// 只覆盖入口的异步准备阶段；导航前 dismiss，所有退出路径 close。
@@ -102,9 +101,7 @@ class _ActionFeedback extends StatelessWidget {
         curve: AppMotion.ease,
         builder: (context, value, child) =>
             Opacity(opacity: value, child: child),
-        child: GlassPane(
-          borderRadius: AppRadius.mdAll,
-          blurBackdrop: false,
+        child: Padding(
           padding: const EdgeInsets.all(AppSpace.sm),
           child: reduced
               ? Icon(

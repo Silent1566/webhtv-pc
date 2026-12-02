@@ -14,6 +14,7 @@ import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/core/external_detail_meta.dart';
 import 'package:webhtv_pc/core/external_meta.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
+import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/meta_source.dart';
 import 'package:webhtv_pc/services/ai_completion_client.dart';
 import 'package:webhtv_pc/services/ai_content/ai_content_completion.dart';
@@ -50,6 +51,7 @@ import 'package:webhtv_pc/ui/search_page.dart';
 import 'package:webhtv_pc/ui/search_result_view.dart';
 import 'package:webhtv_pc/state/search_state.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
+import 'package:webhtv_pc/ui/tmdb_episode_detail.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_media.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
@@ -974,6 +976,103 @@ void main() {
     );
     _expectUnframed(find.text('没有搜索结果'));
   });
+
+  testWidgets(
+    'episode detail shows its backdrop around text, stills and guests',
+    (tester) async {
+      debugNetworkImageHttpClientProvider = () => _CaptureImageClient(artBytes);
+      await mount(
+        tester,
+        shell(const SizedBox.expand()),
+        size: const Size(1272, 752),
+      );
+      unawaited(
+        showTmdbEpisodeDetails(
+          tester.element(find.byType(Scaffold)),
+          card: const TmdbEpisodeCard(
+            seasonNumber: 1,
+            number: 2,
+            title: '早起的鸟儿们',
+          ),
+          sourceName: '第2集',
+          item: const TmdbItem(
+            tmdbId: 42,
+            mediaType: TmdbMediaType.tv,
+            title: '剧集',
+          ),
+          service: TmdbService(
+            config: () => const TmdbConfig(apiKey: 'fixture'),
+            client: MockClient(
+              (_) async => http.Response(
+                jsonEncode({
+                  'id': 102,
+                  'season_number': 1,
+                  'episode_number': 2,
+                  'name': '早起的鸟儿们',
+                  'overview': '一群早起的学生在球场上相遇，一起准备校队的第一场比赛。',
+                  'air_date': '2026-11-06',
+                  'runtime': 52,
+                  'vote_average': 8.5,
+                  'still_path': '/cover.png',
+                  'images': {
+                    'stills': [
+                      {'file_path': '/still.png', 'width': 1280, 'height': 720},
+                    ],
+                  },
+                  'guest_stars': [
+                    {'id': 88, 'name': '客串演员', 'profile_path': '/person.png'},
+                    {'id': 89, 'name': '暂无肖像'},
+                  ],
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await settleArt(tester);
+      await _capture(tester, root, 'episode-detail');
+
+      final page = find.byKey(const ValueKey('tmdb-episode-details'));
+      final toolbar = tester.widget<AppBar>(
+        find.descendant(of: page, matching: find.byType(AppBar)),
+      );
+      expect(toolbar.backgroundColor, Colors.transparent);
+      expect(toolbar.scrolledUnderElevation, 0);
+      expect(
+        find.descendant(of: page, matching: find.byType(GlassPane)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: page, matching: find.byType(Card)),
+        findsNothing,
+      );
+      for (final key in [
+        'tmdb-episode-cover',
+        'tmdb-episode-photo-0',
+        'tmdb-episode-person-88',
+        'tmdb-episode-person-89',
+      ]) {
+        final ink = find.byKey(ValueKey(key));
+        final image = tester.widget<PosterImage>(
+          find.descendant(of: ink, matching: find.byType(PosterImage)),
+        );
+        expect(image.background, isFalse, reason: key);
+        expect(
+          tester
+              .widget<Material>(
+                find.ancestor(of: ink, matching: find.byType(Material)).first,
+              )
+              .type,
+          MaterialType.transparency,
+          reason: key,
+        );
+      }
+      debugNetworkImageHttpClientProvider = null;
+    },
+  );
 
   // 人物页的正文与顶栏都直接铺在页面背景上，不额外绘制玻璃底板。
   testWidgets('person loading and failed bodies sit on the page backdrop', (

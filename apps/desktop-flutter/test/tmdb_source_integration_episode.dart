@@ -14,6 +14,7 @@ import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/core/tmdb_source_payload.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
+import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_episode_detail.dart';
 
@@ -252,7 +253,10 @@ void main() {
               'complete': ['episode:1:1'],
             })!
           : _payload;
-      if (scenario == 'failure') client.status = 500;
+      if (scenario == 'failure') {
+        client.status = 500;
+        config = const TmdbConfig(apiKey: 'key', apiBase: tmdbDefaultApiBase);
+      }
       final service = TmdbService(config: () => config, client: client);
       final boundary = GlobalKey();
       final theme = buildAppTheme(Brightness.dark);
@@ -344,6 +348,13 @@ void main() {
       } else {
         expect(find.text('来源单集简介：离线内嵌内容'), findsOneWidget);
         expect(find.text('来源单集视频'), findsOneWidget);
+        final thumbnail = tester.widget<PosterImage>(
+          find.descendant(
+            of: find.byKey(const ValueKey('tmdb-video-YouTube|dQw4w9WgXcQ')),
+            matching: find.byType(PosterImage),
+          ),
+        );
+        expect(thumbnail.background, isFalse);
         expect(client.requests.length, scenario == 'failure' ? 1 : 0);
       }
       final phase = Platform.environment['TMDB_SOURCE_MODAL_PHASE'] ?? '';
