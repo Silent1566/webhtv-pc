@@ -110,6 +110,7 @@ import '../core/site_group.dart';
 import '../core/site_injection.dart';
 import '../core/site_group_rules.dart';
 import '../core/site_order.dart';
+import '../core/search_site_scope.dart';
 import '../core/skip_segments.dart';
 import '../core/subtitle_provider.dart';
 import '../core/subtitle_settings.dart';
@@ -280,6 +281,9 @@ class SiteListItem {
 
   final Site site;
   final SiteAvailability availability;
+
+  bool get canSearch =>
+      site.searchable && (availability.available || availability.preparing);
 }
 
 /// 后台刷新一条配置的结局（只用于启动刷新的汇总统计）。
@@ -4406,6 +4410,11 @@ class AppState extends ChangeNotifier
     return true;
   }
 
+  /// 搜索范围选择器的站点目录：保留可搜索但暂不可用的站点供说明原因。
+  Iterable<SiteListItem> get searchSiteItems => siteItems.where(
+    (item) => item.site.searchable && !isSiteBlocked(item.site.key),
+  );
+
   /// 当前配置里可用于**搜索范围限定**的分组（按站点顺序去重）。
   ///
   /// 与结果页的分组筛选不同：范围选择发生在搜索**之前**，因此分组来源必须是
@@ -4413,11 +4422,7 @@ class AppState extends ChangeNotifier
   /// 上次结果里推导。只统计可搜索且未隐藏的站点。
   List<String> get searchScopeGroups {
     final seen = <String>[];
-    for (final item in siteItems) {
-      if (!item.site.searchable) continue;
-      // 被屏蔽站点不参与搜索：只剩屏蔽站点才存在的分组不该留在范围选择里，
-      // 否则用户会选中一个「一个站点都不会发请求」的范围。
-      if (isSiteBlocked(item.site.key)) continue;
+    for (final item in searchSiteItems) {
       for (final group in siteGroupsOf(
         item.site.name,
         rules: siteGroupSettings.enabledRules,
@@ -7664,8 +7669,8 @@ class AppState extends ChangeNotifier
   /// - 取消后不再投递任何结果（含在途结果），只保留取消前已发布的快照；
   /// - 结果按配置中的站点顺序稳定排序，重复搜索不改变顺序。
   ///
-  /// [siteKey] / [group] 限定搜索范围（对齐上游 SearchFragment 的
-  /// 「全部 / 当前站点 / 某分组」）：范围外的站点**既不参与也不算跳过**。
+  /// [siteKey] / [group] 与可复用 [scope] 限定搜索范围；分组沿用站点名提取规则，
+  /// 并与显式站点集合及既有范围取交集。范围外站点既不参与也不计入跳过统计。
   ///
   /// [quick] 对齐上游「快速搜索」（安卓 searchContent(sites, keyword, true)）：
   /// 站点声明了 quickSearch 时请求带上 quick=true，由站点侧少翻页/少解析。
@@ -7674,6 +7679,7 @@ class AppState extends ChangeNotifier
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
@@ -7682,12 +7688,15 @@ class AppState extends ChangeNotifier
     final runId = ++_searchRunId;
     final concurrency = maxConcurrency ?? searchThread;
     final scopeSiteKey = siteKey?.trim() ?? '';
-    final scopeGroup = group?.trim() ?? '';
+    final scopeGroup = scope?.group ?? '';
+    final legacyGroup = group?.trim() ?? '';
     // 被屏蔽的站点不进「范围」：它们不发起请求，也不该被统计成「跳过」——
     // 对用户来说它们已经不在列表里（与安卓 SiteBlockSetting.filter 同口径）。
     final allItems = [
       for (final item in siteItems)
         if (_inSearchScope(item.site, scopeSiteKey, scopeGroup) &&
+            _inSearchScope(item.site, '', legacyGroup) &&
+            (scope?.includes(item.site.key) ?? true) &&
             !isSiteBlocked(item.site.key))
           item,
     ];
@@ -7696,11 +7705,7 @@ class AppState extends ChangeNotifier
         if (item.availability.preparing) item.site.key,
     };
     var sites = allItems
-        .where(
-          (item) =>
-              (item.availability.available || item.availability.preparing) &&
-              item.site.searchable,
-        )
+        .where((item) => item.canSearch)
         .map((item) => item.site)
         .toList();
     // Phase 9 P1-3：健康排序只影响搜索顺序，不改变配置本身。
@@ -7718,7 +7723,8 @@ class AppState extends ChangeNotifier
       keyword: keyword,
       results: const [],
       siteKey: scopeSiteKey,
-      group: scopeGroup,
+      group: legacyGroup.isNotEmpty ? legacyGroup : scopeGroup,
+      siteKeys: scope?.siteKeys,
       skippedUnsupported: allItems
           .where(
             (item) =>
@@ -7983,7 +7989,10 @@ class AppState extends ChangeNotifier
   /// 站点是否落在本次搜索范围内（空条件 = 不限定）。
   bool _inSearchScope(Site site, String siteKey, String group) {
     if (siteKey.isNotEmpty && site.key != siteKey) return false;
-    if (group.isNotEmpty && !siteInGroup(site.name, group)) return false;
+    if (group.isNotEmpty &&
+        !siteInGroup(site.name, group, rules: siteGroupSettings.enabledRules)) {
+      return false;
+    }
     return true;
   }
 

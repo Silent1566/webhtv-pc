@@ -24,6 +24,8 @@ import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/app_error.dart';
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
+import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
@@ -187,7 +189,8 @@ class _TestAppState extends AppState with ExternalMetaOff {
   }
 
   @override
-  MultiSiteSearchOutcome? get activeSearch => _searchOutcome ?? super.activeSearch;
+  MultiSiteSearchOutcome? get activeSearch =>
+      _searchOutcome ?? super.activeSearch;
 
   @override
   Future<PlaybackLines> swapProbe({
@@ -216,6 +219,17 @@ class _TestAppState extends AppState with ExternalMetaOff {
   @override
   Site? get selectedSite => _fakeSite;
 
+  @override
+  Iterable<SiteListItem> get searchSiteItems => [
+    SiteListItem(
+      site: _fakeSite,
+      availability: const SiteAvailability(
+        available: true,
+        runtimeName: 'test',
+      ),
+    ),
+  ];
+
   /// 详情请求置空：用例以 `widget.vod` 的线路（空）为事实来源，不依赖站源详情。
   @override
   Future<void> loadDetail(
@@ -241,27 +255,33 @@ class _TestAppState extends AppState with ExternalMetaOff {
     throw AppError(AppErrorKind.siteCancelled, '测试：不真的解析播放地址');
   }
 
-  /// 换源浮层打开就会搜一次；真搜索会在 fake-async 区里留下悬空计时器。
+  /// 换源提交走 fake-async，记住关键词并发布一个新的流式批次。
   @override
   Future<MultiSiteSearchOutcome> searchAll(
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
   }) async {
     searchedKeywords.add(keyword);
     final installed = _searchOutcome;
-    if (installed != null) {
-      notifyListeners();
-      return installed;
-    }
-    return MultiSiteSearchOutcome(
-      runId: 1,
+    final outcome = MultiSiteSearchOutcome(
+      runId: (installed?.runId ?? 0) + 1,
       keyword: keyword,
-      results: const [],
+      results: [
+        for (final entry in installed?.results ?? const <SiteSearchEntry>[])
+          if (scope == null || scope.includes(entry.siteKey)) entry,
+      ],
+      siteKey: siteKey ?? '',
+      group: group ?? scope?.group ?? '',
+      siteKeys: scope?.siteKeys,
     )..finished = true;
+    _searchOutcome = outcome;
+    notifyListeners();
+    return outcome;
   }
 }
 
@@ -275,6 +295,7 @@ Site _plainSite() => Site(
   name: '普通站',
   type: 1,
   api: 'http://plain.example/api.php/provide/vod',
+  searchable: true,
 );
 
 /// 本片在源站没有任何剧集地址：`vod_play_url` 为空 → 一条线路都解析不出。
@@ -375,13 +396,12 @@ void main() {
   ///
   /// `navSource: false` 是本用例的前提：站点不是导航源，`loadForVod` 本身**不**
   /// 带全季聚合，聚合只能由详情页在无线路模式下显式触发。
-  Future<void> loadTmdb(TmdbState tmdb) =>
-      tmdb.loadForVod(
-        _noLineVod(),
-        siteKey: 'plain-site',
-        siteName: '普通站',
-        navSource: false,
-      );
+  Future<void> loadTmdb(TmdbState tmdb) => tmdb.loadForVod(
+    _noLineVod(),
+    siteKey: 'plain-site',
+    siteName: '普通站',
+    navSource: false,
+  );
 
   Future<void> pumpDetail(WidgetTester tester, AppState state) async {
     tester.view.physicalSize = const Size(1400, 2400);
@@ -391,7 +411,9 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
     await tester.pumpWidget(
-      MaterialApp(home: DetailPage(state: state, vod: _noLineVod())),
+      MaterialApp(
+        home: DetailPage(state: state, vod: _noLineVod()),
+      ),
     );
     await tester.pump();
   }
@@ -417,11 +439,7 @@ void main() {
 
     final cards = _episodeCards(_cardPrefix);
     await _revealInViewport(tester, cards);
-    expect(
-      cards,
-      findsNWidgets(5),
-      reason: 'TMDB 全集 S1(3)+S2(2)=5 张',
-    );
+    expect(cards, findsNWidgets(5), reason: 'TMDB 全集 S1(3)+S2(2)=5 张');
     // 命名空间隔离：导航源与既有线路卡片都不能出现在这条路径上。
     expect(_episodeCards('tmdb-episode-card-nav-'), findsNothing);
     expect(_episodeCards('tmdb-episode-card-线路'), findsNothing);
@@ -436,27 +454,21 @@ void main() {
   testWidgets('无线路模式会逐季请求 seasonEpisodes，S2 卡片用 TMDB 真实集名', (tester) async {
     await loadTmdb(plainTmdb);
     // 前置：装配阶段绝不会去拉 S2 的集——所以 S2 的请求只能来自无线路模式。
-    expect(
-      plainClient.seasonRequests[2],
-      isNull,
-      reason: '前置：非导航源装配阶段不碰非当前季',
-    );
+    expect(plainClient.seasonRequests[2], isNull, reason: '前置：非导航源装配阶段不碰非当前季');
     expect(plainTmdb.episodesBySeason, isEmpty);
 
     await pumpDetail(tester, plainState);
     await pumpUntil(tester, () => plainTmdb.episodesBySeason.length >= 2);
 
     // 逐季真发请求：两季各一次。
-    expect(
-      plainClient.seasonRequests,
-      {1: 1, 2: 1},
-      reason: '无线路模式必须逐季拉全季集元数据',
-    );
-    expect(
-      plainTmdb.episodesBySeason.keys.toSet(),
-      {1, 2},
-      reason: '聚合结果覆盖全部两季',
-    );
+    expect(plainClient.seasonRequests, {
+      1: 1,
+      2: 1,
+    }, reason: '无线路模式必须逐季拉全季集元数据');
+    expect(plainTmdb.episodesBySeason.keys.toSet(), {
+      1,
+      2,
+    }, reason: '聚合结果覆盖全部两季');
 
     final cards = _episodeCards(_cardPrefix);
     await _revealInViewport(tester, cards);
@@ -492,16 +504,8 @@ void main() {
 
     // 选集区在 hero 之下、懒构建：先滚下去把它建出来。
     await _scrollUntilBuilt(tester, find.byType(LoadingBlock));
-    expect(
-      find.byType(LoadingBlock),
-      findsWidgets,
-      reason: '聚合未落地时只转圈',
-    );
-    expect(
-      find.textContaining('没有可播放的剧集'),
-      findsNothing,
-      reason: '不得先闪一帧假空态',
-    );
+    expect(find.byType(LoadingBlock), findsWidgets, reason: '聚合未落地时只转圈');
+    expect(find.textContaining('没有可播放的剧集'), findsNothing, reason: '不得先闪一帧假空态');
     expect(
       find.byKey(const ValueKey('detail-no-line-swap')),
       findsNothing,
@@ -534,10 +538,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byKey(const ValueKey('no-line-swap')), findsOneWidget);
     expect(find.text('需要换源播放'), findsOneWidget);
-    expect(
-      find.text('当前站点没有可播放的线路（该影片的剧集地址为空）。'),
-      findsOneWidget,
-    );
+    expect(find.text('当前站点没有可播放的线路（该影片的剧集地址为空）。'), findsOneWidget);
     expect(find.text('知道了'), findsWidgets);
     expect(find.text('换源'), findsWidgets);
     // 不得复用导航源的 key，也不得出现「导航源」字样。
@@ -593,11 +594,15 @@ void main() {
     expect(find.byKey(const ValueKey('no-line-swap')), findsNothing);
     // 换源浮层出现 = `_openSourceSwap()` 真的被调用（说明框 → 换源入口的接线）。
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(plainState.searchedKeywords, isEmpty);
     expect(
-      plainState.searchedKeywords,
-      ['无线路剧'],
-      reason: '浮层用本页片名发起换源搜索',
+      find.byKey(const ValueKey('source-swap-awaiting-search')),
+      findsOneWidget,
     );
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
+    expect(plainState.searchedKeywords, ['无线路剧']);
+    expect(plainState.activeSearch?.siteKeys, {'plain-site'});
     expect(plainState.playedTargets, isEmpty, reason: '换源不是播放');
   });
 
@@ -630,9 +635,7 @@ void main() {
       lines: [
         VodPlayLine(
           flag: 'ext',
-          episodes: [
-            VodEpisode(name: '换源第1集', url: 'http://swap.example/e1'),
-          ],
+          episodes: [VodEpisode(name: '换源第1集', url: 'http://swap.example/e1')],
         ),
       ],
     );
@@ -646,6 +649,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(unmatchedState.searchedKeywords, isEmpty);
+    expect(
+      find.byKey(const ValueKey('source-swap-awaiting-search')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
     expect(unmatchedState.searchedKeywords, ['无线路剧']);
   });
 }

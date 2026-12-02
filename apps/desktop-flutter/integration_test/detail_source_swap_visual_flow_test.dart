@@ -72,6 +72,9 @@ Future<void> capture(
   Finder? boundaryFinder,
   double pixelRatio = 1.0,
 }) async {
+  if (!const bool.fromEnvironment('SOURCE_SWAP_CAPTURE', defaultValue: false)) {
+    return;
+  }
   final anchor = boundaryFinder ?? find.byKey(_visualRoot);
   expect(
     anchor,
@@ -199,8 +202,8 @@ class SwapSiteClient extends http.BaseClient {
   /// 详情请求的 ids 参数（供断言「播放定向到哪个站点」时复用）。
   final List<String> detailIds = [];
 
-  /// 搜索请求的 wd 参数。
-  final List<String> searchKeywords = [];
+  /// 实际到达 HTTP 客户端的搜索请求。
+  final List<({String keyword, String path})> searchRequests = [];
 
   static Map<String, Object?> _searchPayload(String vodId) => {
     'page': 1,
@@ -208,12 +211,7 @@ class SwapSiteClient extends http.BaseClient {
     'limit': 20,
     'total': 1,
     'list': [
-      {
-        'vod_id': vodId,
-        'vod_name': '换源目标影片',
-        'vod_pic': '',
-        'vod_remarks': '',
-      },
+      {'vod_id': vodId, 'vod_name': '换源目标影片', 'vod_pic': '', 'vod_remarks': ''},
     ],
   };
 
@@ -239,7 +237,7 @@ class SwapSiteClient extends http.BaseClient {
     final keyword = query['wd'];
     Map<String, Object?> payload;
     if (keyword != null) {
-      searchKeywords.add(keyword);
+      searchRequests.add((keyword: keyword, path: path));
       if (path.contains('/a/')) {
         payload = _searchPayload('a-1');
       } else if (path.contains('/b/')) {
@@ -255,15 +253,13 @@ class SwapSiteClient extends http.BaseClient {
         payload = _detailPayload(
           vodId: 'a-1',
           flag: 'sa',
-          playUrl:
-              '换源A第1集\$http://127.0.0.1:1/media/a1.mp4#换源A第2集\$http://127.0.0.1:1/media/a2.mp4',
+          playUrl: '换源A第1集\$http://127.0.0.1:1/media/a1.mp4#换源A第2集\$http://127.0.0.1:1/media/a2.mp4',
         );
       } else if (id == 'b-1') {
         payload = _detailPayload(
           vodId: 'b-1',
           flag: 'sb',
-          playUrl:
-              '换源B第1集\$http://127.0.0.1:1/media/b1.mp4#换源B第2集\$http://127.0.0.1:1/media/b2.mp4#换源B第3集\$http://127.0.0.1:1/media/b3.mp4',
+          playUrl: '换源B第1集\$http://127.0.0.1:1/media/b1.mp4#换源B第2集\$http://127.0.0.1:1/media/b2.mp4#换源B第3集\$http://127.0.0.1:1/media/b3.mp4',
         );
       } else {
         // 主站详情失败：错误条是换源 CTA 的入口，这里必须真的失败。
@@ -297,9 +293,8 @@ Future<AppState> bootAppState(
   await state.bootstrap();
   if (acceptUsageBoundary) {
     // 不预写这个标记，首屏的使用边界提示会盖住窗口底部，截图内容不完整。
-    File(
-      '${paths.configDir}${Platform.pathSeparator}usage-boundary-accepted',
-    ).writeAsStringSync(DateTime.now().toIso8601String());
+    File('${paths.configDir}${Platform.pathSeparator}usage-boundary-accepted')
+        .writeAsStringSync(DateTime.now().toIso8601String());
   }
   final imported = await state.importConfig(_configJson);
   if (!imported) {
@@ -396,30 +391,109 @@ void main() {
       findsOneWidget,
       reason: '主站详情失败后错误条上必须有换源 CTA',
     );
+    // ---- frame 2：换源浮层待搜索，只有显式提交才访问站点。
+    await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      client.searchRequests,
+      isEmpty,
+      reason: 'Opening the sheet must not search',
+    );
+    expect(
+      find.byKey(const ValueKey('source-swap-awaiting-search')),
+      findsOneWidget,
+    );
     await capture(
       tester,
-      relativePath: '.impeccable/review/detail-swap-1-error-cta.png',
+      relativePath: '.local/source-swap-review/group-idle-after.png',
+      pixelRatio: 2.0,
+    );
+    await tester.tap(find.byKey(const ValueKey('source-swap-sites')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('search-site-group')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('search-site-group-采')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      find.byKey(const ValueKey('search-site-check-ui-swap-a')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('search-site-check-ui-swap-b')),
+      findsOneWidget,
+    );
+    await capture(
+      tester,
+      relativePath: '.local/source-swap-review/group-picker-after.png',
+      pixelRatio: 2.0,
+    );
+    await tester.tap(find.byKey(const ValueKey('search-site-apply')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      client.searchRequests,
+      isEmpty,
+      reason: 'Applying a site scope must not search',
     );
 
-    // ---- frame 2：换源浮层已打开，显示搜索结果候选行
-    await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
+    // This fixture uses a fresh database, so the first search cannot hit cache.
+    const keyword = '换源目标影片';
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    final rowA = find.byKey(const ValueKey('source-swap-row-ui-swap-a-a-1'));
+    final rowB = find.byKey(const ValueKey('source-swap-row-ui-swap-b-b-1'));
     await pumpUntil(
       tester,
-      () => find
-          .byKey(const ValueKey('source-swap-row-ui-swap-b-b-1'))
-          .evaluate()
-          .isNotEmpty,
+      () => state.activeSearch?.finished == true && rowB.evaluate().isNotEmpty,
     );
+    expect(state.activeSearch?.keyword, keyword);
+    expect(state.activeSearch?.finished, isTrue);
+    expect(client.searchRequests.map((request) => request.path), ['/api/b/']);
+    expect(client.searchRequests.map((request) => request.keyword), [keyword]);
+    expect(rowA, findsNothing);
+    expect(rowB, findsOneWidget);
+    final bOnlyRun = state.activeSearch!.runId;
+
+    await tester.tap(find.byKey(const ValueKey('source-swap-sites')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('search-site-all')));
+    await pumpFrames(tester, times: 2);
+    await tester.tap(find.byKey(const ValueKey('search-site-apply')));
+    await pumpFrames(tester, times: 4);
+    expect(client.searchRequests, hasLength(1));
+    expect(rowB, findsOneWidget);
     expect(
-      find.byKey(const ValueKey('source-swap-row-ui-swap-a-a-1')),
+      find.byKey(const ValueKey('source-swap-next-search-scope')),
       findsOneWidget,
-      reason: '浮层应搜到换源站A的候选',
     );
-    expect(
-      find.byKey(const ValueKey('source-swap-row-ui-swap-b-b-1')),
-      findsOneWidget,
-      reason: '浮层应搜到换源站B的候选',
+    await capture(
+      tester,
+      relativePath: '.local/source-swap-review/group-next-search-after.png',
+      pixelRatio: 2.0,
     );
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpUntil(
+      tester,
+      () =>
+          state.activeSearch?.runId != bOnlyRun &&
+          state.activeSearch?.finished == true &&
+          rowA.evaluate().isNotEmpty &&
+          rowB.evaluate().isNotEmpty,
+    );
+    final allSearch = state.activeSearch!;
+    expect(allSearch.runId, isNot(bOnlyRun));
+    expect(allSearch.keyword, keyword);
+    expect(allSearch.finished, isTrue);
+    expect(allSearch.siteKeys, {'ui-swap-a', 'ui-swap-b'});
+    expect(allSearch.entryOf('ui-swap-b')?.fromCache, isTrue);
+    expect(client.searchRequests.map((request) => request.path), [
+      '/api/b/',
+      '/api/a/',
+    ]);
+    expect(client.searchRequests.map((request) => request.keyword), [
+      keyword,
+      keyword,
+    ]);
+    expect(rowA, findsOneWidget);
+    expect(rowB, findsOneWidget);
     await pumpFrames(tester, times: 8);
     // 护栏：浮层宽度取 min(窗口宽 - 2*32, 1120)，1440 窗口下 = 1120。旧实现被
     // Material bottomSheet 的默认 constraints 封顶 640 —— 这条断言就是新旧分界。
@@ -440,13 +514,6 @@ void main() {
     expect(posterSize.width, 140);
     expect(posterSize.height, 190);
     expectInsideVisualRoot('source-swap-sheet');
-    await capture(
-      tester,
-      relativePath: '.impeccable/review/detail-swap-2-sheet-search.png',
-      // pixelRatio 是真实光栅化参数：截图以 2x 光栅化，图内文字更清楚；
-      // 宽度护栏已由上面 getSize 断言守住（不靠 PNG 尺寸兼职）。
-      pixelRatio: 2.0,
-    );
 
     // ---- frame 3：勾选两个候选并解析完成（行尾「N 集」+「并入 N 条线路」）
     await tester.tap(
@@ -458,10 +525,7 @@ void main() {
     );
     await pumpFrames(tester, times: 4);
     await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
-    await pumpUntil(
-      tester,
-      () => find.text('并入 2 条线路').evaluate().isNotEmpty,
-    );
+    await pumpUntil(tester, () => find.text('并入 2 条线路').evaluate().isNotEmpty);
     expect(find.textContaining('2 集'), findsWidgets, reason: 'A 站解析出 2 集');
     expect(find.textContaining('3 集'), findsWidgets, reason: 'B 站解析出 3 集');
     // 同一组护栏：第二张浮层图也必须是宽浮层、也必须有候选行海报。
@@ -476,12 +540,6 @@ void main() {
       reason: '解析完成后的候选行仍必须渲染海报 widget',
     );
     expectInsideVisualRoot('source-swap-sheet');
-    await capture(
-      tester,
-      relativePath: '.impeccable/review/detail-swap-3-probed.png',
-      pixelRatio: 2.0,
-    );
-
     // 第二次点同一个按钮 = 并入，浮层关闭。
     await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
     await pumpFrames(tester, times: 16);
@@ -511,11 +569,6 @@ void main() {
       findsOneWidget,
       reason: '有外部线路时必须给出「清空外部线路」入口',
     );
-    await capture(
-      tester,
-      relativePath: '.impeccable/review/detail-swap-4-merged-lines.png',
-    );
-
     expect(tester.takeException(), isNull);
   });
 
@@ -555,10 +608,7 @@ void main() {
           // 本文件 frame 1/5/6 三例均实测通过。
           builder: (context, child) => Stack(
             fit: StackFit.expand,
-            children: [
-              child ?? const SizedBox.shrink(),
-              const ToastHost(),
-            ],
+            children: [child ?? const SizedBox.shrink(), const ToastHost()],
           ),
           home: AppShell(state: state, startup: const StartupArguments()),
         ),
@@ -586,6 +636,26 @@ void main() {
 
     // 换源：只并 B 站（3 集，集数最多 → 并入后被自动选中）。
     await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      client.searchRequests,
+      isEmpty,
+      reason: 'Opening the sheet must not search',
+    );
+    await tester.tap(find.byKey(const ValueKey('source-swap-sites')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('search-site-clear')));
+    await pumpFrames(tester, times: 2);
+    await tester.tap(find.byKey(const ValueKey('search-site-all')));
+    await pumpFrames(tester, times: 2);
+    await tester.tap(find.byKey(const ValueKey('search-site-apply')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      client.searchRequests,
+      isEmpty,
+      reason: 'Changing site selection must not search',
+    );
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
     await pumpUntil(
       tester,
       () => find
@@ -598,10 +668,7 @@ void main() {
     );
     await pumpFrames(tester, times: 4);
     await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
-    await pumpUntil(
-      tester,
-      () => find.text('并入 1 条线路').evaluate().isNotEmpty,
-    );
+    await pumpUntil(tester, () => find.text('并入 1 条线路').evaluate().isNotEmpty);
     await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
     await pumpFrames(tester, times: 16);
 
@@ -616,16 +683,8 @@ void main() {
     expect(episodeCard, findsOneWidget, reason: '外部线路的第一集卡片应在页面上');
     await tester.tap(episodeCard);
     await pumpFrames(tester, times: 16);
-    expect(
-      find.byType(PlayerPage),
-      findsOneWidget,
-      reason: '点外部线路的集应真的进入播放器',
-    );
-    expect(
-      state.selectedSite?.key,
-      'ui-main',
-      reason: '播放外部线路不得切换全局站源',
-    );
+    expect(find.byType(PlayerPage), findsOneWidget, reason: '点外部线路的集应真的进入播放器');
+    expect(state.selectedSite?.key, 'ui-main', reason: '播放外部线路不得切换全局站源');
     expect(
       client.detailIds.contains('b-1'),
       isTrue,
@@ -643,22 +702,16 @@ void main() {
     navigator.pop(); // DetailPage
     await pumpFrames(tester, times: 20);
     expect(find.byType(AppShell), findsOneWidget, reason: '应回到外壳');
-    expect(
-      find.text('站点：主站[盘]'),
-      findsOneWidget,
-      reason: '播放外部线路后全局当前站源仍是主站',
-    );
+    expect(find.text('站点：主站[盘]'), findsOneWidget, reason: '播放外部线路后全局当前站源仍是主站');
     await capture(
       tester,
-      relativePath: '.impeccable/review/detail-swap-5-shell-site-unchanged.png',
+      relativePath: '.local/source-swap-review/detail-swap-5-shell-site-unchanged-after.png',
     );
 
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('frame 6：点集数卡片播放失败 → 确认换源对话框（由真实 _play 失败触发）', (
-    tester,
-  ) async {
+  testWidgets('frame 6：点集数卡片播放失败 → 确认换源对话框（由真实 _play 失败触发）', (tester) async {
     final temp = Directory.systemTemp.createTempSync('webhtv-swap-failed');
     addTearDown(() {
       try {
@@ -800,12 +853,15 @@ void main() {
     expectInsideVisualRoot('detail-playback-failed');
     await capture(
       tester,
-      relativePath: '.impeccable/review/detail-swap-6-playback-failed.png',
+      relativePath:
+          '.local/source-swap-review/detail-swap-6-playback-failed-after.png',
       pixelRatio: 2.0,
     );
 
     // 关掉对话框后：仍停在这部影片的原线路上，没有被静默切走或并入外部线路。
-    await tester.tap(find.byKey(const ValueKey('detail-playback-failed-dismiss')));
+    await tester.tap(
+      find.byKey(const ValueKey('detail-playback-failed-dismiss')),
+    );
     await pumpFrames(tester, times: 12);
     expect(
       find.byKey(const ValueKey('detail-playback-failed')),
@@ -832,11 +888,7 @@ void main() {
       findsNothing,
       reason: '失败后不得把线路偷偷换成外部站点',
     );
-    expect(
-      state.selectedSite?.key,
-      'ui-main',
-      reason: '播放失败不得改动全局站源',
-    );
+    expect(state.selectedSite?.key, 'ui-main', reason: '播放失败不得改动全局站源');
 
     expect(tester.takeException(), isNull);
   });

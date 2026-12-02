@@ -708,7 +708,7 @@ Future<_Capture> _glowShootSheet(
             keyword: '沙丘',
             searchListenable: notifier,
             outcomeOf: () => null,
-            onSearch: (_) async {},
+            onSearch: (_, _) async {},
             onProbe: (_) async => throw UnimplementedError(),
           ),
         ),

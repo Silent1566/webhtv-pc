@@ -21,6 +21,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/ui_preferences_store.dart';
 import 'package:webhtv_pc/state/app_state.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
 
 import 'support/concurrency_probe.dart';
 import 'support/test_fixture_server.dart';
@@ -79,8 +80,7 @@ void main() {
   String okApi() => '${server.baseUrl}/api/type1/';
 
   /// 慢站点：`/api/slow` 按 `delay` 秒延迟后再返回。
-  String slowApi(double seconds) =>
-      '${server.baseUrl}/api/slow?delay=$seconds';
+  String slowApi(double seconds) => '${server.baseUrl}/api/slow?delay=$seconds';
 
   /// 取一个确定已关闭的本机端口，用来制造真实的连接失败。
   Future<int> deadPort() async {
@@ -104,11 +104,11 @@ void main() {
 
       final outcome = await state.searchAll('样本', maxConcurrency: 2);
 
-      expect(
-        outcome.results.map((entry) => entry.siteKey).toList(),
-        ['s-a', 's-b', 's-c'],
-        reason: '并发完成顺序不得改变结果的配置顺序',
-      );
+      expect(outcome.results.map((entry) => entry.siteKey).toList(), [
+        's-a',
+        's-b',
+        's-c',
+      ], reason: '并发完成顺序不得改变结果的配置顺序');
       expect(outcome.finished, isTrue);
       expect(outcome.keyword, '样本');
       expect(outcome.succeededCount, 2);
@@ -125,9 +125,7 @@ void main() {
 
       final outcome = await state.searchAll('样本', maxConcurrency: 3);
 
-      final byKey = {
-        for (final entry in outcome.results) entry.siteKey: entry,
-      };
+      final byKey = {for (final entry in outcome.results) entry.siteKey: entry};
       expect(byKey.keys, containsAll(['s-a', 's-fail', 's-b']));
       // 成功站点有结果。
       expect(byKey['s-a']!.succeeded, isTrue);
@@ -151,11 +149,7 @@ void main() {
         final outcome = await state.searchAll('样本', maxConcurrency: 2);
 
         expect(outcome.succeededCount, 2);
-        expect(
-          probe.maxInFlight,
-          2,
-          reason: '两个站点必须同时在途；峰值=1 说明被串行化',
-        );
+        expect(probe.maxInFlight, 2, reason: '两个站点必须同时在途；峰值=1 说明被串行化');
       } finally {
         await probe.stop();
       }
@@ -172,11 +166,9 @@ void main() {
 
       expect(outcome.skippedNotSearchable, 1);
       expect(outcome.skippedUnsupported, 1);
-      expect(
-        outcome.results.map((entry) => entry.siteKey).toList(),
-        ['s-ok'],
-        reason: '只有可搜索且运行时可用的站点才参与',
-      );
+      expect(outcome.results.map((entry) => entry.siteKey).toList(), [
+        's-ok',
+      ], reason: '只有可搜索且运行时可用的站点才参与');
     });
   });
 
@@ -201,11 +193,7 @@ void main() {
 
       expect(outcome.cancelled, isTrue);
       expect(outcome.finished, isTrue);
-      expect(
-        outcome.results,
-        isEmpty,
-        reason: '取消后即便请求刚好返回也不得投递结果（§14.1）',
-      );
+      expect(outcome.results, isEmpty, reason: '取消后即便请求刚好返回也不得投递结果（§14.1）');
     });
 
     test('新查询取代旧批次：旧批次结果不再投递', () async {
@@ -233,7 +221,10 @@ void main() {
     });
 
     test('取消只影响当前批次，之后可以正常发起新搜索', () async {
-      await importSites([siteOf('s-slow', slowApi(1.0)), siteOf('s-fast', okApi())]);
+      await importSites([
+        siteOf('s-slow', slowApi(1.0)),
+        siteOf('s-fast', okApi()),
+      ]);
 
       final first = state.searchAll('第一次', maxConcurrency: 1);
       await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -295,6 +286,25 @@ void main() {
       expect(outcome.scoped, isTrue);
     });
 
+    test('新旧分组约束冲突时取交集且不发出请求', () async {
+      await importSites([
+        siteOf('disk-site', okApi())..['name'] = '盘站[盘]',
+        siteOf('api-site', okApi())..['name'] = '采站[采]',
+      ]);
+      server.captured.clear();
+
+      final outcome = await state.searchAll(
+        '样本',
+        group: '盘',
+        scope: SearchSiteScope.only({'disk-site', 'api-site'}, group: '采'),
+      );
+
+      expect(outcome.results, isEmpty);
+      expect(outcome.totalSites, 0);
+      expect(outcome.group, '盘');
+      expect(server.captured, isEmpty);
+    });
+
     test('范围内的不可用站点仍计入 skippedUnsupported', () async {
       await importSites([
         siteOf('s-a', okApi())..['name'] = '甲站[盘]',
@@ -307,6 +317,63 @@ void main() {
 
       expect(outcome.results.map((e) => e.siteKey), ['s-a']);
       expect(outcome.skippedUnsupported, 1, reason: '同分组内不可用站点要如实计数');
+    });
+
+    test('多站点范围仅搜索显式选择的站点且不可被外部修改', () async {
+      await importSites([
+        siteOf('s-a', okApi()),
+        siteOf('s-b', okApi()),
+        siteOf('s-c', okApi()),
+      ]);
+      final selectedSiteKeys = [' s-b ', 'missing', 's-b', ''];
+      final scope = SearchSiteScope.only(selectedSiteKeys);
+      selectedSiteKeys.clear();
+
+      final outcome = await state.searchAll('样本', scope: scope);
+
+      expect(outcome.results.map((entry) => entry.siteKey), ['s-b']);
+      expect(outcome.siteKeys, {'s-b', 'missing'});
+      expect(outcome.totalSites, 1);
+      expect(outcome.skippedUnsupported, 0);
+      expect(outcome.skippedNotSearchable, 0);
+      expect(outcome.scoped, isTrue);
+      expect(() => outcome.siteKeys!.add('s-a'), throwsUnsupportedError);
+    });
+
+    test('明确没有勾选站点时完成空批次而不触发全站搜索', () async {
+      await importSites([siteOf('s-a', okApi()), siteOf('s-b', okApi())]);
+
+      final outcome = await state.searchAll(
+        '样本',
+        scope: SearchSiteScope.only(const <String>[]),
+      );
+
+      expect(outcome.siteKeys, isEmpty);
+      expect(outcome.totalSites, 0);
+      expect(outcome.results, isEmpty);
+      expect(outcome.skippedUnsupported, 0);
+      expect(outcome.skippedNotSearchable, 0);
+      expect(outcome.finished, isTrue);
+      expect(outcome.scoped, isTrue);
+    });
+
+    test('新范围与旧单站点范围取交集', () async {
+      await importSites([
+        siteOf('s-a', okApi()),
+        siteOf('s-b', okApi()),
+        siteOf('s-c', okApi()),
+      ]);
+
+      final outcome = await state.searchAll(
+        '样本',
+        siteKey: 's-a',
+        scope: SearchSiteScope.only({'s-a', 's-b'}),
+      );
+
+      expect(outcome.results.map((entry) => entry.siteKey), ['s-a']);
+      expect(outcome.siteKey, 's-a');
+      expect(outcome.siteKeys, {'s-a', 's-b'});
+      expect(outcome.scoped, isTrue);
     });
 
     test('范围不限定时 siteKey/group 为空且不计入范围', () async {
@@ -346,10 +413,7 @@ void main() {
         '&repeatAfterFirst=$repeatAfterFirst';
 
     test('翻页追加条目、推进页码、保留原顺序', () async {
-      await importSites([
-        siteOf('s-a', pagedApi()),
-        siteOf('s-b', pagedApi()),
-      ]);
+      await importSites([siteOf('s-a', pagedApi()), siteOf('s-b', pagedApi())]);
       final outcome = await state.searchAll('样本', maxConcurrency: 2);
       expect(outcome.entryOf('s-a')!.itemCount, greaterThan(0));
       expect(outcome.entryOf('s-a')!.page, 1);
@@ -363,11 +427,10 @@ void main() {
       expect(entry.page, 2);
       expect(entry.itemCount, greaterThan(before), reason: '条目应追加');
       expect(entry.loadingMore, isFalse);
-      expect(
-        outcome.results.map((e) => e.siteKey),
-        ['s-a', 's-b'],
-        reason: '翻页不得改变站点顺序',
-      );
+      expect(outcome.results.map((e) => e.siteKey), [
+        's-a',
+        's-b',
+      ], reason: '翻页不得改变站点顺序');
     });
 
     test('页内容与已见过的重复时判该站点耗尽且不追加', () async {
@@ -484,12 +547,12 @@ void main() {
       addTearDown(cached.dispose);
       await cached.bootstrap();
       expect(
-        await cached.importConfig(jsonEncode({
-          'name': '分页缓存测试',
-          'sites': [
-            siteOf('s-a', pagedApi()),
-          ],
-        })),
+        await cached.importConfig(
+          jsonEncode({
+            'name': '分页缓存测试',
+            'sites': [siteOf('s-a', pagedApi())],
+          }),
+        ),
         isTrue,
       );
 
@@ -514,11 +577,9 @@ void main() {
       final again = await cached.searchAll('分页');
       final replayed = again.entryOf('s-a')!;
       expect(replayed.fromCache, isTrue, reason: '应命中缓存');
-      expect(
-        replayed.result!.list.map((v) => v.vodId),
-        ['paged-1'],
-        reason: '缓存里必须是第 1 页内容，不能被分页写入污染',
-      );
+      expect(replayed.result!.list.map((v) => v.vodId), [
+        'paged-1',
+      ], reason: '缓存里必须是第 1 页内容，不能被分页写入污染');
     });
   });
 
@@ -593,9 +654,7 @@ void main() {
 
       final outcome = await state.searchAll('样本', maxConcurrency: 3);
 
-      final byKey = {
-        for (final entry in outcome.results) entry.siteKey: entry,
-      };
+      final byKey = {for (final entry in outcome.results) entry.siteKey: entry};
       expect(byKey['s-a']!.groups, ['盘']);
       expect(byKey['s-b']!.groups, ['采']);
       expect(byKey['s-c']!.groups, isEmpty);

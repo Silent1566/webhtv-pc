@@ -110,7 +110,10 @@ void main() {
     );
   }
 
-  Future<void> pumpDetail(WidgetTester tester, {required int episodeCount}) async {
+  Future<void> pumpDetail(
+    WidgetTester tester, {
+    required int episodeCount,
+  }) async {
     // PlayerPage 会在自动续播时被 push，媒体通道必须先 mock（见文件头注释）。
     installMediaKitMocks(tester);
     installWindowManagerMocks(tester);
@@ -128,7 +131,10 @@ void main() {
         home: Stack(
           fit: StackFit.expand,
           children: [
-            DetailPage(state: state, vod: detailVod(count: episodeCount)),
+            DetailPage(
+              state: state,
+              vod: detailVod(count: episodeCount),
+            ),
             const ToastHost(),
           ],
         ),
@@ -166,9 +172,7 @@ void main() {
 
   /// 点失败确认框里的「换源」，浮层应当升起。
   Future<void> openSwapSheet(WidgetTester tester) async {
-    await tester.tap(
-      find.byKey(const ValueKey('detail-playback-failed-swap')),
-    );
+    await tester.tap(find.byKey(const ValueKey('detail-playback-failed-swap')));
     await pumpFrames(tester);
     expect(
       find.byKey(const ValueKey('source-swap-sheet')),
@@ -185,6 +189,8 @@ void main() {
     WidgetTester tester, {
     required String expectedCountLabel,
   }) async {
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
     expect(
       find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
       findsOneWidget,
@@ -226,8 +232,7 @@ void main() {
   testWidgets('换源目标比原线路短时，续播落在外部线路第 1 集并提示回退', (tester) async {
     // 外部线路只有 2 集，比原线路的 5 集短。旧实现里 `best` 会留在这条已经
     // 证明播不通的原线路上（原线路 5 集 >= 外部 2 集），续播等于白换。
-    siteClient.vodPlayUrl =
-        '换源第01集\$http://127.0.0.1:1/media/s1.mp4#换源第02集\$http://127.0.0.1:1/media/s2.mp4';
+    siteClient.vodPlayUrl = '换源第01集\$http://127.0.0.1:1/media/s1.mp4#换源第02集\$http://127.0.0.1:1/media/s2.mp4';
 
     await prepare(tester);
     await pumpDetail(tester, episodeCount: 5);
@@ -238,27 +243,15 @@ void main() {
     await commitSwap(tester, expectedCountLabel: '2 集');
 
     final request = playedPage(tester).request;
-    expect(
-      request.siteKey,
-      'ui-swap',
-      reason: '续播必须落在新并入的外部线路上，不能回刚失败的原线路',
-    );
-    expect(
-      request.episodeName,
-      '换源第01集',
-      reason: '外部线路没有同一集号，按约定回退到它的第 1 集',
-    );
+    expect(request.siteKey, 'ui-swap', reason: '续播必须落在新并入的外部线路上，不能回刚失败的原线路');
+    expect(request.episodeName, '换源第01集', reason: '外部线路没有同一集号，按约定回退到它的第 1 集');
     expect(request.episodeTarget, 'http://127.0.0.1:1/media/s1.mp4');
     expect(
       toastText('已从第 1 集开始播放'),
       findsWidgets,
       reason: '回退必须告诉用户为什么没接着看第 5 集',
     );
-    expect(
-      toastText('只有 2 集'),
-      findsWidgets,
-      reason: '提示要带上目标线路的实际集数',
-    );
+    expect(toastText('只有 2 集'), findsWidgets, reason: '提示要带上目标线路的实际集数');
   });
 
   testWidgets('外部线路前面多一条预告时，按集号而不是下标定位到第 2 集', (tester) async {
@@ -287,11 +280,7 @@ void main() {
       reason: '定位按集号：旧下标 1 在新线路上是换源第01集（错），预告还把它整体挪了一位',
     );
     expect(request.episodeTarget, 'http://127.0.0.1:1/media/e02.mp4');
-    expect(
-      toastText('已从第 1 集开始播放'),
-      findsNothing,
-      reason: '命中了同一集就不该提示回退',
-    );
+    expect(toastText('已从第 1 集开始播放'), findsNothing, reason: '命中了同一集就不该提示回退');
   });
 }
 

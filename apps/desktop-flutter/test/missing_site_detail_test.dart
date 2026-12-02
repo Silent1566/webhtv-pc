@@ -266,9 +266,45 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
       expect(
+        find.byKey(const ValueKey('source-swap-awaiting-search')),
+        findsOneWidget,
+        reason: '浮层打开时只显示待搜索状态',
+      );
+      expect(
+        requests.where((uri) => uri.queryParameters['wd'] == _title),
+        isEmpty,
+        reason: '打开浮层不搜索',
+      );
+      expect(find.text('站点详情'), findsNothing);
+
+      final previousRunId = state.activeSearch?.runId;
+      await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+      for (var i = 0; i < 40; i++) {
+        final outcome = state.activeSearch;
+        if (outcome != null &&
+            outcome.runId != previousRunId &&
+            outcome.keyword == _title &&
+            outcome.finished) {
+          break;
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        state.activeSearch?.runId,
+        isNot(previousRunId),
+        reason: '用户提交后必须创建新的搜索批次',
+      );
+      expect(state.activeSearch?.keyword, _title);
+      expect(state.activeSearch?.finished, isTrue);
+      expect(
         requests.any((uri) => uri.queryParameters['wd'] == _title),
         isTrue,
       );
+      expect(
+        find.byKey(const ValueKey('source-swap-awaiting-search')),
+        findsNothing,
+      );
+      expect(find.text('站点详情'), findsNothing);
       expect(
         requests.where((uri) => uri.queryParameters.containsKey('play')),
         isEmpty,
