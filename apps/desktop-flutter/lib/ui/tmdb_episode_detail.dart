@@ -13,7 +13,6 @@ import '../core/tmdb_source_payload.dart';
 import 'tmdb_widgets.dart' show TmdbVideoTile;
 import '../services/tmdb_service.dart';
 import '../state/detail_recommendation_state.dart';
-import 'glass_widgets.dart';
 import 'shell_navigation.dart';
 import 'poster_image.dart';
 import 'tmdb_detail_page.dart';
@@ -624,12 +623,9 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
             key: const ValueKey('tmdb-episode-details'),
             appBar: AppBar(
               backgroundColor: Colors.transparent,
-              flexibleSpace: const IgnorePointer(
-                child: GlassPane(
-                  borderRadius: BorderRadius.zero,
-                  child: SizedBox.expand(),
-                ),
-              ),
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
               leading: IconButton(
                 key: const ValueKey('tmdb-episode-close'),
                 autofocus: true,
@@ -651,8 +647,7 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
                     AppSpace.lg,
                     AppSpace.lg + ShellNavigationPage.bottomInsetOf(context),
                   ),
-                  child: GlassPane(
-                    blurBackdrop: false,
+                  child: Padding(
                     padding: const EdgeInsets.all(AppSpace.md),
                     child: Material(
                       type: MaterialType.transparency,
@@ -722,8 +717,9 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
                                 for (final person in _guests)
                                   SizedBox(
                                     width: 140,
-                                    child: Card(
-                                      margin: EdgeInsets.zero,
+                                    child: Material(
+                                      type: MaterialType.transparency,
+                                      borderRadius: AppRadius.lgAll,
                                       clipBehavior: Clip.antiAlias,
                                       child: _MediaFocusFrame(
                                         focusKey: ValueKey(
@@ -744,6 +740,7 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
                                                   aspectRatio: 2 / 3,
                                                   child: PosterImage(
                                                     url: person.profileUrl,
+                                                    background: false,
                                                   ),
                                                 ),
                                                 const SizedBox(height: 8),
@@ -804,7 +801,7 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
   }) => ClipRRect(
     borderRadius: BorderRadius.circular(8),
     child: Material(
-      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      type: MaterialType.transparency,
       child: Tooltip(
         message: label,
         child: _MediaFocusFrame(
@@ -815,7 +812,7 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
             child: Semantics(
               button: true,
               label: label,
-              child: PosterImage(url: url, fit: BoxFit.cover),
+              child: PosterImage(url: url, background: false),
             ),
           ),
         ),
