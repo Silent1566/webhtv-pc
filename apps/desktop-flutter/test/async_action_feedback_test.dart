@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,75 @@ import 'package:webhtv_pc/ui/theme.dart';
 const ValueKey<String> _feedbackKey = ValueKey('async-action-feedback');
 
 void main() {
+  for (final brightness in Brightness.values) {
+    for (final reduced in [false, true]) {
+      testWidgets('等待反馈不涂改指示器外的背景：$brightness reduced=$reduced', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(240, 160);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        const frameKey = ValueKey('feedback-frame');
+        const homeKey = ValueKey('feedback-owner');
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(brightness),
+            debugShowCheckedModeBanner: false,
+            home: const SizedBox.expand(key: homeKey),
+            builder: (context, child) => RepaintBoundary(
+              key: frameKey,
+              child: MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(disableAnimations: reduced),
+                child: child!,
+              ),
+            ),
+          ),
+        );
+        final action = AsyncActionFeedback.begin(
+          tester.element(find.byKey(homeKey)),
+          '正在准备播放',
+        )!;
+        addTearDown(action.close);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        final indicator = reduced
+            ? find.byIcon(Icons.hourglass_top_rounded)
+            : find.byType(CircularProgressIndicator);
+        final bounds = tester.getRect(indicator).inflate(2);
+        await tester.runAsync(() async {
+          final image = await captureImage(
+            tester.element(find.byKey(frameKey)),
+          );
+          try {
+            final pixels = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            var painted = 0;
+            for (var y = 0; y < image.height; y++) {
+              for (var x = 0; x < image.width; x++) {
+                if (pixels.getUint8((y * image.width + x) * 4 + 3) == 0) {
+                  continue;
+                }
+                expect(
+                  bounds.contains(Offset(x + 0.5, y + 0.5)),
+                  isTrue,
+                  reason: '指示器外的像素 ($x, $y) 应当透明',
+                );
+                painted++;
+              }
+            }
+            expect(painted, greaterThan(0), reason: '指示器须可见');
+          } finally {
+            image.dispose();
+          }
+        });
+        action.close();
+        await tester.pump();
+      });
+    }
+  }
+
   for (final size in [
     const Size(800, 600),
     const Size(1200, 800),
@@ -62,7 +132,7 @@ void main() {
   }
 
   for (final brightness in Brightness.values) {
-    testWidgets('等待反馈只有一个转圈与玻璃边，不显示文字：$brightness', (tester) async {
+    testWidgets('等待反馈只有一个转圈，不显示文字：$brightness', (tester) async {
       AsyncActionFeedback? action;
       await tester.pumpWidget(
         MaterialApp(
@@ -102,7 +172,7 @@ void main() {
       expect(
         tester.getSize(panel),
         const Size(52, 52),
-        reason: '玻璃只给 36px 指示器留出 8px 边距，不撑满整屏',
+        reason: '36px 指示器保留 8px 透明边距，不撑满整屏',
       );
       final semantics = tester.ensureSemantics();
       expect(tester.getSemantics(panel).label, '正在准备播放', reason: '不上屏也要能被屏读出来');

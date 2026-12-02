@@ -715,7 +715,7 @@ class TmdbVideoTile extends StatelessWidget {
               height: 168 * 9 / 16,
               child: ClipRRect(
                 borderRadius: AppRadius.smAll,
-                child: PosterImage(url: video.thumbnailUrl),
+                child: PosterImage(url: video.thumbnailUrl, background: false),
               ),
             ),
             const SizedBox(width: 12),

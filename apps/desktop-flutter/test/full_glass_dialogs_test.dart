@@ -405,9 +405,7 @@ void main() {
     );
   }
 
-  testWidgets('transient feedback and toasts are bounded glass surfaces', (
-    tester,
-  ) async {
+  testWidgets('only toasts use glass during loading feedback', (tester) async {
     AsyncActionFeedback? feedback;
     addTearDown(() => feedback?.close());
     addTearDown(toastCenter.dismissAll);
@@ -436,11 +434,14 @@ void main() {
     final error = toastCenter.show('播放失败', kind: ToastKind.error);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 240));
-    for (final key in [
-      'async-action-feedback',
-      'app-toast-$info',
-      'app-toast-$error',
-    ]) {
+    final feedbackPanel = find.byKey(const ValueKey('async-action-feedback'));
+    expect(feedbackPanel, findsOneWidget);
+    expect(
+      find.descendant(of: feedbackPanel, matching: find.byType(GlassSurface)),
+      findsNothing,
+      reason: '加载提示只保留指示器；通知仍使用玻璃面板',
+    );
+    for (final key in ['app-toast-$info', 'app-toast-$error']) {
       final panel = find.descendant(
         of: find.byKey(ValueKey(key)),
         matching: find.byType(GlassSurface),
