@@ -32,10 +32,15 @@ class BackdropScrim extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final surface = Theme.of(context).colorScheme.surface;
+    final scheme = Theme.of(context).colorScheme;
+    final surface = scheme.surface;
     final alphas = switch (kind) {
       BackdropScrimKind.hero => const [0.42, 0.40, 0.78, 1.0],
+      BackdropScrimKind.page when scheme.brightness == Brightness.light =>
+        const [0.30, 0.34, 0.74, 0.84],
       BackdropScrimKind.page => const [0.62, 0.66, 0.74, 0.84],
+      BackdropScrimKind.toolbar when scheme.brightness == Brightness.light =>
+        const [0.50, 0.42, 0.0, 0.0],
       BackdropScrimKind.toolbar => const [0.18, 0.08, 0.0, 0.0],
     };
     return DecoratedBox(

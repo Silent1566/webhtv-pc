@@ -28,13 +28,14 @@ Future<void> pumpBackdrop(
   int index = 0,
   bool disableAnimations = false,
   bool settle = true,
+  Brightness brightness = Brightness.dark,
 }) async {
   tester.view.physicalSize = const Size(1280, 800);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
-      theme: buildAppTheme(Brightness.dark),
+      theme: buildAppTheme(brightness),
       home: Builder(
         builder: (context) => MediaQuery(
           data: MediaQuery.of(context)
@@ -53,6 +54,53 @@ String posterUrl(WidgetTester tester) =>
     tester.widget<PosterImage>(find.byType(PosterImage)).url ?? '';
 
 void main() {
+  testWidgets('亮色只调浅上半部固定遮罩，底部保持原配方', (tester) async {
+    await pumpBackdrop(tester, [
+      item('A', backdrop: 'http://127.0.0.1:1/a.jpg'),
+    ], brightness: Brightness.light);
+    final finder = find.byType(BackdropScrim);
+    expect(finder, findsOneWidget);
+    expect(tester.widget<BackdropScrim>(finder).kind, BackdropScrimKind.page);
+    final box =
+        tester
+                .widget<DecoratedBox>(
+                  find.descendant(
+                    of: finder,
+                    matching: find.byType(DecoratedBox),
+                  ),
+                )
+                .decoration
+            as BoxDecoration;
+    final gradient = box.gradient! as LinearGradient;
+    expect(
+      gradient.colors.map((color) => color.a).toList(),
+      orderedEquals([0.30, 0.34, 0.74, 0.84]),
+    );
+    expect(gradient.stops, [0, 0.45, 0.78, 1]);
+  });
+
+  testWidgets('暗色仍使用原页面遮罩，不采用亮色配方', (tester) async {
+    await pumpBackdrop(tester, [
+      item('A', backdrop: 'http://127.0.0.1:1/a.jpg'),
+    ]);
+    final scrim = find.byType(BackdropScrim);
+    expect(scrim, findsOneWidget);
+    final decoration =
+        tester
+                .widget<DecoratedBox>(
+                  find.descendant(
+                    of: scrim,
+                    matching: find.byType(DecoratedBox),
+                  ),
+                )
+                .decoration
+            as BoxDecoration;
+    expect(
+      (decoration.gradient! as LinearGradient).colors.map((color) => color.a),
+      orderedEquals([0.62, 0.66, 0.74, 0.84]),
+    );
+  });
+
   testWidgets('有 16:9 背景图：铺满可用区域 + cover/顶部对齐 + 页面级遮罩', (tester) async {
     await pumpBackdrop(tester, [
       item(
