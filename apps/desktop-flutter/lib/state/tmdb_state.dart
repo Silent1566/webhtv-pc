@@ -385,14 +385,10 @@ class TmdbState extends ChangeNotifier {
   /// 与 [episodeCardsForLine] 的区别：季度过滤会先缩小集列表，卡片必须与
   /// **实际渲染的集**一一对应，否则会出现「卡片比集多」的补集假象。
   ///
-  /// `sourceIndices` 是每集在**原始线路**中的下标。传进来的 `episodes` 往往是
-  /// 过滤过、甚至倒序过的子集，拿子集下标推断集号会让缺号集的编号整体前移，
-  /// 因此调用方应把它一并传下来。
   List<TmdbEpisodeCard> episodeCardsForEpisodes(
     List<VodEpisode> episodes, {
     int? seasonNumber,
     bool includeMetadata = true,
-    List<int>? sourceIndices,
   }) {
     // 线路隔离（`04` §4.3）：非当前线路不得套用当前季度的集元数据，
     // 否则会把别的线路的剧照/集标题贴到这条线路上（跨线路串图）。
@@ -403,7 +399,6 @@ class TmdbState extends ChangeNotifier {
       sourceNames: episodes.map((episode) => episode.name).toList(),
       metadataByNumber: metadata,
       seasonNumber: seasonNumber ?? _selectedSeason,
-      sourceIndices: sourceIndices,
       // 不再按顺序把 `photoUrls`（本剧的零散剧照/背景）摊到每一集：那张图
       // 不是该集剧照，贴上去等于把「无关剧照」标成集专属画面。缺图交给
       // UI 回退到**本剧海报**（`PosterImage.fallbackUrl`），语义才是诚实的。
