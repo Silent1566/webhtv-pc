@@ -31,6 +31,8 @@ class MediaJournal {
   final opened = <String>[];
   final openedHeaders = <Map<String, String>>[];
   final failed = <String>{};
+  final durationOnly = <String>{};
+  int stops = 0;
   final gates = <String, Completer<void>>{};
   final failureMessages = <String, String>{};
 }
@@ -75,6 +77,11 @@ class MediaIO extends PlatformPlayer {
       throw StateError(message);
     }
     if (failed.contains(media.uri)) throw StateError('404 missing channel');
+    if (journal.durationOnly.contains(media.uri)) {
+      state = state.copyWith(duration: const Duration(minutes: 10));
+      if (!disposed) original.durationController.add(state.duration);
+      return;
+    }
     progress(1);
   }
 
@@ -84,6 +91,11 @@ class MediaIO extends PlatformPlayer {
   Future<void> play() async => progress(state.position.inSeconds);
   @override
   Future<void> pause() async {}
+  @override
+  Future<void> stop() async {
+    journal.stops++;
+  }
+
   @override
   Future<void> setVolume(double volume) async {
     state = state.copyWith(volume: volume);
@@ -113,6 +125,7 @@ Future<MediaIO> mount(
   Set<String> failed = const {},
   GlobalKey? capture,
   ThemeData? theme,
+  MediaJournal? journalOverride,
 }) async {
   await tester.runAsync(page.state.bootstrap);
   tester.view.physicalSize = size;
@@ -124,7 +137,7 @@ Future<MediaIO> mount(
   installMediaKitMocks(tester);
   installWindowManagerMocks(tester);
   MediaIO? media;
-  final journal = MediaJournal()..failed.addAll(failed);
+  final journal = (journalOverride ?? MediaJournal())..failed.addAll(failed);
   final seen = <Player>{};
   var active = true;
   addTearDown(() => active = false);
@@ -179,15 +192,18 @@ bool _focusWithin(WidgetTester tester, Finder target) {
   return inside;
 }
 
-Future<void> _capturePlayer(WidgetTester tester, GlobalKey key, String name) async {
+Future<void> _capturePlayer(
+  WidgetTester tester,
+  GlobalKey key,
+  String name,
+) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(key));
   await tester.runAsync(() async {
     final image = await boundary.toImage();
     final png = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();
-    await File(
-      '../../.local/ui-quality-sweep/$name.png',
-    ).writeAsBytes(png!.buffer.asUint8List());
+    await File('../../.local/ui-quality-sweep/$name.png')
+        .writeAsBytes(png!.buffer.asUint8List());
   });
 }
 
@@ -561,7 +577,11 @@ void main() {
     expect(clock, findsOneWidget);
     expect(chooser.hitTestable(), findsOneWidget);
     if (capture != null) {
-      await _capturePlayer(tester, capture, 'playback-clock/$_liveClockCapture');
+      await _capturePlayer(
+        tester,
+        capture,
+        'playback-clock/$_liveClockCapture',
+      );
     }
 
     final clockRect = tester.getRect(clock);

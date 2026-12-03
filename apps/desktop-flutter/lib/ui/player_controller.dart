@@ -2009,6 +2009,17 @@ class PlayerController extends ChangeNotifier {
   Future<void> setRate(double value) => _player.setRate(value.clamp(0.25, 4.0));
   Future<void> stop() => _player.stop();
 
+  Future<void> cancelPendingOpen() async {
+    final cancellation = _liveOpenCancellation;
+    if (cancellation != null && !cancellation.isCompleted) {
+      cancellation.complete();
+    }
+    _nativeOpenTimer?.cancel();
+    _nativeOpenTimer = null;
+    cancelPendingRetries();
+    await _player.stop();
+  }
+
   /// 取消挂起的重试定时器，避免页面销毁后继续操作引擎。
   void cancelPendingRetries() {
     _retryTimer?.cancel();

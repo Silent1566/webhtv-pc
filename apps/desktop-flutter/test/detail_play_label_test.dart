@@ -406,7 +406,7 @@ void main() {
     expect(heroInfo('继续播放 · 第18期 · 命运交汇'), findsOneWidget);
   });
 
-  testWidgets('综艺日期型期数保留日期和下篇', (tester) async {
+  testWidgets('综艺日期源名保留日期和下篇，但不按位置套用节目主题', (tester) async {
     final vod = labelVod(
       sourceName: '20261128（下）',
       title: '主题晚会',
@@ -415,7 +415,8 @@ void main() {
     );
     history(vod);
     await pump(tester, vod);
-    expect(heroInfo('继续播放 · 2026-11-28期（下篇） · 主题晚会'), findsOneWidget);
+    expect(heroInfo('继续播放 · 2026-11-28期（下篇）'), findsOneWidget);
+    expect(heroInfo('主题晚会'), findsNothing);
   });
 
   for (final sample in [
@@ -423,13 +424,13 @@ void main() {
       name: '综艺日期格式边界：经典节目年份',
       source: '19980101（上）',
       date: '1998-01-01',
-      want: '继续播放 · 1998-01-01期（上篇） · 节目主题',
+      want: '继续播放 · 1998-01-01期（上篇）',
     ),
     (
       name: '综艺日期格式边界：中文及单数字月日',
       source: '2026年1月5日（上）',
       date: '2026-01-05',
-      want: '继续播放 · 2026-01-05期（上篇） · 节目主题',
+      want: '继续播放 · 2026-01-05期（上篇）',
     ),
   ]) {
     testWidgets(sample.name, (tester) async {

@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 
 import '../core/external_detail_meta.dart';
 import 'common.dart';
+import 'external_rating_stars.dart';
 import 'tokens.dart';
 
 /// 短评列表。
@@ -109,68 +110,15 @@ class ExternalCommentsSection extends StatelessWidget {
 
   /// 评分行：五颗星 + 数字分数，或一行「未评分」。
   ///
-  /// 读屏时这一行会念成一串「star」——因此整行只暴露一句标签
-  /// （「豆瓣评分 8.0 分（满分 10）」），星形本身 ExcludeSemantics 掉。
+  /// 版式与读屏口径都在 [ExternalRatingStars]：短评与影评上下相邻，
+  /// 两处各画一遍星迟早画出不同的半星阈值和星宽。
   Widget _ratingLine(BuildContext context, ExternalComment comment, int index) {
-    final theme = Theme.of(context);
-    final halfStars = comment.ratingHalfStars;
-    final score = comment.ratingOutOfTen.toStringAsFixed(1);
-    if (halfStars == 0) {
-      return Semantics(
-        label: '未评分',
-        container: true,
-        child: ExcludeSemantics(
-          child: Text(
-            '未评分',
-            key: ValueKey('detail-comment-unrated-$index'),
-            style: theme.textTheme.labelLarge?.copyWith(
-              color: theme.colorScheme.onSurface,
-            ),
-          ),
-        ),
-      );
-    }
-
-    final full = halfStars ~/ 2;
-    final half = halfStars.isOdd ? 1 : 0;
-    final empty = 5 - full - half;
-    // 星等琥珀只用在「已经拿到的那部分星」上：半星也是实心的另一半，
-    // 因此与实心星同色；空星用 outline，它只是「满格 5 颗」的刻度背景。
-    final filledColor = context.semanticColors.magnitude;
-    return Semantics(
-      label: '${comment.sourceLabel}评分 $score 分（满分 10）',
-      container: true,
-      child: ExcludeSemantics(
-        child: Row(
-          key: ValueKey('detail-comment-rating-$index'),
-          mainAxisSize: MainAxisSize.min,
-          spacing: 6,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 2,
-              children: [
-                for (var s = 0; s < full; s++)
-                  Icon(Icons.star_rounded, size: 15, color: filledColor),
-                for (var s = 0; s < half; s++)
-                  Icon(Icons.star_half_rounded, size: 15, color: filledColor),
-                for (var s = 0; s < empty; s++)
-                  Icon(
-                    Icons.star_outline_rounded,
-                    size: 15,
-                    color: theme.colorScheme.outline,
-                  ),
-              ],
-            ),
-            Text(
-              score,
-              key: ValueKey('detail-comment-score-$index'),
-              style: tabular(theme.textTheme.labelLarge!)
-                  .copyWith(color: theme.colorScheme.onSurface),
-            ),
-          ],
-        ),
-      ),
+    return ExternalRatingStars(
+      halfStars: comment.ratingHalfStars,
+      scoreOutOfTen: comment.ratingOutOfTen,
+      sourceLabel: comment.sourceLabel,
+      keyPrefix: 'detail-comment',
+      index: index,
     );
   }
 

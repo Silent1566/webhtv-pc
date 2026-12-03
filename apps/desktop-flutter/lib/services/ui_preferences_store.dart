@@ -68,6 +68,7 @@ import '../core/parse_failover.dart';
 import '../core/player_options.dart';
 import '../core/site_group_rules.dart';
 import '../core/site_order.dart';
+import '../core/navigation_playback.dart';
 import 'log_service.dart';
 import 'settings_file.dart';
 
@@ -235,6 +236,7 @@ class UiPreferencesStore {
 
   /// 站点排序偏好的**显式**设置；null 表示从未设置过（配置顺序）。
   SiteOrderSettings? _siteOrder;
+  NavigationPlaybackSettings? _navigationPlayback;
 
   /// 站点列表治理（手动顺序 + 屏蔽）的**显式**设置，按配置作用域分开存。
   ///
@@ -468,6 +470,9 @@ class UiPreferencesStore {
   /// 用户是否显式设置过站点排序。
   bool get hasExplicitSiteOrder => _siteOrder != null;
 
+  NavigationPlaybackSettings get navigationPlayback =>
+      _navigationPlayback ?? NavigationPlaybackSettings();
+
   /// 指定作用域下的站点列表覆盖（手动顺序 + 屏蔽）。
   SiteListOverrides siteListOverrides(String scopeKey) =>
       _siteListOverrides[scopeKey] ?? SiteListOverrides.empty;
@@ -563,6 +568,9 @@ class UiPreferencesStore {
             : {};
         final ui = decoded['ui'];
         if (ui is Map) {
+          _navigationPlayback = ui.containsKey('navigationPlayback')
+              ? NavigationPlaybackSettings.fromJson(ui['navigationPlayback'])
+              : null;
           final volume = ui['playerVolume'];
           _playerVolume = volume is num && volume.isFinite
               ? volume.toDouble().clamp(0.0, 100.0)
@@ -1155,6 +1163,32 @@ class UiPreferencesStore {
     return _persist();
   }
 
+  /// Accepts the new value only after the shared atomic writer succeeds.
+  Future<bool> rememberNavigationPlayback(NavigationPlaybackSettings settings) {
+    final normalized = settings.normalized();
+    return _enqueuePersist(() {
+      final result = writeSettingsSectionSync(
+        path: path,
+        writer: SettingsWriter.uiPreferences,
+        mutate: (root) {
+          final rawUi = root['ui'];
+          final ui = rawUi is Map
+              ? rawUi.map((key, value) => MapEntry(key.toString(), value))
+              : <String, Object?>{};
+          ui['navigationPlayback'] = normalized.toJson();
+          root['ui'] = ui;
+          return true;
+        },
+      );
+      if (!result.ok) {
+        _log?.error('保存导航播放偏好失败：${result.error}', scope: 'ui');
+        return false;
+      }
+      _navigationPlayback = normalized;
+      return true;
+    });
+  }
+
   /// 记住站点排序偏好。
   Future<bool> rememberSiteOrder(SiteOrderSettings settings) {
     if (_siteOrder == settings) return Future.value(true);
@@ -1395,12 +1429,47 @@ class UiPreferencesStore {
   Future<void> _persistQueue = Future<void>.value();
 
   /// 串行化后的 `_persist`：本次写入在上一次完成后才开始。
-  Future<bool> _persist() {
-    final result = _persistQueue.then((_) => _doPersist());
+  Future<bool> _persist() => _enqueuePersist(_doPersist);
+
+  Future<bool> _enqueuePersist(bool Function() write) {
+    final result = _persistQueue.then((_) => write());
     // 队列推进不能被单次失败阻塞：吞掉错误后继续接受下一次写盘。
     _persistQueue = result.then<void>((_) {}, onError: (_) {});
     return result;
   }
+
+  // Navigation writes only its subobject; ordinary UI writes must not replay it.
+  // Excluding owned keys preserves the existing reset-to-default deletion rules.
+  static const _ownedUiKeys = {
+    'lastSiteKey',
+    'playerVolume',
+    'playerResumeVolume',
+    'videoFitModes',
+    'trackChoices',
+    'themeMode',
+    'searchKeywords',
+    'searchSimilarity',
+    'searchThread',
+    'historyClickAction',
+    'historyScope',
+    'historyAggregation',
+    'liveSiteKeywords',
+    'episodeViewMode',
+    'episodeAggregateVersions',
+    'episodeShowScrapedName',
+    'externalMetaEnabled',
+    'metaPipelineVersion',
+    'imdbRatingVersion',
+    'metaPipeline',
+    'metaOverrides',
+    'spiderDebugLog',
+    'osd',
+    'subtitleStyle',
+    'osdStyle',
+    'playerButtons',
+    'externalPlayerPath',
+    'externalPlayers',
+  };
 
   bool _doPersist() {
     // 写盘经共享工具（`settings_file.dart`）：
@@ -1415,6 +1484,7 @@ class UiPreferencesStore {
       writer: SettingsWriter.uiPreferences,
       mutate: (root) {
         final ui = <String, Object?>{'lastSiteKey': _lastSiteKey};
+
         if (_playerVolume != null) ui['playerVolume'] = _playerVolume;
         if (_playerResumeVolume != null) {
           ui['playerResumeVolume'] = _playerResumeVolume;
@@ -1498,6 +1568,22 @@ class UiPreferencesStore {
         if (externalPath != null) ui['externalPlayerPath'] = externalPath;
         if (!_externalPlayerCatalog.isEmpty) {
           ui['externalPlayers'] = _externalPlayerCatalog.toJson();
+        }
+        final previousUi = root['ui'];
+        if (previousUi is Map) {
+          for (final entry in previousUi.entries) {
+            if (entry.key is String && !_ownedUiKeys.contains(entry.key)) {
+              if (entry.key == 'navigationPlayback' && entry.value is Map) {
+                ui[entry.key as String] = Map<String, Object?>.from(
+                  entry.value as Map,
+                )
+                  ..remove('waitForHigherPriority')
+                  ..remove('matchTimeoutSeconds');
+              } else {
+                ui[entry.key as String] = entry.value;
+              }
+            }
+          }
         }
         root['ui'] = ui;
         if (_aiIntegrationSettings.isNotEmpty) {

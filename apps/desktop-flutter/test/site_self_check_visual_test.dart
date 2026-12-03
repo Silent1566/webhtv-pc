@@ -10,11 +10,13 @@ import 'package:webhtv_pc/services/site_service.dart';
 import 'package:webhtv_pc/ui/site_self_check_panel.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
-import 'site_self_check_test.dart' show ProbeRouter, ProbeRuntime, content;
+import 'site_self_check_test.dart' show ProbeRouter, content;
+import 'site_check_panel_management_test.dart' show PanelRuntime, tapKey;
 import 'support/test_fonts.dart';
 
 void main() {
   setUpAll(() async {
+    expectFontsAvailableOrSkip();
     await loadFixtureFonts();
   });
   for (final scenario in [
@@ -24,6 +26,9 @@ void main() {
       brightness: Brightness.light,
       run: false,
       expand: false,
+      full: false,
+      blocked: false,
+      options: false,
     ),
     (
       name: 'dark-results',
@@ -31,6 +36,9 @@ void main() {
       brightness: Brightness.dark,
       run: true,
       expand: true,
+      full: false,
+      blocked: false,
+      options: false,
     ),
     (
       name: 'narrow-ready',
@@ -38,6 +46,9 @@ void main() {
       brightness: Brightness.light,
       run: false,
       expand: false,
+      full: false,
+      blocked: false,
+      options: false,
     ),
     (
       name: 'narrow-long-error',
@@ -45,6 +56,39 @@ void main() {
       brightness: Brightness.dark,
       run: true,
       expand: true,
+      full: false,
+      blocked: false,
+      options: false,
+    ),
+    (
+      name: 'full-results',
+      size: const Size(1024, 900),
+      brightness: Brightness.light,
+      run: true,
+      expand: true,
+      full: true,
+      blocked: false,
+      options: false,
+    ),
+    (
+      name: 'full-blocked-narrow',
+      size: const Size(420, 860),
+      brightness: Brightness.dark,
+      run: true,
+      expand: false,
+      full: true,
+      blocked: true,
+      options: false,
+    ),
+    (
+      name: 'full-settings-narrow',
+      size: const Size(420, 860),
+      brightness: Brightness.dark,
+      run: false,
+      expand: false,
+      full: true,
+      blocked: false,
+      options: true,
     ),
   ]) {
     testWidgets('render ${scenario.name} without overflow', (tester) async {
@@ -53,16 +97,23 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final sites = [
-        Site(key: 'ok', name: '内容示例站', type: 1, api: 'https://fixture.invalid'),
+        Site(
+          key: 'ok',
+          name: '内容示例站',
+          type: 1,
+          api: 'https://fixture.invalid',
+          searchable: true,
+        ),
         Site(
           key: 'bad',
           name: '长错误示例站 · 需要检查访问与配置',
           type: 1,
           api: 'https://fixture.invalid',
+          searchable: true,
         ),
         Site(key: 'missing', name: '尚未安装的运行时', type: 3, api: 'csp_fixture'),
       ];
-      final runtime = ProbeRuntime()
+      final runtime = PanelRuntime()
         ..onHome = (site, _) async {
           if (site.key == 'bad') {
             throw AppError(
@@ -85,7 +136,27 @@ void main() {
       final theme = base.copyWith(
         textTheme: base.textTheme.apply(fontFamily: 'FixtureCJK'),
         primaryTextTheme: base.primaryTextTheme.apply(fontFamily: 'FixtureCJK'),
+        chipTheme: base.chipTheme.copyWith(
+          labelStyle: base.chipTheme.labelStyle?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
+          secondaryLabelStyle: base.chipTheme.secondaryLabelStyle?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
+        ),
         inputDecorationTheme: base.inputDecorationTheme.copyWith(
+          labelStyle: base.inputDecorationTheme.labelStyle?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
+          floatingLabelStyle: base.textTheme.bodySmall?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
+          helperStyle: base.textTheme.bodySmall?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
+          counterStyle: base.textTheme.bodySmall?.copyWith(
+            fontFamily: 'FixtureCJK',
+          ),
           hintStyle:
               (base.inputDecorationTheme.hintStyle ?? base.textTheme.bodyMedium)
                   ?.copyWith(fontFamily: 'FixtureCJK'),
@@ -129,32 +200,83 @@ void main() {
         ),
       );
       final boundaryKey = GlobalKey();
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
       await tester.pumpWidget(
         MaterialApp(
           theme: theme,
           home: RepaintBoundary(
             key: boundaryKey,
             child: Scaffold(
+              backgroundColor: theme.colorScheme.surface,
               appBar: AppBar(title: const Text('站点健康')),
               body: ListView(
+                controller: scroll,
                 padding: const EdgeInsets.all(24),
-                children: [SiteSelfCheckPanel(service: service, sites: sites)],
+                children: [
+                  SiteSelfCheckPanel(
+                    service: service,
+                    sites: sites,
+                    blockedSiteKeys: scenario.blocked ? {'bad'} : const {},
+                    onSetBlocked: (_, _) async => true,
+                  ),
+                ],
               ),
             ),
           ),
         ),
       );
       await tester.pumpAndSettle();
-      if (scenario.run) {
-        await tester.tap(find.byKey(const ValueKey('self-check-select-all')));
-        await tester.pump();
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('self-check-start')),
+      if (scenario.full) {
+        await tapKey(tester, 'self-check-mode-full');
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(const ValueKey('self-check-mode-full')),
+              )
+              .selected,
+          isTrue,
         );
-        await tester.tap(find.byKey(const ValueKey('self-check-start')));
+      }
+      if (scenario.options) {
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('self-check-options')),
+        );
+        await tester.tap(find.byKey(const ValueKey('self-check-options')));
         await tester.pumpAndSettle();
-        expect(find.text('内容检查通过'), findsOneWidget);
-        expect(find.text('失败'), findsNWidgets(2));
+        final optionsTop = tester.getTopLeft(find.text('体检设置')).dy;
+        scroll.jumpTo(
+          (scroll.offset + optionsTop - 180).clamp(
+            0,
+            scroll.position.maxScrollExtent,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final modeTop = tester
+            .getTopLeft(find.byKey(const ValueKey('self-check-mode-full')))
+            .dy;
+        final titleTop = tester.getTopLeft(find.text('体检设置')).dy;
+        expect(modeTop, greaterThanOrEqualTo(kToolbarHeight));
+        expect(titleTop, lessThan(250));
+      }
+      if (scenario.run) {
+        await tapKey(tester, 'self-check-select-all');
+        await tapKey(tester, 'self-check-start');
+        expect(
+          find.byKey(const ValueKey('self-check-result-ok')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('self-check-result-bad')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('self-check-result-ok')),
+            matching: find.textContaining(scenario.full ? '全量结果' : '快速结果'),
+          ),
+          findsOneWidget,
+        );
       }
       if (scenario.expand) {
         final row = find.byKey(const ValueKey('self-check-result-bad'));
@@ -167,6 +289,16 @@ void main() {
         await tester.dragUntilVisible(error, host, const Offset(0, -300));
         await tester.pumpAndSettle();
       }
+      if (scenario.blocked) {
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('self-check-blocked')),
+        );
+        await tester.pumpAndSettle();
+      }
+      if (scenario.full && scenario.run) {
+        expect(runtime.details, contains('ok'));
+        expect(runtime.searches, contains('爱:ok'));
+      }
       expect(tester.takeException(), isNull);
       if (Platform.environment['SITE_SELF_CHECK_CAPTURE'] == '1') {
         await tester.runAsync(() async {
@@ -175,7 +307,7 @@ void main() {
                   as RenderRepaintBoundary;
           final image = await boundary.toImage(pixelRatio: 1);
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          final dir = Directory('../../.local');
+          final dir = Directory('../../.local/site-check-after');
           await dir.create(recursive: true);
           await File('${dir.path}/site-self-check-after-${scenario.name}.png')
               .writeAsBytes(bytes!.buffer.asUint8List());

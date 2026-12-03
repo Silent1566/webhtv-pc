@@ -15,6 +15,7 @@
 library;
 
 import 'detail_ratings.dart';
+import 'episode_aggregation.dart' show metadataEpisodeNumber;
 import 'playback_platform.dart';
 import 'protocol.dart';
 import 'tmdb_identity.dart';
@@ -731,7 +732,7 @@ class TmdbEpisodeCard {
     this.seasonNumber = 0,
   });
 
-  /// 季内集号（无法确定时为线路下标 + 1）。
+  /// 季内集号，非正数表示没有匹配的集号。
   final int number;
   final String title;
   final String sourceName;
@@ -751,7 +752,8 @@ class TmdbEpisodeCard {
   String get subtitle {
     final year = firstYear(date);
     final parts = <String>[
-      if (seasonNumber > 0) 'S${seasonNumber}E$number' else 'E$number',
+      if (number > 0)
+        (seasonNumber > 0 ? 'S${seasonNumber}E$number' : 'E$number'),
       if (year > 0 && date.isNotEmpty) date,
     ];
     return parts.join(' · ');
@@ -776,34 +778,25 @@ abstract final class TmdbEpisodeCards {
   /// 把线路剧集映射为卡片列表。
   ///
   /// - `metadataByNumber`：TMDB 集号 → 集元数据（当前季度的 `episodes[]`）；
-  /// - `usePosition`：仅为兼容既有调用点保留的形参。集号语义已统一为
-  ///   「源集号优先、缺号回退线路位置」（对齐上游 `linearEpisodeNumber`），
-  ///   按号/按位不再分成两条路径；
-  /// - `sourceIndices`：每张卡片对应剧集在**原始线路**中的下标。渲染时常传入
-  ///   已季度过滤、可能已倒序的子集，此时 `index` 只是子集下标，拿它推断集号
-  ///   会让反转后的集号与元数据错位；缺省时退化为子集下标；
   /// - 未匹配到元数据的集仍产出卡片（只有来源集名，不丢集）。
   static List<TmdbEpisodeCard> build({
     required List<String> sourceNames,
     required Map<int, TmdbEpisode> metadataByNumber,
-    bool usePosition = false,
     int seasonNumber = 0,
     List<String> fallbackStills = const [],
-    List<int>? sourceIndices,
   }) {
     final cards = <TmdbEpisodeCard>[];
     for (var index = 0; index < sourceNames.length; index++) {
       final name = sourceNames[index];
-      final position = sourceIndices != null && index < sourceIndices.length
-          ? sourceIndices[index]
-          : index;
-      final number = _numberOrFallback(name, position);
-      final metadata = metadataByNumber[number];
+      final number = metadataEpisodeNumber(name);
+      final metadata = number > 0 ? metadataByNumber[number] : null;
       // 元数据缺失剧照时才按顺序回退；回退只影响**图片**，
       // 不影响集号与标题（标题仍用来源集名，不猜测）。
       final still =
           metadata?.stillUrl ??
-          (index < fallbackStills.length ? fallbackStills[index] : null);
+          (number > 0 && index < fallbackStills.length
+              ? fallbackStills[index]
+              : null);
       cards.add(
         TmdbEpisodeCard(
           number: number,
@@ -855,14 +848,6 @@ abstract final class TmdbEpisodeCards {
       if (season >= 0 && season != selectedSeason) return false;
     }
     return true;
-  }
-
-  /// 源集号优先；只有解析不出集号时才用**线路位置**推断（上游
-  /// `EpisodeSeasonPolicy.linearEpisodeNumber` 的同一语义）。
-  static int _numberOrFallback(String name, int position) {
-    final number = sourceEpisodeNumber(name);
-    if (number > 0) return number;
-    return position >= 0 ? position + 1 : -1;
   }
 }
 

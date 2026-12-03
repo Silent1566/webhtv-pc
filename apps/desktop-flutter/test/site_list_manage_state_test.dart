@@ -136,6 +136,10 @@ void main() {
       'site-c',
     ], reason: '屏蔽只影响列表与搜索，不把站点从配置里摘掉');
     expect(state.searchScopeGroups, ['盘'], reason: '只由被屏蔽站点支撑的分组（采）不该留在搜索范围里');
+    expect(state.searchSiteItems.map((item) => item.site.key), [
+      'site-a',
+      'site-c',
+    ]);
 
     expect(await state.setSiteBlocked('site-b', false), isTrue);
     expect(state.blockedSiteKeys, isEmpty);

@@ -189,29 +189,38 @@ void main() {
       _expectClientsClosed(overrides, base);
     });
 
-    test('default sync is DIRECT despite $proxyMode', () async {
-      final hits = <String>[];
-      final server = await _startFixture(hits);
-      addTearDown(() => server.close(force: true));
-      final base = 'http://127.0.0.1:${server.port}';
-      final overrides = _ProxyRecordingOverrides(
-        configureClientProxy: configured,
-      );
-      final result = await HttpOverrides.runWithHttpOverrides(() async {
-        final sync = SyncClient(log: LogService());
-        try {
-          return await sync.pushKeep(deviceBase: base, items: const []);
-        } finally {
-          sync.close();
-        }
-      }, overrides);
-
-      expect(overrides.proxyQueries, isEmpty);
-      expect(hits, ['/action?do=sync&mode=1&type=keep']);
-      expect(result.statusCode, 200);
-      expect(result.body, _syncBody);
-      _expectClientsClosed(overrides, base);
-    });
+    test(
+      'unpaired default sync refuses before plaintext or proxy contact despite $proxyMode',
+      () async {
+        final hits = <String>[];
+        final server = await _startFixture(hits);
+        addTearDown(() => server.close(force: true));
+        final base = 'http://127.0.0.1:${server.port}';
+        final overrides = _ProxyRecordingOverrides(
+          configureClientProxy: configured,
+        );
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final sync = SyncClient(log: LogService());
+          try {
+            await expectLater(
+              sync.pushKeep(deviceBase: base, items: const []),
+              throwsA(
+                isA<AppError>().having(
+                  (e) => e.kind,
+                  'kind',
+                  AppErrorKind.syncPeerError,
+                ),
+              ),
+            );
+          } finally {
+            sync.close();
+          }
+        }, overrides);
+        expect(hits, isEmpty);
+        expect(overrides.proxyQueries, isEmpty);
+        expect(overrides.clients, isEmpty);
+      },
+    );
   }
 
   test(
@@ -256,108 +265,126 @@ void main() {
     },
   );
 
-  test('injected sync client is retained and closes once', () async {
-    final injected = _FixedClient(_syncBody);
-    final overrides = _ProxyRecordingOverrides();
-    final result = await HttpOverrides.runWithHttpOverrides(() async {
-      final sync = SyncClient(log: LogService(), client: injected);
-      try {
-        return await sync.pushKeep(
-          deviceBase: 'http://192.168.50.9:9978',
-          items: const [],
-        );
-      } finally {
-        sync.close();
-      }
-    }, overrides);
+  test(
+    'explicit protocol-test sync client is retained and closes once',
+    () async {
+      final injected = _FixedClient(_syncBody);
+      final overrides = _ProxyRecordingOverrides();
+      final result = await HttpOverrides.runWithHttpOverrides(() async {
+        final sync = SyncClient.forTesting(log: LogService(), client: injected);
+        try {
+          return await sync.pushKeep(
+            deviceBase: 'http://192.168.50.9:9978',
+            items: const [],
+          );
+        } finally {
+          sync.close();
+        }
+      }, overrides);
 
-    expect(injected.requests.single.path, '/action');
-    expect(result.statusCode, 200);
-    expect(overrides.clients, isEmpty);
-    expect(injected.closeCalls, 1);
-  });
+      expect(injected.requests.single.path, '/action');
+      expect(result.statusCode, 200);
+      expect(overrides.clients, isEmpty);
+      expect(injected.closeCalls, 1);
+    },
+  );
 
   for (final bridge in [true, false]) {
     final name = bridge ? 'bridge' : 'sync';
-    test('default $name rejects an untrusted TLS certificate', () async {
-      final context = SecurityContext()
-        ..useCertificateChainBytes(utf8.encode(_tlsCertificate))
-        ..usePrivateKeyBytes(utf8.encode(_tlsKey));
-      final server = await HttpServer.bindSecure(
-        InternetAddress.loopbackIPv4,
-        0,
-        context,
-      );
-      addTearDown(() => server.close(force: true));
-      final hits = <String>[];
-      server.listen(
-        (request) async {
-          hits.add(request.uri.path);
-          request.response.write(bridge ? _deviceJson : _syncBody);
-          await request.response.close();
-        },
-        onError: (Object error) {
-          expect(error, isA<HandshakeException>());
-        },
-      );
-      final base = 'https://localhost:${server.port}';
-      final overrides = _ProxyRecordingOverrides();
-      await HttpOverrides.runWithHttpOverrides(() async {
-        final service = bridge ? AndroidBridgeService(log: LogService()) : null;
-        final sync = bridge ? null : SyncClient(log: LogService());
-        try {
-          await expectLater(
-            bridge
-                ? service!.probeDevice(base)
-                : sync!.pushKeep(deviceBase: base, items: const []),
-            throwsA(
-              isA<AppError>().having(
-                (error) => error.cause,
-                'TLS cause',
-                isA<HandshakeException>(),
-              ),
-            ),
-          );
-        } finally {
-          service?.close();
-          sync?.close();
-        }
-      }, overrides);
-      expect(hits, isEmpty);
-      _expectClientsClosed(overrides, base);
-      await HttpOverrides.runWithHttpOverrides(() async {
-        final trusted = SecurityContext()
-          ..setTrustedCertificatesBytes(utf8.encode(_tlsCertificate));
-        final injected = IOClient(
-          HttpClient(context: trusted)..findProxy = (_) => 'DIRECT',
+    test(
+      'default $name rejects untrusted or unpaired TLS without payload',
+      () async {
+        final context = SecurityContext()
+          ..useCertificateChainBytes(utf8.encode(_tlsCertificate))
+          ..usePrivateKeyBytes(utf8.encode(_tlsKey));
+        final server = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          context,
         );
-        final service = bridge
-            ? AndroidBridgeService(log: LogService(), client: injected)
-            : null;
-        final sync = bridge
-            ? null
-            : SyncClient(log: LogService(), client: injected);
-        try {
-          if (bridge) {
-            expect((await service!.probeDevice(base)).name, 'LAN fixture');
-          } else {
-            expect(
-              (await sync!.pushKeep(
-                deviceBase: base,
-                items: const [],
-              )).statusCode,
-              200,
+        addTearDown(() => server.close(force: true));
+        final hits = <String>[];
+        server.listen(
+          (request) async {
+            hits.add(request.uri.path);
+            request.response.write(bridge ? _deviceJson : _syncBody);
+            await request.response.close();
+          },
+          onError: (Object error) {
+            expect(error, isA<HandshakeException>());
+          },
+        );
+        final base = 'https://localhost:${server.port}';
+        final overrides = _ProxyRecordingOverrides();
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final service = bridge
+              ? AndroidBridgeService(log: LogService())
+              : null;
+          final sync = bridge ? null : SyncClient(log: LogService());
+          try {
+            await expectLater(
+              bridge
+                  ? service!.probeDevice(base)
+                  : sync!.pushKeep(deviceBase: base, items: const []),
+              throwsA(
+                bridge
+                    ? isA<AppError>().having(
+                        (error) => error.cause,
+                        'TLS cause',
+                        isA<HandshakeException>(),
+                      )
+                    : isA<AppError>().having(
+                        (error) => error.kind,
+                        'unpaired kind',
+                        AppErrorKind.syncPeerError,
+                      ),
+              ),
             );
+          } finally {
+            service?.close();
+            sync?.close();
           }
-        } finally {
-          service?.close();
-          sync?.close();
+        }, overrides);
+        expect(hits, isEmpty);
+        if (bridge) {
+          _expectClientsClosed(overrides, base);
+        } else {
+          expect(overrides.clients, isEmpty);
         }
-      }, overrides);
-      expect(hits, [bridge ? '/device' : '/action']);
-      expect(overrides.proxyQueries, isEmpty);
-      _expectClientsClosed(overrides, base);
-    });
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final trusted = SecurityContext()
+            ..setTrustedCertificatesBytes(utf8.encode(_tlsCertificate));
+          final injected = IOClient(
+            HttpClient(context: trusted)..findProxy = (_) => 'DIRECT',
+          );
+          final service = bridge
+              ? AndroidBridgeService(log: LogService(), client: injected)
+              : null;
+          final sync = bridge
+              ? null
+              : SyncClient.forTesting(log: LogService(), client: injected);
+          try {
+            if (bridge) {
+              expect((await service!.probeDevice(base)).name, 'LAN fixture');
+            } else {
+              expect(
+                (await sync!.pushKeep(
+                  deviceBase: base,
+                  items: const [],
+                )).statusCode,
+                200,
+              );
+            }
+          } finally {
+            service?.close();
+            sync?.close();
+          }
+        }, overrides);
+        expect(hits, [bridge ? '/device' : '/action']);
+        expect(overrides.proxyQueries, isEmpty);
+        _expectClientsClosed(overrides, base);
+      },
+    );
 
     test(
       'default $name preserves request timeout and unreachable classification',
@@ -386,20 +413,34 @@ void main() {
                   ? service!.probeDevice(base)
                   : sync!.pushKeep(deviceBase: base, items: const []),
               throwsA(
-                isA<AppError>()
-                    .having(
-                      (error) => error.kind,
-                      'kind',
-                      bridge
-                          ? AppErrorKind.bridgeUnreachable
-                          : AppErrorKind.syncPeerUnreachable,
-                    )
-                    .having(
-                      (error) => error.cause,
-                      'timeout cause',
-                      isA<TimeoutException>(),
-                    )
-                    .having((error) => error.retryable, 'retryable', isTrue),
+                bridge
+                    ? isA<AppError>()
+                          .having(
+                            (error) => error.kind,
+                            'kind',
+                            AppErrorKind.bridgeUnreachable,
+                          )
+                          .having(
+                            (error) => error.cause,
+                            'timeout cause',
+                            isA<TimeoutException>(),
+                          )
+                          .having(
+                            (error) => error.retryable,
+                            'retryable',
+                            isTrue,
+                          )
+                    : isA<AppError>()
+                          .having(
+                            (error) => error.kind,
+                            'kind',
+                            AppErrorKind.syncPeerError,
+                          )
+                          .having(
+                            (error) => error.retryable,
+                            'retryable',
+                            isFalse,
+                          ),
               ),
             );
           } finally {
@@ -407,9 +448,13 @@ void main() {
             sync?.close();
           }
         }, overrides);
-        expect(hits, [bridge ? '/device' : '/action']);
+        expect(hits, bridge ? ['/device'] : isEmpty);
         expect(overrides.proxyQueries, isEmpty);
-        _expectClientsClosed(overrides, base);
+        if (bridge) {
+          _expectClientsClosed(overrides, base);
+        } else {
+          expect(overrides.clients, isEmpty);
+        }
       },
     );
   }

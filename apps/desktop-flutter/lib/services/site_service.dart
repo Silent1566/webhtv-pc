@@ -42,6 +42,13 @@ class SiteCallResult<T> {
   final List<AppError> warnings;
 }
 
+/// Diagnostic evidence only; never a promise that media is playable.
+class SitePlaybackProbe {
+  const SitePlaybackProbe({required this.candidate, required this.reason});
+  final bool candidate;
+  final String reason;
+}
+
 /// 站点服务。
 class SiteService {
   SiteService({
@@ -117,6 +124,7 @@ class SiteService {
     HealthAction action,
     Future<T> Function() body, {
     RequestCancellation? cancellation,
+    bool recordUnsupported = false,
   }) async {
     final stopwatch = Stopwatch()..start();
     try {
@@ -136,7 +144,8 @@ class SiteService {
               cause: effectiveError,
               stackTrace: stackTrace,
             );
-      if (failure.kind != AppErrorKind.siteCancelled) {
+      if (failure.kind != AppErrorKind.siteCancelled &&
+          (recordUnsupported || failure.kind != AppErrorKind.siteUnsupported)) {
         _record(siteKey, action, false, stopwatch.elapsed, failure.logLine);
       }
       throw failure;
@@ -228,6 +237,122 @@ class SiteService {
       checkCurrent();
       return runtime.detail(site, vodId, identity: identity);
     });
+  }
+
+  Future<SiteCallResult<SiteResult>> probeDetail(
+    Site site,
+    String vodId, {
+    VodIdentityHint? identity,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  }) async {
+    cancellation.throwIfCancelled();
+    final runtime = router.runtimeFor(site);
+    return _call(site.key, HealthAction.detail, () async {
+      if (!isCurrent()) throw AppError(AppErrorKind.siteCancelled, '详情探针已过期');
+      final operation = runtime is CancellableDetailProbeRuntime
+          ? (runtime as CancellableDetailProbeRuntime).detailCancellable(
+              site,
+              vodId,
+              identity: identity,
+              cancellation: cancellation,
+            )
+          : runtime.detail(site, vodId, identity: identity);
+      final value = await cancellation.bind(operation);
+      if (!isCurrent()) throw AppError(AppErrorKind.siteCancelled, '详情探针已过期');
+      return value;
+    }, cancellation: cancellation);
+  }
+
+  Future<SitePlaybackProbe> probePlayback(
+    Site site, {
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    required RequestCancellation cancellation,
+    required bool Function() isCurrent,
+  }) async {
+    void current() {
+      cancellation.throwIfCancelled();
+      if (!isCurrent()) throw AppError(AppErrorKind.siteCancelled, '播放探针已过期');
+    }
+
+    current();
+    if (site.type >= 0 && site.type <= 2) {
+      try {
+        final decision = PlaybackResolver.decide(
+          PlaybackResolutionInput(
+            site: site,
+            episodeTarget: episodeTarget,
+            flag: flag,
+          ),
+        );
+        return SitePlaybackProbe(
+          candidate: decision.action == PlaybackAction.direct,
+          reason: decision.action == PlaybackAction.direct
+              ? '取得候选地址（未验证媒体）'
+              : '待外部解析（未执行解析）',
+        );
+      } on AppError catch (error) {
+        if (error.kind != AppErrorKind.playbackParserRequired) rethrow;
+        return const SitePlaybackProbe(
+          candidate: false,
+          reason: '待外部解析（未执行解析；无播放入口）',
+        );
+      }
+    }
+    final runtime = router.runtimeFor(site);
+    if (runtime is! DiagnosticPlayRuntime) {
+      return const SitePlaybackProbe(
+        candidate: false,
+        reason: '跳过：避免影响在播会话；运行时未提供隔离播放探针',
+      );
+    }
+    final outcome = await _call(
+      site.key,
+      HealthAction.play,
+      () async {
+        current();
+        final raw = await cancellation.bind(
+          (runtime as DiagnosticPlayRuntime).playDiagnostic(
+            site,
+            episodeTarget: episodeTarget,
+            flag: flag,
+            vodId: vodId,
+            cancellation: cancellation,
+            isCurrent: isCurrent,
+          ),
+        );
+        current();
+        final selected =
+            raw.qualityIndex >= 0 && raw.qualityIndex < raw.qualities.length
+            ? raw.qualityIndex
+            : 0;
+        final target =
+            (raw.qualities.isEmpty ? raw.playUrl : raw.qualities[selected].url)
+                ?.trim() ??
+            '';
+        if (target.isEmpty) {
+          throw AppError(AppErrorKind.playbackUrlMissing, '播放探针未返回地址');
+        }
+        if (raw.parse == 1 || raw.jx == 1) {
+          return const SitePlaybackProbe(
+            candidate: false,
+            reason: '待外部解析（parse/jx；未执行解析）',
+          );
+        }
+        if (!looksLikeMediaUrl(target)) {
+          throw AppError(AppErrorKind.playbackUrlMissing, '播放探针返回的地址无效');
+        }
+        return const SitePlaybackProbe(
+          candidate: true,
+          reason: '取得候选地址（未验证媒体；第三方 play 可能有内部副作用）',
+        );
+      },
+      cancellation: cancellation,
+      recordUnsupported: false,
+    );
+    return outcome.value;
   }
 
   /// 目录资源自动展开为普通影片的多线路详情，UI 不需要处理分享链。

@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/site_service.dart';
+import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/state/app_state.dart';
@@ -41,8 +43,24 @@ SiteService serviceFor(ProbeRuntime runtime, List<Site> sites) {
   );
 }
 
+AppPaths _healthFixturePaths() {
+  final dir = Directory.systemTemp.createTempSync('site-check-health-');
+  addTearDown(() {
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+  });
+  return AppPaths.resolve(
+    overrides: {
+      'config': '${dir.path}/config',
+      'data': '${dir.path}/data',
+      'cache': '${dir.path}/cache',
+      'state': '${dir.path}/state',
+    },
+  );
+}
+
 class HealthState extends AppState {
-  HealthState(this.current);
+  HealthState(this.current, [AppPaths? paths])
+    : super(paths: paths ?? _healthFixturePaths());
   SiteService current;
   @override
   SiteService get siteService => current;
@@ -66,13 +84,33 @@ class HealthState extends AppState {
 }
 
 void main() {
+  testWidgets('mode controls expose full check without starting a batch', (
+    tester,
+  ) async {
+    final runtime = ProbeRuntime();
+    await tester.pumpWidget(panel(serviceFor(runtime, [site('a')])));
+    expect(find.byKey(const ValueKey('self-check-mode-full')), findsOneWidget);
+    expect(runtime.homes, isEmpty);
+  });
   testWidgets(
     'health page preserves history and reacts to notified configuration change',
     (tester) async {
       final runtime = ProbeRuntime();
       final gate = Completer<SiteResult>();
       runtime.onHome = (_, _) => gate.future;
-      final state = HealthState(serviceFor(runtime, [site('a')]));
+      final dir = Directory.systemTemp.createTempSync('site-check-health-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final state = HealthState(
+        serviceFor(runtime, [site('a')]),
+        AppPaths.resolve(
+          overrides: {
+            'config': '${dir.path}/config',
+            'data': '${dir.path}/data',
+            'cache': '${dir.path}/cache',
+            'state': '${dir.path}/state',
+          },
+        ),
+      );
       addTearDown(state.dispose);
       await tester.pumpWidget(
         MaterialApp(

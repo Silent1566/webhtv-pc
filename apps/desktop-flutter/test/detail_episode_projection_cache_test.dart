@@ -108,14 +108,12 @@ class _Metadata extends TmdbState {
     List<VodEpisode> episodes, {
     int? seasonNumber,
     bool includeMetadata = true,
-    List<int>? sourceIndices,
   }) {
     cardMappings++;
     return super.episodeCardsForEpisodes(
       episodes,
       seasonNumber: seasonNumber,
       includeMetadata: includeMetadata,
-      sourceIndices: sourceIndices,
     );
   }
 
@@ -406,11 +404,27 @@ void main() {
     },
   );
 
+  testWidgets('unlabelled source episodes never receive positional TMDB metadata', (tester) async {
+    state.episodes[0] = VodEpisode(name: '文件甲', url: 'episode-a');
+    state.episodes[1] = VodEpisode(name: '文件乙', url: 'episode-b');
+    final metadata = _Metadata(state.tmdbService);
+    state.metadata = metadata;
+    addTearDown(metadata.dispose);
+    await mount(tester);
+    expect(rendered(tester).cards.map((card) => card.title), ['文件甲', '文件乙']);
+    metadata.bySeason[1]![0] = const TmdbEpisode(
+        number: 1, seasonNumber: 1, title: 'Unrelated changed metadata');
+    state.refresh();
+    await tester.pump();
+    expect(rendered(tester).cards.map((card) => card.title), ['文件甲', '文件乙']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'live season, metadata, bindings, and ordering change the projected cards',
     (tester) async {
-      state.episodes[0] = VodEpisode(name: '文件甲', url: 'episode-a');
-      state.episodes[1] = VodEpisode(name: '文件乙', url: 'episode-b');
+      state.episodes[0] = VodEpisode(name: '第1集 文件甲', url: 'episode-a');
+      state.episodes[1] = VodEpisode(name: '第2集 文件乙', url: 'episode-b');
       final metadata = _Metadata(state.tmdbService);
       state.metadata = metadata;
       addTearDown(metadata.dispose);
@@ -438,6 +452,10 @@ void main() {
       await refresh();
       expect(strip().cards.first.title, contains('Season 2 episode 1'));
 
+      // Explicit source numbers govern automatic metadata; the later fixture
+      // deliberately returns to unnumbered files to test confirmed bindings.
+      state.episodes[0] = VodEpisode(name: '文件甲', url: 'episode-a');
+      state.episodes[1] = VodEpisode(name: '文件乙', url: 'episode-b');
       final bindings = [
         for (var i = 0; i < 2; i++)
           AiEpisodeBinding(sourceIndex: i, seasonNumber: 2, episodeNumber: 1),

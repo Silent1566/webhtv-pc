@@ -95,11 +95,14 @@ class MultiSiteSearchOutcome {
     required this.keyword,
     required List<SiteSearchEntry> results,
     this.siteKey = '',
-    this.group = '',
+    String group = '',
+    Set<String>? siteKeys,
     this.skippedUnsupported = 0,
     this.skippedNotSearchable = 0,
     this.totalSites = 0,
-  }) : _results = List.of(results);
+  }) : group = group.trim(),
+       siteKeys = siteKeys == null ? null : Set.unmodifiable(siteKeys),
+       _results = List.of(results);
 
   final int runId;
   final String keyword;
@@ -111,6 +114,9 @@ class MultiSiteSearchOutcome {
 
   /// 搜索范围：限定分组（空 = 不限定）。
   final String group;
+
+  /// 可选的多站点范围：null = 不限定，空集合 = 明确不选任何站点。
+  final Set<String>? siteKeys;
 
   /// 因运行时不可用而跳过的站点数（§8.1，只统计**范围内**的站点）。
   int skippedUnsupported;
@@ -138,7 +144,7 @@ class MultiSiteSearchOutcome {
   List<SiteSearchEntry> get results => List.unmodifiable(_results);
 
   /// 本批次是否是「限定范围」的搜索。
-  bool get scoped => siteKey.isNotEmpty || group.isNotEmpty;
+  bool get scoped => siteKey.isNotEmpty || group.isNotEmpty || siteKeys != null;
 
   int get succeededCount => _results.where((entry) => entry.succeeded).length;
 

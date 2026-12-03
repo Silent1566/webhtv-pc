@@ -27,6 +27,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +35,8 @@ import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/app_error.dart';
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
+import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
@@ -242,6 +245,19 @@ class _TestAppState extends AppState with ExternalMetaOff {
   @override
   Site? get selectedSite => _fakeSite;
 
+  @override
+  Iterable<SiteListItem> get searchSiteItems => [
+    for (final site in [_fakeSite, if (_searchOutcome != null) _swapSite])
+      if (site != null && site.searchable)
+        SiteListItem(
+          site: site,
+          availability: const SiteAvailability(
+            available: true,
+            runtimeName: 'test',
+          ),
+        ),
+  ];
+
   /// 抛「用户主动中断」而不是返回 `null`：`_play` 对 `null` 会弹换源确认框，
   /// 对 `siteCancelled` 只闪一条通知，用例因此不必处理未关闭的对话框。
   @override
@@ -259,30 +275,32 @@ class _TestAppState extends AppState with ExternalMetaOff {
     throw AppError(AppErrorKind.siteCancelled, '测试：不真的解析播放地址');
   }
 
-  /// 换源浮层打开就会搜一次；真搜索会在 fake-async 区里留下悬空计时器。
-  ///
-  /// 这里只记关键词并把预先装好的候选推成当前快照（浮层读 [activeSearch]），
-  /// 于是「勾选 → 解析 → 并入」走的仍是浮层自己的真实接线。
+  /// 换源由测试显式提交。这里记住关键词并把预装候选发布为新批次快照。
   @override
   Future<MultiSiteSearchOutcome> searchAll(
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
   }) async {
     searchedKeywords.add(keyword);
     final installed = _searchOutcome;
-    if (installed != null) {
-      notifyListeners();
-      return installed;
-    }
     final outcome = MultiSiteSearchOutcome(
-      runId: 1,
+      runId: (installed?.runId ?? 0) + 1,
       keyword: keyword,
-      results: const [],
+      results: [
+        for (final entry in installed?.results ?? const <SiteSearchEntry>[])
+          if (scope == null || scope.includes(entry.siteKey)) entry,
+      ],
+      siteKey: siteKey ?? '',
+      group: group ?? scope?.group ?? '',
+      siteKeys: scope?.siteKeys,
     )..finished = true;
+    _searchOutcome = outcome;
+    notifyListeners();
     return outcome;
   }
 }
@@ -297,7 +315,16 @@ Site _site({required bool nav}) => Site(
   name: nav ? '导航站' : '普通站',
   type: 1,
   api: 'http://nav.example/api.php/provide/vod',
+  searchable: true,
   indexs: nav ? 1 : null,
+);
+
+final _swapSite = Site(
+  key: 'swap-site',
+  name: '换源站[盘]',
+  type: 1,
+  api: 'http://swap.example/api.php/provide/vod',
+  searchable: true,
 );
 
 /// 导航源的站源线路：只有 2 集，且季集信息与 TMDB **不同构**。
@@ -477,6 +504,14 @@ void main() {
     await plainState.bootstrap();
     await unmatchedState.bootstrap();
     await listState.bootstrap();
+    // 本套件保留旧的说明与手动提交契约；新默认机制另有 flow/session 门禁。
+    for (final state in [navState, plainState, unmatchedState, listState]) {
+      await state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
+      );
+    }
     // 真实 async 区里写盘：`testWidgets` 内 await 它会永远不返回。
     await listState.setEpisodeViewMode(UiEpisodeViewMode.list);
   });
@@ -563,7 +598,7 @@ void main() {
     return state;
   }
 
-  testWidgets('导航源电影元数据完成后停止转圈，说明和换源直达真实搜索浮层', (tester) async {
+  testWidgets('导航源打开换源不搜索，用户显式提交后才记录关键词', (tester) async {
     final state = await stateForClient(tester, _movieClient());
     final tmdb = state.tmdb;
     final vod = _navMovieVod();
@@ -609,7 +644,16 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('source-swap-awaiting-search')),
+      findsOneWidget,
+    );
+    expect(state.searchedKeywords, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
     expect(state.searchedKeywords, ['导航电影']);
+    expect(state.activeSearch?.keyword, '导航电影');
+    expect(state.activeSearch?.siteKeys, {'nav-site'});
     expect(state.playedTargets, isEmpty);
   });
 
@@ -836,7 +880,10 @@ void main() {
     expect(find.byKey(const ValueKey('nav-source-swap')), findsNothing);
     // 换源浮层出现 = `_openSourceSwap()` 真的被调用（说明框 → 换源入口的接线）。
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
-    expect(navState.searchedKeywords, ['导航剧'], reason: '浮层用本页片名发起换源搜索');
+    expect(navState.searchedKeywords, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
+    expect(navState.searchedKeywords, ['导航剧'], reason: '显式搜索使用本页片名');
     expect(navState.playedTargets, isEmpty, reason: '换源不是播放');
   });
 
@@ -953,8 +1000,12 @@ void main() {
       reason: '换源按钮必须升起浮层',
     );
 
+    expect(navState.searchedKeywords, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await tester.pumpAndSettle();
+    expect(navState.searchedKeywords, ['导航剧']);
     final rowKey = const ValueKey('source-swap-check-swap-site-swap-1');
-    expect(find.byKey(rowKey), findsOneWidget, reason: '浮层应展示装好的候选');
+    expect(find.byKey(rowKey), findsOneWidget, reason: '显式搜索后浮层应展示装好的候选');
     await tester.tap(find.byKey(rowKey));
     await tester.pump();
     // 第一次提交 = 「解析所选」；解析完成后按钮变成「并入 N 条线路」。

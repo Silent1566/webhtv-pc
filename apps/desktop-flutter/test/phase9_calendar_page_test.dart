@@ -274,8 +274,11 @@ void main() {
       bool todayEmpty = false,
     }) {
       final early = DateTime(today.year, today.month, today.day == 1 ? 3 : 1);
-      DateTime earlyAfter(DateTime day) =>
-          DateTime(day.year, day.month, day.day + 1);
+      DateTime earlyAfter(DateTime day) => DateTime(
+        day.year,
+        day.month,
+        todayEmpty && day.day + 1 == today.day ? day.day + 2 : day.day + 1,
+      );
       final target = todayEmpty
           ? DateTime(
               today.year,
@@ -290,11 +293,27 @@ void main() {
         for (var episode = 1; episode <= 20; episode++)
           TmdbEpisode(number: episode, date: date(early)),
         TmdbEpisode(number: 21, date: date(target)),
-        // 月末时 `day + 1` 会跨月落进下个月网格；固定在同月，
-        // 保证「今天无更新也保留全部分段」断言与运行日期无关。
+        // 固定在同月并避开空日，确保月初和月末均保留完整分段。
         TmdbEpisode(number: 22, date: date(earlyAfter(early))),
       ];
     }
+
+    test('空日夹具在月初及月末均不产生当天集数', () {
+      for (final year in [2024, 2026]) {
+        for (final month in [1, 2, 12]) {
+          final days = DateTime(year, month + 1, 0).day;
+          for (var day = 1; day <= days; day++) {
+            final today = DateTime(year, month, day);
+            final episodes = loadedEpisodes(today, todayEmpty: true);
+            final dates = episodes
+                .map((episode) => DateTime.parse(episode.date))
+                .toList();
+            expect(dates, isNot(contains(today)), reason: '$today 应没有更新');
+            expect(dates.every((date) => date.month == month), isTrue);
+          }
+        }
+      }
+    });
 
     testWidgets('首帧及异步数据就绪后无点击自动定位今天分段', (tester) async {
       final (today, episodes) = await pumpLoadingCalendar(
@@ -335,11 +354,11 @@ void main() {
       );
       expect(find.text('${today.month}月${today.day}日 没有更新'), findsOneWidget);
       expectHeaderVisible(tester, target);
-      // 夹具第 22 集固定在同月「早期日期 + 1」，该表头必须仍然存在。
+      // 夹具第 22 集在同月的另一日期，该表头必须仍然存在。
       final extraDay = DateTime(
         today.year,
         today.month,
-        (today.day == 1 ? 3 : 1) + 1,
+        today.day == 1 ? 4 : (today.day == 2 ? 3 : 2),
       );
       expect(dayHeader(extraDay), findsOneWidget);
       if (today.day > 2) {

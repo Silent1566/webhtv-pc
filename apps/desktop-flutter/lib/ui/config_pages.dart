@@ -27,6 +27,7 @@ import 'config_source_status_view.dart';
 import 'glass_dialog.dart';
 import 'glass_surface.dart';
 import 'glass_widgets.dart';
+import 'lan_sync_pairing_dialog.dart';
 import 'settings_layout.dart';
 import 'tmdb_account_section.dart';
 import 'shell_unpack_dialogs.dart';
@@ -2333,8 +2334,76 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
     );
   }
 
+  Future<bool> _pairSecurePeer({
+    required String name,
+    required String uuid,
+    required String address,
+  }) async {
+    final sync = _sync;
+    final paired = await showDialog<bool>(
+      context: context,
+      builder: (_) => LanSyncPairingDialog(
+        targetName: name,
+        probeFingerprint: () => sync.probeLanFingerprint(address),
+        onCancel: () => unawaited(sync.revokeLanPairing(uuid)),
+        pair: (fingerprint, code) async {
+          if (!mounted) throw StateError('Pairing page disposed');
+          await sync.pairLanPeer(
+            deviceBase: address,
+            targetUuid: uuid,
+            fingerprint: fingerprint,
+            code: code,
+          );
+          if (!mounted) {
+            await sync.revokeLanPairing(uuid);
+            throw StateError('Pairing page disposed');
+          }
+        },
+      ),
+    );
+    if (!mounted) return false;
+    return paired == true &&
+        _sync.isLanPeerPaired(deviceBase: address, targetUuid: uuid);
+  }
+
+  Future<bool> _ensureSecurePeer(SyncPeer peer) async =>
+      _sync.isLanPeerPaired(deviceBase: peer.address, targetUuid: peer.uuid) ||
+      await _pairSecurePeer(
+        name: peer.name,
+        uuid: peer.uuid,
+        address: peer.address,
+      );
+
   Future<void> _push(SyncPeer peer) async {
+    if (!_sync.pushEnabled) {
+      await _sync.pushHistoryTo(peer);
+      return;
+    }
+    if (!await _ensureSecurePeer(peer) || !mounted) return;
+    if (!_sync.isLanPeerPaired(
+      deviceBase: peer.address,
+      targetUuid: peer.uuid,
+    )) {
+      return;
+    }
     final result = await _sync.pushHistoryTo(peer);
+    if (!mounted || result == null) return;
+    showToast(result.describe(), kind: ToastKind.success);
+  }
+
+  Future<void> _pushKeep(SyncPeer peer) async {
+    if (!_sync.pushEnabled) {
+      await _sync.pushKeepTo(peer);
+      return;
+    }
+    if (!await _ensureSecurePeer(peer) || !mounted) return;
+    if (!_sync.isLanPeerPaired(
+      deviceBase: peer.address,
+      targetUuid: peer.uuid,
+    )) {
+      return;
+    }
+    final result = await _sync.pushKeepTo(peer);
     if (!mounted || result == null) return;
     showToast(result.describe(), kind: ToastKind.success);
   }
@@ -2744,14 +2813,14 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
               SwitchListTile(
                 key: const ValueKey('android-sync-push'),
                 title: const Text('向安卓推送'),
-                subtitle: const Text('默认关闭：把本机历史/收藏推送到已授权设备'),
+                subtitle: const Text('手动历史/收藏仅经屏幕核对后的固定证书 TLS 发送；重启后需重新配对'),
                 value: sync.pushEnabled,
                 onChanged: sync.busy ? null : sync.setPushEnabled,
               ),
               SwitchListTile(
                 key: const ValueKey('android-sync-settings'),
-                title: const Text('同步设置项（含凭据）'),
-                subtitle: const Text('默认关闭：开启后会把 TMDB 等含凭据的设置推送到对端'),
+                title: const Text('同步设置项（当前安全阶段不可用）'),
+                subtitle: const Text('Stage1 明确拒绝设置/备份发送，不会传输凭据'),
                 value: sync.settingsSyncEnabled,
                 onChanged: sync.busy ? null : sync.setSettingsSyncEnabled,
               ),
@@ -2764,6 +2833,12 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
                 ),
               ],
             ],
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              '安全发送仅支持手动历史与收藏；不同应用版本可按现有 APK 配对契约互通。PC 接收服务和实时同步尚未升级为固定证书 TLS，设置/备份与能力协商不包含在本阶段。',
+            ),
           ),
           SettingsSection(
             title: '实时同步',
@@ -2985,10 +3060,16 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
             label: const Text('推送历史'),
           ),
           OutlinedButton.icon(
+            key: const ValueKey('realtime-manual-push-keep'),
+            onPressed: blocking ? null : _pushKeepToActivePeer,
+            icon: const Icon(Icons.bookmark_outline),
+            label: const Text('推送收藏'),
+          ),
+          OutlinedButton.icon(
             key: const ValueKey('realtime-manual-push-settings'),
-            onPressed: blocking ? null : _pushSettingsToActivePeer,
+            onPressed: null,
             icon: const Icon(Icons.tune_outlined),
-            label: const Text('推送设置'),
+            label: const Text('推送设置（当前不可用）'),
           ),
         ],
       ),
@@ -3030,11 +3111,10 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
     await _push(peer);
   }
 
-  /// 推送设置到当前目标设备（需已开启含凭据同步）。
-  Future<void> _pushSettingsToActivePeer() async {
+  Future<void> _pushKeepToActivePeer() async {
     final peer = _activePeer();
     if (peer == null) return;
-    await _sync.pushSettingsTo(peer);
+    await _pushKeep(peer);
   }
 
   /// 手动推送的目标：最近接入的设备（未授权时提示授权）。
@@ -3071,6 +3151,33 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
                   onPressed: _sync.busy ? null : () => _import(device),
                   icon: const Icon(Icons.cloud_download_outlined),
                   label: const Text('导入站点'),
+                ),
+                OutlinedButton.icon(
+                  key: ValueKey('android-lan-pair-${device.uuid}'),
+                  onPressed: _sync.busy
+                      ? null
+                      : () async {
+                          final ok = await _pairSecurePeer(
+                            name: device.name,
+                            uuid: device.uuid,
+                            address: device.reachableBase,
+                          );
+                          if (ok && mounted) {
+                            showToast(
+                              '已为本次运行完成安全配对；不会发送同步数据',
+                              kind: ToastKind.success,
+                            );
+                          }
+                        },
+                  icon: const Icon(Icons.verified_user_outlined),
+                  label: Text(
+                    _sync.isLanPeerPaired(
+                          deviceBase: device.reachableBase,
+                          targetUuid: device.uuid,
+                        )
+                        ? '重新安全配对'
+                        : '安全发送配对',
+                  ),
                 ),
               ],
             ),
@@ -3118,6 +3225,29 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
               key: const ValueKey('android-sync-push-now'),
               onPressed: _sync.busy ? null : () => _push(peer),
               child: const Text('推送到设备'),
+            ),
+            FilledButton.tonal(
+              key: ValueKey('android-sync-push-keep-${peer.uuid}'),
+              onPressed: _sync.busy ? null : () => _pushKeep(peer),
+              child: const Text('推送收藏'),
+            ),
+            OutlinedButton(
+              key: ValueKey('android-sync-pair-${peer.uuid}'),
+              onPressed: _sync.busy
+                  ? null
+                  : () => _pairSecurePeer(
+                      name: peer.name,
+                      uuid: peer.uuid,
+                      address: peer.address,
+                    ),
+              child: Text(
+                _sync.isLanPeerPaired(
+                      deviceBase: peer.address,
+                      targetUuid: peer.uuid,
+                    )
+                    ? '已安全配对 · 重新配对'
+                    : '安全配对',
+              ),
             ),
             IconButton(
               key: ValueKey('sync-peer-revoke-${peer.uuid}'),

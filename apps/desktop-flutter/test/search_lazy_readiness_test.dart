@@ -135,6 +135,36 @@ void main() {
   );
 
   test(
+    'cancellation log excludes a completed unsupported readiness skip',
+    () async {
+      expect(
+        await state.setSiteManualOrder(['unrelated', 'cold', 'base']),
+        isTrue,
+      );
+      void cancelAfterSkip() {
+        if (state.activeSearch?.skippedUnsupported == 1) {
+          state.cancelSearch();
+        }
+      }
+
+      state.addListener(cancelAfterSkip);
+      try {
+        final result = await state.searchAll('cold query', maxConcurrency: 1);
+        expect(result.cancelled, isTrue);
+        expect(result.skippedUnsupported, 1);
+        expect(result.totalSites, 1);
+        expect(result.results, isEmpty);
+        final message = state.log.entries
+            .lastWhere((entry) => entry.scope == 'search')
+            .message;
+        expect(message, contains('未完成来源=1'));
+      } finally {
+        state.removeListener(cancelAfterSkip);
+      }
+    },
+  );
+
+  test(
     'unready unsupported site is skipped only after its own preparation',
     () async {
       final result = await state.searchAll('cold query', siteKey: 'unrelated');

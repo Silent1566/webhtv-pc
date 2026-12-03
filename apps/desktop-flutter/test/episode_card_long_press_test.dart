@@ -502,8 +502,10 @@ void _pageTests() {
         final tile = tester.widget<TmdbEpisodeCardTile>(
           find.ancestor(of: target, matching: find.byType(TmdbEpisodeCardTile)),
         );
-        expect(tile.card.number, index + 1, reason: '旧卡片仍按位置推号，不能改变旧管线');
-        expect(tile.card.overview, '基础${index + 1}', reason: '前置证明已有猜号元数据');
+        expect(tile.card.number, lessThanOrEqualTo(0));
+        expect(tile.card.title, name);
+        expect(tile.card.overview, isNull);
+        expect(tile.card.stillUrl, isNull);
         await longPressCard(tester, target);
         final modal = find.byKey(const ValueKey('tmdb-episode-details'));
         expect(client.episodePaths, isEmpty, reason: '源名无明确集号时不得虚构当集请求');

@@ -2171,9 +2171,10 @@ class EpisodeDurationStrip extends StatelessWidget {
           children: [
             for (final card in cards)
               Tooltip(
-                message: card.runtime > 0
-                    ? 'E${card.number} · ${card.runtime} 分钟'
-                    : 'E${card.number} · 时长未知',
+                message: [
+                  card.number > 0 ? 'E${card.number}' : card.title,
+                  card.runtime > 0 ? '${card.runtime} 分钟' : '时长未知',
+                ].join(' · '),
                 waitDuration: const Duration(milliseconds: 300),
                 child: Container(
                   width: card.runtime > 0
@@ -2341,51 +2342,52 @@ class TmdbEpisodeCardTile extends StatelessWidget {
                       url: card.stillUrl,
                       fallbackUrl: posterUrl,
                     ),
-                    Positioned(
-                      left: 6,
-                      top: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surface.withValues(
-                            alpha: 0.78,
+                    if (card.number > 0)
+                      Positioned(
+                        left: 6,
+                        top: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
                           ),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (manualMatched) ...[
-                              Icon(
-                                Icons.edit,
-                                size: 11,
-                                color: theme.colorScheme.primary,
-                              ),
-                              const SizedBox(width: 2),
-                            ],
-                            Text(
-                              unitLabelOverride ??
-                                  (card.seasonNumber > 0
-                                      ? 'S${card.seasonNumber}E${card.number}'
-                                      : 'E${card.number}'),
-                              style: theme.textTheme.labelSmall,
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surface.withValues(
+                              alpha: 0.78,
                             ),
-                            if (duplicateTarget) ...[
-                              const SizedBox(width: 4),
-                              Text(
-                                '重复',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.error,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (manualMatched) ...[
+                                Icon(
+                                  Icons.edit,
+                                  size: 11,
+                                  color: theme.colorScheme.primary,
                                 ),
+                                const SizedBox(width: 2),
+                              ],
+                              Text(
+                                unitLabelOverride ??
+                                    (card.seasonNumber > 0
+                                        ? 'S${card.seasonNumber}E${card.number}'
+                                        : 'E${card.number}'),
+                                style: theme.textTheme.labelSmall,
                               ),
+                              if (duplicateTarget) ...[
+                                const SizedBox(width: 4),
+                                Text(
+                                  '重复',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.error,
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
-                    ),
                     if (card.variantCount > 1)
                       Positioned(
                         right: 6,

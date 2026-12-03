@@ -137,6 +137,23 @@ List<Site> _parseSites(Object? value, List<String> diagnostics) {
       diagnostics.add('跳过重复站点 key=${site.key}');
       continue;
     }
+    final raw = asMap(item);
+    for (final flag in ['searchable', 'changeable', 'quickSearch']) {
+      final value = raw[flag];
+      final valid =
+          value == null ||
+          value is bool ||
+          value is num && (value == 0 || value == 1 || value == 2) ||
+          value is String &&
+              const {
+                '0',
+                '1',
+                '2',
+                'true',
+                'false',
+              }.contains(value.trim().toLowerCase());
+      if (!valid) diagnostics.add('站点 ${site.key} 的 $flag 非法，已按禁用处理');
+    }
     sites.add(site);
   }
   return sites;

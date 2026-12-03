@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/history_view.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/site_group_rules.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
@@ -78,9 +79,12 @@ void main() {
     }
   }
 
-  Future<void> prepare(WidgetTester tester) async {
+  Future<void> prepare(
+    WidgetTester tester, {
+    String configJson = _configJson,
+  }) async {
     await tester.runAsync(() async {
-      final ok = await state.importConfig(_configJson);
+      final ok = await state.importConfig(configJson);
       expect(ok, isTrue, reason: '配置导入应成功');
     });
   }
@@ -129,6 +133,9 @@ void main() {
       findsOneWidget,
       reason: '错误条 CTA 必须升起换源浮层',
     );
+    expect(state.activeSearch, isNull);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
     expect(
       find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
       findsOneWidget,
@@ -261,6 +268,91 @@ void main() {
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
   });
 
+  testWidgets('换源按自定义分组搜索，仅组内站点参与请求', (tester) async {
+    final config = jsonDecode(_configJson) as Map<String, dynamic>;
+    (config['sites'] as List).add({
+      'key': 'ui-other',
+      'name': '其他站[官]',
+      'type': 1,
+      'api': 'http://127.0.0.1:1/api/other/',
+      'searchable': 1,
+    });
+    await prepare(tester, configJson: jsonEncode(config));
+    expect(
+      await tester.runAsync(
+        () => state.setSiteGroupSettings(
+          const SiteGroupSettings(
+            rules: [
+              SiteGroupRule(id: 'custom', name: '自定义', pattern: r'^(换源)站'),
+            ],
+          ),
+        ),
+      ),
+      isTrue,
+    );
+    await pumpDetail(tester);
+    await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('source-swap-sites')));
+    await pumpFrames(tester, times: 4);
+    expect(find.byKey(const ValueKey('search-site-group')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('search-site-group')));
+    await pumpFrames(tester, times: 4);
+    await tester.tap(find.byKey(const ValueKey('search-site-group-换源')));
+    await pumpFrames(tester, times: 4);
+    expect(
+      find.byKey(const ValueKey('search-site-check-ui-other')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('search-site-check-ui-swap')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('search-site-apply')));
+    await pumpFrames(tester, times: 4);
+    expect(siteClient.searchKeywords, isEmpty);
+    expect(state.activeSearch, isNull);
+
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
+    final batch = state.activeSearch!;
+    expect(batch.siteKeys, {'ui-swap'});
+    expect(batch.group, '换源');
+    expect(batch.results.map((entry) => entry.siteKey), ['ui-swap']);
+    expect(siteClient.searchKeywords, [detailVod().vodName]);
+    expect(siteClient.searchKeywords, [detailVod().vodName]);
+  });
+
+  testWidgets('关闭未提交的换源不取消后来发起的其它搜索', (tester) async {
+    await prepare(tester);
+    await pumpDetail(tester);
+    await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
+    await pumpFrames(tester);
+    expect(state.activeSearch, isNull);
+
+    final response = siteClient.searchResponse = Completer<void>();
+    final search = state.searchAll(detailVod().vodName);
+    final batch = state.activeSearch!;
+    try {
+      await pumpFrames(tester, times: 4);
+      expect(siteClient.searchKeywords, [detailVod().vodName]);
+      expect(batch.finished, isFalse);
+      expect(
+        find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const ValueKey('source-swap-close')));
+      await pumpFrames(tester, times: 4);
+      expect(state.activeSearch, same(batch));
+      expect(batch.cancelled, isFalse);
+      expect(batch.finished, isFalse);
+    } finally {
+      response.complete();
+      await search;
+    }
+    expect(batch.succeededCount, 1);
+  });
+
   testWidgets('勾选并解析后并入：外部线路带站点色点且被选中', (tester) async {
     await prepare(tester);
     await pumpDetail(tester);
@@ -325,6 +417,7 @@ class _SwapSiteClient extends http.BaseClient {
 
   /// 搜索请求的 `wd` 参数。
   final List<String> searchKeywords = [];
+  Completer<void>? searchResponse;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -333,6 +426,7 @@ class _SwapSiteClient extends http.BaseClient {
     Map<String, Object?> payload;
     if (keyword != null) {
       searchKeywords.add(keyword);
+      await searchResponse?.future;
       payload = {
         'page': 1,
         'pagecount': 1,

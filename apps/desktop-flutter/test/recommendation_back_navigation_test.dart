@@ -10,11 +10,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/temp_dirs.dart';
 import 'support/test_fonts.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/search_site_scope.dart';
+import 'package:webhtv_pc/services/spider_router.dart';
+import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/site_service.dart';
@@ -38,11 +43,22 @@ final _site = Site(
   name: '当前站',
   type: 1,
   api: 'https://fixture.invalid',
+  searchable: true,
+);
+final _swapSite = Site(
+  key: 'playable',
+  name: '播放站',
+  type: 1,
+  api: 'https://swap-fixture.invalid',
+  searchable: true,
 );
 final _originVod = Vod(vodId: 'origin', vodName: '原作品');
 
 // Only the external site response is replaced; loadDetail/clearDetail stay real.
 class _DetailFixture implements SiteService {
+  _DetailFixture(this.router);
+  @override
+  final SpiderRouter router;
   Future<void>? delay;
 
   @override
@@ -190,7 +206,7 @@ class _BackState extends fixtures.SourceState {
         overrideDetail: false,
       );
 
-  final _service = _DetailFixture();
+  late final _service = _DetailFixture(fixtureRouter);
   int detailClears = 0;
 
   @override
@@ -216,25 +232,41 @@ class _BackState extends fixtures.SourceState {
   MultiSiteSearchOutcome? get activeSearch => _swapOutcome;
 
   @override
+  Iterable<SiteListItem> get searchSiteItems => [
+    SiteListItem(
+      site: _swapSite,
+      availability: const SiteAvailability(
+        available: true,
+        runtimeName: 'test',
+      ),
+    ),
+  ];
+
+  @override
   Future<MultiSiteSearchOutcome> searchAll(
     String keyword, {
     String? siteKey,
     String? group,
+    SearchSiteScope? scope,
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
   }) async {
     _swapOutcome = MultiSiteSearchOutcome(
-      runId: 1,
+      runId: (_swapOutcome?.runId ?? 0) + 1,
       keyword: keyword,
+      siteKey: siteKey ?? '',
+      group: group ?? scope?.group ?? '',
+      siteKeys: scope?.siteKeys,
       results: [
-        SiteSearchEntry(
-          siteKey: 'playable',
-          siteName: '播放站',
-          result: SiteResult(
-            list: [Vod(vodId: 'real', vodName: '导航剧')],
+        if (scope == null || scope.includes('playable'))
+          SiteSearchEntry(
+            siteKey: 'playable',
+            siteName: '播放站',
+            result: SiteResult(
+              list: [Vod(vodId: 'real', vodName: '导航剧')],
+            ),
           ),
-        ),
       ],
     )..finished = true;
     notifyListeners();
@@ -334,6 +366,12 @@ Future<void> _sheet(WidgetTester tester) async {
   await _settle(tester);
   expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
   expect(find.text('需要换源播放'), findsNothing);
+  await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+  await _settle(tester);
+  expect(
+    find.byKey(const ValueKey('source-swap-row-playable-real')),
+    findsOneWidget,
+  );
 }
 
 Future<void> _capture(
@@ -356,7 +394,6 @@ Future<void> _capture(
 }
 
 void main() {
-
   setUpAll(() async {
     // 跨平台：字体路径按平台探测，缺失则跳过（见 test/support/test_fonts.dart）。
     await loadFixtureFonts();
@@ -371,6 +408,13 @@ void main() {
     addTearDown(() => deleteTempDirBestEffortSync(dir));
     addTearDown(state.dispose);
     await tester.runAsync(state.bootstrap);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
+      ),
+    );
     final key = GlobalKey();
     final base = buildAppTheme(Brightness.dark);
     await tester.pumpWidget(
