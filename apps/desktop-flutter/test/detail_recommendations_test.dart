@@ -10,10 +10,13 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/temp_dirs.dart';
 import 'support/test_fonts.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/http_api.dart';
+import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/core/following.dart';
 import 'package:webhtv_pc/core/tmdb_media.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
@@ -73,6 +76,13 @@ DetailRecommendationDependencies deps({
           ),
   },
 );
+
+Finder _mainDetailScroll() => find
+    .byWidgetPredicate(
+      (widget) =>
+          widget is Scrollable && widget.axisDirection == AxisDirection.down,
+    )
+    .first;
 
 class SourceState extends AppState with ExternalMetaOff {
   SourceState(
@@ -150,10 +160,30 @@ class SourceState extends AppState with ExternalMetaOff {
       siteOverride: siteOverride,
     );
   }
+
+  final _fixtureHttp = HttpApiClient(
+    client: MockClient((_) async => http.Response('{}', 404)),
+  );
+  SpiderRouter? _fixtureRouter;
+  SpiderRouter get fixtureRouter => _fixtureRouter ??= SpiderRouter(
+    client: _fixtureHttp,
+    globalHeaders: const [],
+  );
+
+  @override
+  void dispose() {
+    _fixtureRouter?.dispose();
+    _fixtureHttp.close();
+    super.dispose();
+  }
 }
 
 class _Task6EmptyService implements SiteService {
-  _Task6EmptyService({this.withIdentity = true});
+  _Task6EmptyService({required this.router, this.withIdentity = true});
+  @override
+  final SpiderRouter router;
+  @override
+  AppConfig get appConfig => AppConfig(sites: [_currentSite()]);
   final bool withIdentity;
 
   @override
@@ -197,7 +227,7 @@ class _Task6EmptySourceState extends SourceState {
     Site? siteOverride,
   }) => super.loadDetail(
     vod,
-    serviceOverride: _Task6EmptyService(),
+    serviceOverride: _Task6EmptyService(router: fixtureRouter),
     siteOverride: siteOverride,
   );
 }
@@ -335,7 +365,7 @@ Future<void> _revealInViewport(WidgetTester tester, Finder finder) async {
       final rect = tester.getRect(finder.first);
       if (rect.top >= 0 && rect.bottom <= viewport.height) return;
     }
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -200));
     await tester.pump();
   }
 }
@@ -348,11 +378,11 @@ Site _currentSite() => Site(
 );
 
 void main() {
-
   setUpAll(() async {
     // 跨平台：字体路径按平台探测，缺失则跳过（见 test/support/test_fonts.dart）。
     await loadFixtureFonts();
-  });  setUp(() {});
+  });
+  setUp(() {});
   Future<void> size(WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
@@ -431,7 +461,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView).first, const Offset(0, -2500));
+      await tester.drag(_mainDetailScroll(), const Offset(0, -2500));
       await tester.pumpAndSettle();
       expect(find.text('个性推荐 · 豆瓣'), findsOneWidget);
       await tester.ensureVisible(
@@ -825,7 +855,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
     await tester.pumpAndSettle();
     final recommendations = tester.widget<DetailRecommendations>(
       find.byType(DetailRecommendations),
@@ -909,7 +939,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+      await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
       await tester.pumpAndSettle();
       final recommendations = tester.widget<DetailRecommendations>(
         find.byType(DetailRecommendations),
@@ -1086,7 +1116,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+      await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
       await tester.pumpAndSettle();
       expect(
         tester
@@ -1126,7 +1156,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+      await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
       await tester.pumpAndSettle();
       final card = find.byKey(const ValueKey('recommendation-related-movie:2'));
       await tester.ensureVisible(card);
@@ -1344,7 +1374,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
     await tester.pumpAndSettle();
     final card = find.byKey(const ValueKey('recommendation-related-movie:2'));
     await tester.ensureVisible(card);
@@ -1381,7 +1411,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
     await tester.pumpAndSettle();
     final card = find.byKey(const ValueKey('recommendation-related-movie:2'));
     await tester.ensureVisible(card);
@@ -1415,7 +1445,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, -2200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
     await tester.pumpAndSettle();
     final card = find.byKey(const ValueKey('recommendation-related-movie:2'));
     await tester.ensureVisible(card);
@@ -1750,7 +1780,7 @@ void main() {
       await _pumpRounds(tester, rounds: 120);
       return (state: state, requests: requests, capture: capture, store: store);
     }
-    await tester.drag(find.byType(Scrollable).first, const Offset(0, -2200));
+    await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
     await _pumpRounds(tester);
     final key = ValueKey(
       'recommendation-related-${recommendation.mediaType.wireName}:${recommendation.tmdbId}',
@@ -1957,7 +1987,10 @@ void main() {
         tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
         'origin',
       );
-      fixture.state.detailService = _Task6EmptyService(withIdentity: false);
+      fixture.state.detailService = _Task6EmptyService(
+        router: fixture.state.fixtureRouter,
+        withIdentity: false,
+      );
       final directRequests = fixture.requests
           .where(
             (path) => path.endsWith('/tv/1399') || path.endsWith('/movie/2'),
@@ -2039,7 +2072,10 @@ void main() {
           extra: {'tmdb_id': 1399, 'media_type': 'tv'},
         ),
         siteOverride: _currentSite(),
-        serviceOverride: _Task6EmptyService(withIdentity: false),
+        serviceOverride: _Task6EmptyService(
+          router: fixture.state.fixtureRouter,
+          withIdentity: false,
+        ),
       );
       await _pumpRounds(tester, rounds: 120);
       expect(fixture.state.tmdb.hasMatch, isTrue);
@@ -2057,7 +2093,10 @@ void main() {
           type: 1,
           api: 'https://fixture.invalid/other',
         ),
-        serviceOverride: _Task6EmptyService(withIdentity: false),
+        serviceOverride: _Task6EmptyService(
+          router: fixture.state.fixtureRouter,
+          withIdentity: false,
+        ),
       );
       await _pumpRounds(tester, rounds: 120);
       expect(

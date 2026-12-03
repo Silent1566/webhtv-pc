@@ -1167,6 +1167,7 @@ class TmdbEpisodeStrip extends StatefulWidget {
     this.cardWidth,
     this.height,
     this.gridMode = false,
+    this.sliverMode = false,
     this.showScrapedName = true,
     this.recentIndex = -1,
     this.foreignMarks = const {},
@@ -1224,6 +1225,9 @@ class TmdbEpisodeStrip extends StatefulWidget {
   /// 为什么需要：长剧集（几十集）在横向条里要滚很久，网格模式一屏能看到
   /// 更多集；上游同样提供「列表/网格」两种模式切换。
   final bool gridMode;
+
+  /// When enabled, the result belongs directly in the parent scroll view’s slivers.
+  final bool sliverMode;
   final bool showScrapedName;
 
   /// 卡片菜单（右键 / 长按）。`position` 是指针位置；长按时取最近一次按下点。
@@ -1303,23 +1307,13 @@ class _TmdbEpisodeStripState extends State<TmdbEpisodeStrip> {
       ? 0
       : widget.rangeIndex.clamp(0, widget.ranges.length - 1);
 
-  /// 当前要渲染的卡片与它们在 [TmdbEpisodeStrip.cards] 里的**原始下标**。
-  ///
-  /// 为什么要把原始下标一路带着走：分页只切**渲染**（§4.5），
-  /// 卡片 key 后缀、`onTap` 回调、`isRecent` 判定全部要用原始下标，
-  /// 否则第 2 区间会与第 1 区间撞 key、点卡会播错集。
-  List<(int, TmdbEpisodeCard)> get _visibleEntries {
-    if (widget.ranges.length <= 1) {
-      return [
-        for (var i = 0; i < widget.cards.length; i++) (i, widget.cards[i]),
-      ];
-    }
+  /// Bounds in the original card list, shared by layout, callbacks and marks.
+  (int, int) get _visibleBounds {
+    final length = widget.cards.length;
+    if (widget.ranges.length <= 1) return (0, length);
     final range = widget.ranges[_safeRangeIndex];
-    // 与 `EpisodeRangePolicy.slice` 同一套夹取规则，保证下标与它切出的
-    // 卡片**一一对应**（`slice` 会把 start 夹到 `[0, length]`）。
-    final start = range.start.clamp(0, widget.cards.length);
-    final end = range.end.clamp(start, widget.cards.length);
-    return [for (var i = start; i < end; i++) (i, widget.cards[i])];
+    final start = range.start.clamp(0, length);
+    return (start, range.end.clamp(start, length));
   }
 
   /// 区间 chip 条。**只在区间数 > 1 时渲染**（否则白占一行高度，
@@ -1358,89 +1352,96 @@ class _TmdbEpisodeStripState extends State<TmdbEpisodeStrip> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.cards.isEmpty) return const SizedBox.shrink();
-    final entries = _visibleEntries;
-    final strip = _buildStrip(context, entries);
-    if (widget.ranges.length <= 1) return strip;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildRangeBar(context),
-        const SizedBox(height: AppSpace.xs),
-        strip,
-      ],
-    );
-  }
-
-  /// 网格模式或横向滚动条。
-  ///
-  /// [entries] 是 `(原始下标, 卡片)`：所有 key 与回调都用**原始下标**。
-  Widget _buildStrip(
-    BuildContext context,
-    List<(int, TmdbEpisodeCard)> entries,
-  ) {
-    // 目标宽：调用方给了就用调用方的（站点详情页按集数定列）。
-    // 没给就是纯 TMDB 页：没有「集数策略」，沿用 260 的大卡默认——但只放大、
-    // 不缩小，全屏时跟着密度档一起长。
+    if (widget.cards.isEmpty) {
+      return widget.sliverMode
+          ? const SliverToBoxAdapter(child: SizedBox.shrink())
+          : const SizedBox.shrink();
+    }
+    final (start, end) = _visibleBounds;
+    final count = end - start;
     final target = widget.cardWidth ?? LayoutScale.upscale(context, 260);
-    if (widget.gridMode) {
-      final spacing = LayoutScale.gutter(context);
-      return LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = _gridColumns(constraints.maxWidth, target, spacing);
-          final cardWidth = _gridCardWidth(
-            constraints.maxWidth,
-            target,
-            spacing,
-          );
-          final cardHeight = _episodeCardHeight(context, cardWidth);
-          return GridView.builder(
-            key: ValueKey('${widget.keyPrefix}-grid'),
-            // **必须显式清零**：垂直、无 controller 的 GridView 是「primary」滚动视图，
-            // 会把 `MediaQuery.padding` 当成自己的内边距。详情页在 AppBar 下，
-            // top padding 是 56——于是区间条与第一行卡片之间凭空多出 56px
-            // （用户 2026-11-12 反馈「分组按钮和卡片间隔太大」，量出来正是 60 = 56 + 4）。
-            padding: EdgeInsets.zero,
-            primary: false,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              mainAxisExtent: widget.height ?? cardHeight,
-              crossAxisSpacing: spacing,
-              mainAxisSpacing: spacing,
-            ),
-            itemCount: entries.length,
-            itemBuilder: (context, index) => _tile(
-              originalIndex: entries[index].$1,
-              card: entries[index].$2,
-              width: cardWidth,
-            ),
-          );
-        },
+    final spacing = LayoutScale.gutter(context);
+    Widget tile(int index, double width) => _tile(
+      originalIndex: start + index,
+      card: widget.cards[start + index],
+      width: width,
+    );
+
+    Widget grid(BuildContext context, double width) {
+      final cardWidth = _gridCardWidth(width, target, spacing);
+      final layout = SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: _gridColumns(width, target, spacing),
+        mainAxisExtent: widget.height ?? _episodeCardHeight(context, cardWidth),
+        crossAxisSpacing: spacing,
+        mainAxisSpacing: spacing,
+      );
+      final children = SliverChildBuilderDelegate(
+        (_, index) => tile(index, cardWidth),
+        childCount: count,
+      );
+      final key = ValueKey('${widget.keyPrefix}-grid');
+      if (widget.sliverMode) {
+        return SliverGrid(key: key, gridDelegate: layout, delegate: children);
+      }
+      // Box callers need the full extent and must not inherit the app bar inset.
+      return GridView.custom(
+        key: key,
+        padding: EdgeInsets.zero,
+        primary: false,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: layout,
+        childrenDelegate: children,
       );
     }
-    return SizedBox(
-      height: widget.height ?? _episodeCardHeight(context, target),
-      // 集数多到溢出时用鼠标左右拖（用户反馈 2026-10-20）。
-      child: HorizontalMouseDrag(
-        child: ListView.separated(
-          key: ValueKey('${widget.keyPrefix}-strip'),
-          scrollDirection: Axis.horizontal,
-          itemCount: entries.length,
-          separatorBuilder: (_, _) =>
-              SizedBox(width: LayoutScale.gutter(context)),
-          itemBuilder: (context, index) => SizedBox(
-            width: target,
-            child: _tile(
-              originalIndex: entries[index].$1,
-              card: entries[index].$2,
-              width: target,
+
+    Widget? header;
+    if (widget.ranges.length > 1) {
+      header = Padding(
+        padding: const EdgeInsets.only(bottom: AppSpace.xs),
+        child: _buildRangeBar(context),
+      );
+    }
+    if (widget.sliverMode && widget.gridMode) {
+      final sliver = SliverLayoutBuilder(
+        builder: (context, constraints) =>
+            grid(context, constraints.crossAxisExtent),
+      );
+      return header == null
+          ? sliver
+          : SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(child: header),
+                sliver,
+              ],
+            );
+    }
+
+    final strip = widget.gridMode
+        ? LayoutBuilder(
+            builder: (context, constraints) =>
+                grid(context, constraints.maxWidth),
+          )
+        : SizedBox(
+            height: widget.height ?? _episodeCardHeight(context, target),
+            child: HorizontalMouseDrag(
+              child: ListView.separated(
+                key: ValueKey('${widget.keyPrefix}-strip'),
+                scrollDirection: Axis.horizontal,
+                itemCount: count,
+                separatorBuilder: (_, _) => SizedBox(width: spacing),
+                itemBuilder: (_, index) =>
+                    SizedBox(width: target, child: tile(index, target)),
+              ),
             ),
-          ),
-        ),
-      ),
-    );
+          );
+    final box = header == null
+        ? strip
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [header, strip],
+          );
+    return widget.sliverMode ? SliverToBoxAdapter(child: box) : box;
   }
 
   /// 最近一次指针按下的位置：长按菜单贴在用户按下的地方。

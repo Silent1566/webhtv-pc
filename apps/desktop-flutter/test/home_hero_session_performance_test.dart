@@ -28,6 +28,15 @@ import 'package:webhtv_pc/state/home_hero_session.dart';
 
 import 'support/detail_test_seams.dart';
 
+class _SessionLog extends MemoryOnlyLogService {
+  void Function(String)? onInfo;
+  @override
+  void info(String message, {String? scope}) {
+    super.info(message, scope: scope);
+    onInfo?.call(message);
+  }
+}
+
 class _State extends AppState {
   _State(Directory dir, this.metadata)
     : super(
@@ -39,7 +48,7 @@ class _State extends AppState {
             'state': dir.path,
           },
         ),
-        log: MemoryOnlyLogService(),
+        log: _SessionLog(),
       );
   final TmdbService metadata;
   bool maximal = false;
@@ -140,6 +149,36 @@ PlaybackHistory row(int n, {String? picture}) => PlaybackHistory(
   durationMs: 600000,
   updatedAt: 1000 - n,
 );
+
+class _RetryImage extends Fake implements ui.Image {
+  _RetryImage(this.image, this.fail);
+  final ui.Image image;
+  final bool Function() fail;
+  @override
+  int get width => image.width;
+  @override
+  int get height => image.height;
+  @override
+  bool get debugDisposed => image.debugDisposed;
+  @override
+  List<StackTrace>? debugGetOpenHandleStackTraces() =>
+      image.debugGetOpenHandleStackTraces();
+  @override
+  ui.Image clone() => _RetryImage(image.clone(), fail);
+  @override
+  bool isCloneOf(ui.Image other) =>
+      image.isCloneOf(other is _RetryImage ? other.image : other);
+  @override
+  Future<ByteData?> toByteData({
+    ui.ImageByteFormat format = ui.ImageByteFormat.rawRgba,
+  }) {
+    debugPrint('HOME_PARTIAL native_export failing=${fail()}');
+    if (fail()) throw StateError('controlled partial Home export failure');
+    return image.toByteData(format: format);
+  }
+  @override
+  void dispose() => image.dispose();
+}
 
 class _ReadFile implements File {
   _ReadFile(this.file, this.opened);
@@ -277,6 +316,93 @@ void main() {
       picture.dispose();
     });
   }
+
+  testWidgets('partial session image save retries missing pick on next projection', (
+    tester,
+  ) async {
+    var failFirst = true;
+    final imageCache = PaintingBinding.instance.imageCache;
+    final handles = <ImageStreamCompleterHandle>[];
+    Future<void> prime(int n) async {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAABQAAAALQAQMAAAD1s08VAAAAA1BMVEUkaKt0Hkgp'
+          'AAAAh0lEQVR42u3BMQEAAADCoPVPbQlPoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+          'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4GsTfAAGc'
+          '95RKAAAAAElFTkSuQmCC';
+      final codec = await ui.instantiateImageCodec(base64Decode(png));
+      final image = (await codec.getNextFrame()).image;
+      codec.dispose();
+      final key = NetworkImage('https://fixture.invalid/backdrop$n.png');
+      final stream = OneFrameImageStreamCompleter(Future.value(ImageInfo(
+        image: _RetryImage(image, () => n == 0 && failFirst),
+      )));
+      handles.add(stream.keepAlive());
+      imageCache.putIfAbsent(key, () => stream);
+    }
+
+    debugPrint('HOME_PARTIAL stage=prime_start');
+    await tester.runAsync(() async { await prime(0); await prime(1); });
+    final saves = (await tester.runAsync(() async =>
+        <Completer<void>>[Completer<void>(), Completer<void>()]))!;
+    var saveCount = 0;
+    final log = state.log as _SessionLog;
+    log.onInfo = (message) {
+      if (message.startsWith('event=session_cache_save ')) {
+        if (saveCount < saves.length) saves[saveCount].complete();
+        saveCount++;
+      }
+    };
+    Future<bool> saved(int index) async {
+      try {
+        await saves[index].future.timeout(const Duration(seconds: 5));
+        return true;
+      } on TimeoutException {
+        return false;
+      }
+    }
+    addTearDown(() async {
+      log.onInfo = null;
+      imageCache.clear();
+      imageCache.clearLiveImages();
+      for (final handle in handles) { handle.dispose(); }
+    });
+    for (var n = 0; n < 2; n++) {
+      pending['https://fixture.invalid/backdrop$n.png'] =
+          Completer<HomeHeroArtEvidence?>()..complete(hd);
+    }
+    debugPrint('HOME_PARTIAL stage=primed');
+    await tester.runAsync(() => mount(tester));
+    debugPrint('HOME_PARTIAL stage=mounted');
+    await tester.runAsync(() => tester.pumpAndSettle());
+    expect(session.project(headerRules: const []).heroItems, hasLength(2));
+    debugPrint('HOME_PARTIAL stage=qualified');
+    await tester.runAsync(() => tester.pump());
+    debugPrint('HOME_PARTIAL stage=save_wait_start');
+    final firstSaved = await tester.runAsync(() => saved(0));
+    await tester.pump();
+    debugPrint('HOME_PARTIAL firstSaved=$firstSaved events=$saveCount');
+    expect(firstSaved, isTrue,
+        reason: 'fixture must observe the initial real partial publication');
+    debugPrint('HOME_PARTIAL stage=save_wait_done');
+    var stored = await tester.runAsync(() =>
+        HomeHeroStartupCache.session(directory: dir).readAsync(scope()));
+    debugPrint('HOME_PARTIAL stage=read_done events=$saveCount');
+    expect(stored!.map((item) => item.title), ['work1']);
+
+    debugPrint('HOME_PARTIAL stage=first_save_complete');
+    failFirst = false;
+    session.project(headerRules: const []);
+    tester.binding.scheduleFrame();
+    await tester.runAsync(() => tester.pump());
+    expect(await tester.runAsync(() => saved(1)), isTrue,
+        reason: 'same picks must retry after partial image export failure');
+    stored = await tester.runAsync(() =>
+        HomeHeroStartupCache.session(directory: dir).readAsync(scope()));
+    expect(stored!.map((item) => item.title).toSet(), {'work0', 'work1'});
+    expect(saveCount, 2);
+    session.detach();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'project never opens cache on caller; same scope restores once offline',

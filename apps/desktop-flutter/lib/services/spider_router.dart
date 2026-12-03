@@ -431,7 +431,8 @@ class SpiderRouter {
       _preparationEpoch + JarIntake.siteFilesRevision;
   String _sitePreparationRevision(Site site) =>
       '$_preparationRevision:${_sitePreparationRevisions[site.key] ?? 0}';
-  int _availabilityRuntimeRevision = -1;
+  int _pythonRuntimeRevision = LocalSpiderCommand.runtimeRevision;
+  final Set<String> _pythonSiteKeys = {};
   int _availabilityVersion = 0;
   int get availabilityVersion => _availabilityVersion;
 
@@ -446,10 +447,50 @@ class SpiderRouter {
 
   bool _disposed = false;
 
-  bool get availabilityPrepared =>
-      !_disposed &&
-      _availabilityRevision == _preparationRevision &&
-      _availabilityRuntimeRevision == LocalSpiderCommand.runtimeRevision;
+  bool get availabilityPrepared {
+    invalidatePythonRuntimes();
+    return !_disposed && _availabilityRevision == _preparationRevision;
+  }
+
+  int _runtimeRevisionFor(Site site) {
+    final key = _cacheKey(site);
+    final local = SpiderLocalBinding.matches(site.api)
+        ? (registry == null
+              ? null
+              : SpiderLocalBinding(registry: registry!).resolve(site.api))
+        : directSpiders[site.key];
+    final kind = directSpiderKind(site);
+    final usesPython = local != null
+        ? local.manifest.runtime.toLowerCase().startsWith('python')
+        : kind == DirectSpiderKind.py ||
+              kind == DirectSpiderKind.catVod ||
+              SpiderLocalBinding.matches(site.api);
+    if (usesPython) {
+      _pythonSiteKeys.add(key);
+      return LocalSpiderCommand.runtimeRevision;
+    }
+    _pythonSiteKeys.remove(key);
+    return 0;
+  }
+
+  /// Apply a published Python generation without evicting other runtimes.
+  void invalidatePythonRuntimes() {
+    final revision = LocalSpiderCommand.runtimeRevision;
+    if (_pythonRuntimeRevision == revision) return;
+    _pythonRuntimeRevision = revision;
+    _cache.removeWhere((key, _) => _pythonSiteKeys.contains(key));
+    _preparedAvailability.removeWhere(
+      (key, _) => _pythonSiteKeys.contains(key),
+    );
+    _preparedSidecars.removeWhere((key, _) => _pythonSiteKeys.contains(key));
+    _preparedCommands.removeWhere(
+      (key, _) => (jsonDecode(key) as List)[3]
+          .toString()
+          .toLowerCase()
+          .startsWith('python'),
+    );
+    _siteRevision++;
+  }
 
   SiteAvailability? preparedAvailability(Site site) =>
       availabilityPrepared ? _preparedAvailability[_cacheKey(site)] : null;
@@ -469,7 +510,7 @@ class SpiderRouter {
         _preparedAvailability[_cacheKey(site)] = classify(site);
       }
       _availabilityRevision = _preparationRevision;
-      _availabilityRuntimeRevision = LocalSpiderCommand.runtimeRevision;
+
       _availabilityVersion++;
       onAvailabilityChanged?.call();
       return Future.value();
@@ -510,7 +551,7 @@ class SpiderRouter {
         return;
       }
       final revision = _sitePreparationRevision(site);
-      final runtimeRevision = LocalSpiderCommand.runtimeRevision;
+      final runtimeRevision = _runtimeRevisionFor(site);
       final key = '$revision:$runtimeRevision:${_cacheKey(site)}';
       final pending = _availabilityFlights[key];
       if (pending != null) {
@@ -556,6 +597,7 @@ class SpiderRouter {
         if (pending != null) {
           await pending;
         } else {
+          final pythonRevision = LocalSpiderCommand.runtimeRevision;
           late final Future<void> future;
           future =
               _prepareCommandInBackground(
@@ -567,8 +609,13 @@ class SpiderRouter {
                   )
                   .then((snapshot) {
                     if (!_disposed &&
-                        runtimeRevision == LocalSpiderCommand.runtimeRevision) {
-                      LocalSpiderCommand.mergeSnapshot(snapshot);
+                        runtimeRevision == _runtimeRevisionFor(site)) {
+                      LocalSpiderCommand.mergeSnapshot(
+                        snapshot,
+                        includePython:
+                            pythonRevision ==
+                            LocalSpiderCommand.runtimeRevision,
+                      );
                     }
                   })
                   .whenComplete(() {
@@ -583,9 +630,10 @@ class SpiderRouter {
     }
     if (_disposed ||
         revision != _sitePreparationRevision(site) ||
-        runtimeRevision != LocalSpiderCommand.runtimeRevision) {
+        runtimeRevision != _runtimeRevisionFor(site)) {
       return;
     }
+    final pythonRevision = LocalSpiderCommand.runtimeRevision;
     final result = await _prepareAvailabilityInBackground(
       [site],
       registry?.root,
@@ -599,11 +647,14 @@ class SpiderRouter {
       LocalSpiderCommand.snapshot(),
     );
     if (_disposed ||
-        runtimeRevision != LocalSpiderCommand.runtimeRevision ||
+        runtimeRevision != _runtimeRevisionFor(site) ||
         revision != _sitePreparationRevision(site)) {
       return;
     }
-    LocalSpiderCommand.mergeSnapshot(result.runtimes);
+    LocalSpiderCommand.mergeSnapshot(
+      result.runtimes,
+      includePython: pythonRevision == LocalSpiderCommand.runtimeRevision,
+    );
     if (!availabilityPrepared) {
       _preparedCommands.clear();
       _preparedSidecars.clear();
@@ -613,7 +664,7 @@ class SpiderRouter {
     _preparedSidecars.addAll(result.sidecars);
     _preparedAvailability.addAll(result.availability);
     _availabilityRevision = _preparationRevision;
-    _availabilityRuntimeRevision = runtimeRevision;
+
     _availabilityVersion++;
     onAvailabilityChanged?.call();
   }
@@ -634,6 +685,7 @@ class SpiderRouter {
     String? jvmHostPath,
     LogService? log,
   }) {
+    invalidatePythonRuntimes();
     final key = _commandCacheKey(spider);
     if (_preparedCommands.containsKey(key)) return _preparedCommands[key];
     final command = LocalSpiderCommand.resolve(
@@ -656,7 +708,11 @@ class SpiderRouter {
   /// 站点表——判定本身始终如实反映磁盘。
   /// 并上 [JarIntake.siteFilesRevision]：导入/解包/探测结论刷新都算换代，
   /// 即使调用方忘了通知也不会读到旧结论。
-  int get siteRevision => _siteRevision + JarIntake.siteFilesRevision;
+  int get siteRevision {
+    invalidatePythonRuntimes();
+    return _siteRevision + JarIntake.siteFilesRevision;
+  }
+
   int _siteRevision = 0;
 
   /// 磁盘上的站点文件变了（导入/移除/解包/探测结论刷新）。
@@ -790,6 +846,8 @@ class SpiderRouter {
   /// `csp_*` 站点需要本地缓存的**桌面** jar（含 dex 的 Android jar 明确不支持）；
   /// 未安装运行时（无 Python/Node/Java）也必须如实报告而不是静默失败。
   SiteAvailability classifySite(Site site) {
+    invalidatePythonRuntimes();
+    _runtimeRevisionFor(site);
     // 直连/自动注册产物排在 csp_ 之前：CatVod 壳站点（api=csp_PyProxy）虽然
     // 名字像 JVM 绑定，实际由 Python sidecar 承载，必须先进直连分支。
     final registered = SpiderLocalBinding.matches(site.api)
@@ -1368,7 +1426,7 @@ class SpiderRouter {
   }
 
   SiteRuntime _create(Site site) {
-    final prepared = availabilityPrepared
+    final prepared = preparedAvailability(site) != null
         ? _preparedSidecars[_cacheKey(site)]
         : null;
     if (prepared != null && supervisor != null) {

@@ -28,6 +28,7 @@ import '../services/tmdb_identity_service.dart';
 import '../services/tmdb_season_service.dart';
 import '../services/tmdb_service.dart';
 import '../ui/tmdb_widgets.dart' show TmdbLoadPhase;
+import '../ui/detail_metadata_projection.dart';
 
 /// TMDB 详情页状态。
 class TmdbState extends ChangeNotifier {
@@ -347,25 +348,20 @@ class TmdbState extends ChangeNotifier {
   // 展示模型（`04` §3、§4.2：海报 / 导演 / 剧照卡片 / 动态背景）
   // -------------------------------------------------------------------------
 
+  final _detailProjection = DetailMetadataProjection();
+
   /// 详情页展示模型（海报、背景图、剧照、演职人员、导演、类型…）。
   ///
   /// 未匹配或详情未就绪时退化为 `item` 快照（只有标题/海报/评分），
   /// 使头部至少能渲染，不会因缺少详情而空白。
   TmdbDetailData? get detailData {
-    final currentItem = item;
     final config = _config();
-    if (currentItem == null) return null;
-    final detail = _detail;
-    if (detail == null) {
-      return TmdbDetailData.fromItem(currentItem);
-    }
-    return TmdbDetailData.fromDetail(
-      detail,
+    return _detailProjection.resolve(
+      item: item,
+      detail: _detail,
       imageBase: config.imageBase,
       backdropBase: config.backdropBase,
-      item: currentItem,
-      // 详情没给时长时，用已加载剧集的众数时长（用户反馈的「没有其他信息」）。
-      runtimeFallback: tmdbTypicalRuntime(_episodes),
+      episodes: _episodes,
     );
   }
 
@@ -1540,6 +1536,7 @@ class TmdbState extends ChangeNotifier {
   /// 清空状态（离开详情页时调用，`04` §2.2）。
   void clear() {
     if (_disposed) return;
+    _detailProjection.clear();
     _generation++;
     _metadataGeneration++;
     _phase = TmdbLoadPhase.idle;
@@ -1577,6 +1574,7 @@ class TmdbState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _detailProjection.clear();
     _disposed = true;
     // 递增代际，使全部在途请求的回调失效（`04` §2.2）
     _generation++;

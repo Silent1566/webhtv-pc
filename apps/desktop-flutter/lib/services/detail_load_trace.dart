@@ -1,5 +1,5 @@
 import 'dart:math' as math;
-import 'dart:ui' show FrameTiming;
+import 'dart:ui' show FramePhase, FrameTiming;
 
 import 'log_service.dart';
 
@@ -31,6 +31,7 @@ class DetailLoadTrace {
   int _maxBuildUs = 0;
   int _maxRasterUs = 0;
   int _maxTotalUs = 0;
+  FrameTiming? _worstFrame;
   String? _frameEndStage;
   bool _framesFinished = false;
 
@@ -80,6 +81,9 @@ class DetailLoadTrace {
         _maxRasterUs,
         frame.rasterDuration.inMicroseconds,
       );
+      if (_worstFrame == null || total > _maxTotalUs) {
+        _worstFrame = frame;
+      }
       _maxTotalUs = math.max(_maxTotalUs, total);
     }
     if (_frameEnd != null && _observedThrough >= _frameEnd!) {
@@ -95,6 +99,15 @@ class DetailLoadTrace {
         : _frameEnd != null && _lastSampleFrame == _frameEnd
         ? 'complete'
         : 'partial';
+    final worst = _worstFrame;
+    final worstVsyncUs = worst?.vsyncOverhead.inMicroseconds ?? 0;
+    final worstBuildUs = worst?.buildDuration.inMicroseconds ?? 0;
+    final worstRasterQueueUs = worst == null
+        ? 0
+        : worst.timestampInMicroseconds(FramePhase.rasterStart) -
+              worst.timestampInMicroseconds(FramePhase.buildFinish);
+    final worstRasterUs = worst?.rasterDuration.inMicroseconds ?? 0;
+    final worstTotalUs = worst?.totalSpan.inMicroseconds ?? 0;
     mark(
       'frames',
       fields:
@@ -103,6 +116,12 @@ class DetailLoadTrace {
           'maxBuildMs=${(_maxBuildUs / 1000).toStringAsFixed(1)} '
           'maxRasterMs=${(_maxRasterUs / 1000).toStringAsFixed(1)} '
           'maxTotalMs=${(_maxTotalUs / 1000).toStringAsFixed(1)} '
+          'worstFrameNumber=${worst?.frameNumber ?? 'none'} '
+          'worstVsyncMs=${(worstVsyncUs / 1000).toStringAsFixed(1)} '
+          'worstBuildMs=${(worstBuildUs / 1000).toStringAsFixed(1)} '
+          'worstRasterQueueMs=${(worstRasterQueueUs / 1000).toStringAsFixed(1)} '
+          'worstRasterMs=${(worstRasterUs / 1000).toStringAsFixed(1)} '
+          'worstTotalMs=${(worstTotalUs / 1000).toStringAsFixed(1)} '
           'timingStatus=$status reason=$reason',
     );
   }

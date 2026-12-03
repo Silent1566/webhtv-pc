@@ -1557,7 +1557,11 @@ class HomeHeroSession extends ChangeNotifier {
           ),
         );
       }
-      if (!current() || saved.isEmpty) return;
+      if (!current()) return;
+      if (saved.isEmpty) {
+        _sessionSaveKey = '';
+        return;
+      }
       try {
         await _sessionCache.save(scope, saved);
         if (!current()) return;
@@ -1566,6 +1570,10 @@ class HomeHeroSession extends ChangeNotifier {
         _sessionByBinding = {
           for (final snapshot in snapshots) snapshot.key: snapshot,
         };
+        if (saved.length != picks.length || saved.any((candidate) =>
+            !(_sessionByBinding[candidate.key]?.matchesMetadata(candidate) ?? false))) {
+          _sessionSaveKey = '';
+        }
         _state.log.info(
           'event=session_cache_save encoded=${saved.length} readable=${_sessionByBinding.length}',
           scope: 'home',

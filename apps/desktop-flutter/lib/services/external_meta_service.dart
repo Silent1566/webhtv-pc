@@ -100,7 +100,18 @@ class ExternalMetaService {
   bool _closed = false;
 
   bool get isEnabled => !_closed && (_enabled?.call() ?? true);
-  bool _current(int generation) => isEnabled && generation == _generation;
+  int _auditEvents = 0;
+  bool _current(int generation) {
+    final current = isEnabled && generation == _generation;
+    if (!current && const bool.fromEnvironment('WEBHTV_DETAIL_WORK_DIAGNOSTICS') &&
+        _auditEvents < 24) {
+      _auditEvents++;
+      _note('[detail-meta-service-audit] event=drop '
+          'reason=${_closed ? 'closed' : !isEnabled ? 'disabled' : 'generation_changed'} '
+          'requestGeneration=$generation currentGeneration=$_generation');
+    }
+    return current;
+  }
   bool _commentsCurrent(int epoch) => isEnabled && epoch == _commentsEpoch;
 
   /// 某来源的检索候选（手动匹配对话框用）。失败返回空列表，不抛。
@@ -432,6 +443,13 @@ class ExternalMetaService {
   }
 
   void clearCache({bool preserveComments = false}) {
+    if (const bool.fromEnvironment('WEBHTV_DETAIL_WORK_DIAGNOSTICS') &&
+        _auditEvents < 24) {
+      _auditEvents++;
+      _note('[detail-meta-service-audit] event=clear '
+          'generation=$_generation nextGeneration=${_generation + 1} '
+          'preserveComments=$preserveComments');
+    }
     _generation++;
     if (!preserveComments) _commentsEpoch++;
     _resolved.clear();

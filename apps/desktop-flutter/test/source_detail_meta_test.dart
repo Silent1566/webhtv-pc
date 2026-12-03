@@ -21,7 +21,8 @@ import 'package:webhtv_pc/services/external_meta_service.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
-import 'package:webhtv_pc/ui/tmdb_detail_view.dart' show TmdbPersonPage, TmdbDetailHeader, TmdbDetailBackdrop;
+import 'package:webhtv_pc/ui/tmdb_detail_view.dart'
+    show TmdbPersonPage, TmdbDetailHeader, TmdbDetailBackdrop;
 import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/detail_test_seams.dart';
@@ -115,6 +116,13 @@ Vod _sourceVod() => Vod(
   vodPlayUrl: r'第1集$https://fixture.test/1.m3u8',
   extra: {'type_name': _genres, 'vod_lang': _language},
 );
+
+Finder _mainDetailScroll() => find
+    .byWidgetPredicate(
+      (widget) =>
+          widget is Scrollable && widget.axisDirection == AxisDirection.down,
+    )
+    .first;
 
 void main() {
   test(
@@ -318,7 +326,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('tmdb-section-people')),
       400,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: _mainDetailScroll(),
     );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('tmdb-section-people')), findsOneWidget);
@@ -362,7 +370,7 @@ void main() {
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('tmdb-section-crew')),
       400,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: _mainDetailScroll(),
     );
     await tester.pumpAndSettle();
     expect(find.text('制作团队（2）'), findsOneWidget);
@@ -391,13 +399,21 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(TmdbPersonPage), findsNothing);
-    final noBackdrop = state.metaPipeline.withRule(state.metaPipeline.ruleOf(MetaField.backdrop).copyWith(order: []));
+    final noBackdrop = state.metaPipeline.withRule(
+      state.metaPipeline.ruleOf(MetaField.backdrop).copyWith(order: []),
+    );
     await tester.runAsync(() => state.setMetaPipeline(noBackdrop));
-    await tester.drag(find.byType(ListView).first, const Offset(0, 3000));
+    await tester.drag(_mainDetailScroll(), const Offset(0, 3000));
     await tester.pumpAndSettle();
-    final backdrop = tester.widget<TmdbDetailBackdrop>(find.byType(TmdbDetailBackdrop));
+    final backdrop = tester.widget<TmdbDetailBackdrop>(
+      find.byType(TmdbDetailBackdrop),
+    );
     expect(backdrop.urls, isEmpty);
-    expect(backdrop.fallbackUrl, isNull, reason: 'the poster rule must not leak into a disabled backdrop rule');
+    expect(
+      backdrop.fallbackUrl,
+      isNull,
+      reason: 'the poster rule must not leak into a disabled backdrop rule',
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
   testWidgets('matched TMDB metadata replaces source-only chips and people', (
@@ -492,15 +508,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     debugNetworkImageHttpClientProvider = null;
-    final header = tester.widget<TmdbDetailHeader>(find.byType(TmdbDetailHeader));
-    expect(header.heroOverview, 'TMDB 简介', reason: 'configured TMDB priority must reach the hero consumer');
+    final header = tester.widget<TmdbDetailHeader>(
+      find.byType(TmdbDetailHeader),
+    );
+    expect(
+      header.heroOverview,
+      'TMDB 简介',
+      reason: 'configured TMDB priority must reach the hero consumer',
+    );
     expect(find.text('2023'), findsOneWidget);
     expect(find.text('来源类型 / 来源类型二 / 来源类型三'), findsNothing);
     expect(find.text('TMDB类型'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('tmdb-section-people')),
       400,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: _mainDetailScroll(),
     );
     await tester.pumpAndSettle();
     expect(find.text('TMDB演员'), findsOneWidget);
@@ -511,13 +533,22 @@ void main() {
     var pipeline = state.metaPipeline;
     for (final field in MetaField.values.where(MetaPipeline.supportsSource)) {
       final rule = pipeline.ruleOf(field);
-      pipeline = pipeline.withRule(rule.copyWith(order: [MetaSourceKind.source, ...rule.order.where((s) => s != MetaSourceKind.source)]));
+      pipeline = pipeline.withRule(
+        rule.copyWith(
+          order: [
+            MetaSourceKind.source,
+            ...rule.order.where((s) => s != MetaSourceKind.source),
+          ],
+        ),
+      );
     }
     await tester.runAsync(() => state.setMetaPipeline(pipeline));
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(ListView).first, const Offset(0, 3000));
+    await tester.drag(_mainDetailScroll(), const Offset(0, 3000));
     await tester.pumpAndSettle();
-    final sourceHeader = tester.widget<TmdbDetailHeader>(find.byType(TmdbDetailHeader));
+    final sourceHeader = tester.widget<TmdbDetailHeader>(
+      find.byType(TmdbDetailHeader),
+    );
     expect(sourceHeader.data.title, vod.vodName);
     expect(sourceHeader.heroOverview, _overview);
     expect(sourceHeader.data.genres, ['来源类型', '来源类型二', '来源类型三']);
@@ -525,16 +556,26 @@ void main() {
     expect(sourceHeader.data.tmdbId, 42);
     expect(vod.vodName, '来源影视条目');
     await tester.runAsync(() => state.setExternalMetaEnabled(true));
-    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
-    expect(tester.binding.hasScheduledFrame, isFalse, reason: 'a rebuilt TMDB snapshot must not start a new metadata request each frame');
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(
+      tester.binding.hasScheduledFrame,
+      isFalse,
+      reason: 'a rebuilt TMDB snapshot must not start a new metadata request each frame',
+    );
     await tester.runAsync(() => state.setExternalMetaEnabled(false));
     pipeline = state.metaPipeline;
     for (final field in MetaField.values.where(MetaPipeline.supportsSource)) {
-      pipeline = pipeline.withRule(pipeline.ruleOf(field).copyWith(order: [MetaSourceKind.tmdb]));
+      pipeline = pipeline.withRule(
+        pipeline.ruleOf(field).copyWith(order: [MetaSourceKind.tmdb]),
+      );
     }
     await tester.runAsync(() => state.setMetaPipeline(pipeline));
     await tester.pumpAndSettle();
-    final disabledHeader = tester.widget<TmdbDetailHeader>(find.byType(TmdbDetailHeader));
+    final disabledHeader = tester.widget<TmdbDetailHeader>(
+      find.byType(TmdbDetailHeader),
+    );
     expect(disabledHeader.data.posterUrl, isNull);
     expect(disabledHeader.data.backdropUrls, isEmpty);
     expect(disabledHeader.data.countries, isNot(contains(_area)));

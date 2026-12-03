@@ -248,33 +248,30 @@ void main() {
     );
   });
 
-  test(
-    'old config completion cannot notify or report into new config',
-    () async {
-      await importSites([_site('old')]);
-      // Drain availability notifications, leaving the mocked installers pending.
-      await state.pythonEnvironmentIdle;
-      await importSites([_site('new')]);
-      await state.pythonEnvironmentIdle;
-      expect(runs, hasLength(2));
-      var notifications = 0;
-      state.addListener(() => notifications++);
-      final logCount = state.log.entries.length;
-      results.first.complete(
-        const CspProbeReport(
-          entries: [
-            CspProbeEntry(siteKey: 'old', outcome: CspProbeOutcome.installed),
-          ],
-        ),
-      );
-      await Future<void>.delayed(Duration.zero);
-      expect(notifications, 0);
-      expect(state.log.entries, hasLength(logCount));
-      results.last.complete(const CspProbeReport());
-      await Future<void>.delayed(Duration.zero);
-      expect(notifications, 1);
-    },
-  );
+  test('old config completion cannot notify or report into new config', () async {
+    await importSites([_site('old')]);
+    // Drain availability notifications, leaving the mocked installers pending.
+    await state.pythonEnvironmentIdle;
+    await importSites([_site('new')]);
+    await state.pythonEnvironmentIdle;
+    expect(runs, hasLength(2));
+    var notifications = 0;
+    state.addListener(() => notifications++);
+    final logCount = state.log.entries.length;
+    results.first.complete(
+      const CspProbeReport(
+        entries: [
+          CspProbeEntry(siteKey: 'old', outcome: CspProbeOutcome.installed),
+        ],
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(notifications, 0);
+    expect(state.log.entries, hasLength(logCount));
+    results.last.complete(const CspProbeReport());
+    await Future<void>.delayed(Duration.zero);
+    expect(notifications, 1);
+  });
 
   test(
     'runner failures are logged and notify without escaping import',
@@ -575,9 +572,15 @@ void main() {
     );
     final config = AppConfig(spider: _jar, sites: sites);
     state.probeConfig = config;
+    final started = Completer<void>();
+    final originalProbe = state.debugCspProbeOverride!;
+    state.debugCspProbeOverride = (candidate) {
+      started.complete();
+      return originalProbe(candidate);
+    };
     final pending = state.provisionCspJarsQuietly(config);
     expect(sites.reads, 0);
-    await Future<void>.delayed(Duration.zero);
+    await started.future;
     expect(runs, hasLength(1));
     results.single.complete(const CspProbeReport());
     await pending;

@@ -7,6 +7,9 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/ipc_protocol.dart';
+import 'package:webhtv_pc/services/spider_registry.dart';
+import 'package:webhtv_pc/services/sidecar_runtime.dart';
 import 'package:webhtv_pc/core/following.dart';
 import 'package:webhtv_pc/services/node_runtime.dart';
 
@@ -710,14 +713,15 @@ void main() {
       expect(state.categoryResult!.list.single.vodId, 'new');
     },
   );
-  test('successful environment changes invalidate cached historical-source routers too', () async {
+  test('environment changes refresh historical Python but preserve HTTP runtime', () async {
     final env = PythonEnvironment(
       paths: isolatedPaths(root),
       bundleDirectory: fixtureBundle(root),
       probe: fixtureProbe,
       systemCandidates: const [],
     );
-    final state = AppState(paths: env.paths, pythonEnvironment: env);
+    final host = File(p.join(root.path, 'fixture-host.py'))..writeAsStringSync('pass');
+    final state = AppState(paths: env.paths, pythonEnvironment: env, sidecarHostPath: host.path);
     addTearDown(state.dispose);
     await state.bootstrap();
     state.database!.saveConfig(
@@ -739,8 +743,27 @@ void main() {
     final context = state.playbackContextFor('historical-fixture')!;
     final site = context.config.sites.single;
     final before = context.service.router.runtimeFor(site);
+    final entry = File(p.join(root.path, 'history.py'))..writeAsStringSync('pass');
+    final pythonSite = Site(key: 'python-history', name: 'Python', type: 3, api: 'https://fixture.invalid/history.py');
+    context.service.router.setDirectSpiders({
+      pythonSite.key: LocalSpider(
+        manifest: SpiderManifest(key: pythonSite.key, name: 'Python', runtime: 'python', entry: 'history.py', capabilities: const ['detail']),
+        manifestPath: p.join(root.path, 'history-manifest.json'),
+        rootDir: root.path, entryPath: entry.path,
+      ),
+    });
+    final snapshot = LocalSpiderCommand.snapshot();
+    addTearDown(() => LocalSpiderCommand.restoreSnapshot(snapshot));
+    LocalSpiderCommand.preferPythonExecutable('old-python', verified: true);
+    await context.service.router.prepareAvailability([pythonSite], foreground: true);
+    final oldPython = context.service.router.runtimeFor(pythonSite) as SidecarRuntime;
+    expect(oldPython.command.executable, 'old-python');
     expect(await state.repairPythonEnvironment(), isTrue);
-    expect(identical(before, context.service.router.runtimeFor(site)), isFalse);
+    expect(context.service.router.runtimeFor(site), same(before));
+    await context.service.router.prepareAvailability([pythonSite], foreground: true);
+    final newPython = context.service.router.runtimeFor(pythonSite) as SidecarRuntime;
+    expect(newPython, isNot(same(oldPython)));
+    expect(newPython.command.executable, state.pythonEnvironmentStatus!.executable);
   });
   test(
     'operation limits and complete archive hash are enforced before prepare',
