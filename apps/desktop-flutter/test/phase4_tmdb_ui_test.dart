@@ -574,6 +574,32 @@ void main() {
       expect(find.textContaining('与线路集数差异较大'), findsNWidgets(2));
     });
 
+    testWidgets('特别篇候选排在普通季度之后，保留集数差异警告', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TmdbSeasonDialog(
+              tmdbSeasons: const [0, 1],
+              seasonCounts: const {0: 41, 1: 30},
+              sourceEpisodeCount: 4,
+              canAutoSlice: false,
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('tmdb-season-option-1'))).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('tmdb-season-option-0'))).dy,
+        ),
+        reason: '正片第 1 季必须先于补充内容特别篇',
+      );
+      expect(find.textContaining('41 集'), findsOneWidget);
+      expect(find.textContaining('30 集'), findsOneWidget);
+      expect(find.textContaining('与线路集数差异较大'), findsNWidgets(2));
+    });
+
     testWidgets('切片可用时给出可点击条目', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

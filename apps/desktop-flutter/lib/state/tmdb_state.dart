@@ -113,6 +113,7 @@ class TmdbState extends ChangeNotifier {
   /// 当前详情页的站源条目（供 UI 读取原始字段）。
   Vod? _vod;
   TmdbSourceLine? _activeLine;
+  TmdbSeasonSourceScope? _seasonSourceScope;
   bool _disposed = false;
   TmdbSourcePayload? _sourcePayload;
   final Set<String> _sourceFilled = {};
@@ -164,6 +165,8 @@ class TmdbState extends ChangeNotifier {
   /// 当前线路的季度解析输入（供手动绑定使用）。
   TmdbSourceLine? get sourceLine => _activeLine;
 
+  TmdbSeasonSourceScope? get seasonSourceScope => _seasonSourceScope;
+
   /// 当前 TMDB 数据归属的作品 id（详情页的**渲染归属门**）。
   ///
   /// 为什么需要它：`AppState.clearDetail` 不再清 TMDB（否则第二次进同一部剧必然
@@ -211,7 +214,11 @@ class TmdbState extends ChangeNotifier {
   /// （例如「线路一 S1+S2」切到「只有 S2 的线路二」），默认季在该线路上
   /// **一集都没有** → 剧集区空白。用户看到的就是「点了线路什么都不显示」。
   /// 传意图后解析器会优先满足它，满足不了才回落。
-  void selectLine(String flag, {int preferredSeason = -1}) {
+  void selectLine(
+    String flag, {
+    int preferredSeason = -1,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) {
     if (_disposed) return;
     final line = lineByFlag(flag);
     if (line == null) return;
@@ -219,7 +226,13 @@ class TmdbState extends ChangeNotifier {
     // 切走之前，把当前线路选定的季度记下来，回来时恢复（见 _lineSeasonMemory）。
     _rememberLineSeason(_selectedLineFlag, _selectedSeason);
     _selectedLineFlag = flag;
-    _activeLine = sourceLineOf(line, 0, unique: _isFlagUnique(flag));
+    _seasonSourceScope = seasonSourceScope ?? _seasonSourceScope;
+    _activeLine = sourceLineOf(
+      line,
+      0,
+      unique: _isFlagUnique(flag),
+      seasonSourceScope: _seasonSourceScope,
+    );
     // 线路变了 → 旧季度的剧集元数据不再适用
     _episodes = const [];
     _selectedSeason = -1;
@@ -385,9 +398,7 @@ class TmdbState extends ChangeNotifier {
   /// 与 [episodeCardsForLine] 的区别：季度过滤会先缩小集列表，卡片必须与
   /// **实际渲染的集**一一对应，否则会出现「卡片比集多」的补集假象。
   ///
-  /// `sourceIndices` 是每集在**原始线路**中的下标。传进来的 `episodes` 往往是
-  /// 过滤过、甚至倒序过的子集，拿子集下标推断集号会让缺号集的编号整体前移，
-  /// 因此调用方应把它一并传下来。
+  /// `sourceIndices` 只保留调用兼容；不得由列表位置推断集号。
   List<TmdbEpisodeCard> episodeCardsForEpisodes(
     List<VodEpisode> episodes, {
     int? seasonNumber,
@@ -404,6 +415,7 @@ class TmdbState extends ChangeNotifier {
       metadataByNumber: metadata,
       seasonNumber: seasonNumber ?? _selectedSeason,
       sourceIndices: sourceIndices,
+
       // 不再按顺序把 `photoUrls`（本剧的零散剧照/背景）摊到每一集：那张图
       // 不是该集剧照，贴上去等于把「无关剧照」标成集专属画面。缺图交给
       // UI 回退到**本剧海报**（`PosterImage.fallbackUrl`），语义才是诚实的。
@@ -668,9 +680,18 @@ class TmdbState extends ChangeNotifier {
     List<VodPlayLine>? lines,
     bool navSource = false,
     TmdbIdentity? knownIdentity,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
   }) async {
     final playLines = lines ?? parsePlayLines(vod.vodPlayFrom, vod.vodPlayUrl);
     _playLines = playLines;
+    _seasonSourceScope =
+        seasonSourceScope ??
+        TmdbSeasonSourceScope(
+          siteKey: siteKey,
+          vodId: vod.vodId,
+          sourceTitle: vod.vodName,
+        );
     final withoutPlayback =
         navSource || playLines.every((line) => line.episodes.isEmpty);
     final seededIdentity = withoutPlayback ? knownIdentity : null;
@@ -681,9 +702,10 @@ class TmdbState extends ChangeNotifier {
     // 于是用户点了「线路二」→ 触发 reload → 当前线路被悄悄改回线路一，
     // 剧集卡片又变回线路一的集（用户看到的「点了线路没反应」）。
     // 这里保留已在列表里的当前线路，只在其失效时才回落到第一条。
+    final preferredLineFlag = selectedLineFlag ?? _selectedLineFlag;
     VodPlayLine? keep;
     for (final candidate in playLines) {
-      if (candidate.flag == _selectedLineFlag) {
+      if (candidate.flag == preferredLineFlag) {
         keep = candidate;
         break;
       }
@@ -692,11 +714,16 @@ class TmdbState extends ChangeNotifier {
     final line = playLines.isEmpty
         ? null
         : (keep == null
-              ? sourceLineOf(playLines.first, 0)
+              ? sourceLineOf(
+                  playLines.first,
+                  0,
+                  seasonSourceScope: _seasonSourceScope,
+                )
               : sourceLineOf(
                   keep,
                   playLines.indexOf(keep),
                   unique: _isFlagUnique(keep.flag),
+                  seasonSourceScope: _seasonSourceScope,
                 ));
     // 记录实际采用的线路，使后续 `reloadTmdb` 继续保留它，
     // 并让「季度记忆」能按线路归档（见 _lineSeasonMemory）。
@@ -1017,6 +1044,7 @@ class TmdbState extends ChangeNotifier {
     VodPlayLine line,
     int index, {
     bool unique = true,
+    TmdbSeasonSourceScope? seasonSourceScope,
   }) {
     final seasons = <int>[];
     final numbers = <int>[];
@@ -1034,6 +1062,7 @@ class TmdbState extends ChangeNotifier {
       sourceEpisodeNumbers: numbers,
       // 仅在存在显式季度时提供，否则保持 `null`（不猜测）
       explicitEpisodeSeasons: hasExplicit ? seasons : null,
+      seasonSourceScope: seasonSourceScope,
     );
   }
 
@@ -1140,11 +1169,12 @@ class TmdbState extends ChangeNotifier {
       if (line != null) {
         // 换线路时携带的季度意图优先于调用方默认值（见 selectLine 注释）。
         final preferred = takePreferredSeason();
+        final seasonScope = line.seasonSourceScope ?? _seasonSourceScope;
         final outcome = _seasonService.resolve(
           TmdbSeasonResolveRequest(
-            siteKey: _siteKey,
-            vodId: _vodId,
-            sourceTitle: _sourceTitle,
+            siteKey: seasonScope?.siteKey ?? _siteKey,
+            vodId: seasonScope?.vodId ?? _vodId,
+            sourceTitle: seasonScope?.sourceTitle ?? _sourceTitle,
             line: line,
             tmdbId: currentItem.tmdbId,
             tmdbSeasons: effectiveSeasons,

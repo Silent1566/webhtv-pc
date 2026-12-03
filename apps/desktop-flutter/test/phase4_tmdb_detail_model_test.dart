@@ -378,8 +378,7 @@ void main() {
     });
 
     // 旧语义（本次变更前）：`usePosition: true` 会覆盖源集号，三张卡片被改成
-    // E1/E2/E3。新语义对齐上游 `linearEpisodeNumber`：源集号优先，只有缺号集
-    // 才回退位置——否则重复集名的第 2、3 集会拿到别人的集标题。
+    // E1/E2/E3。源集号是匹配主键，重复集名不能被位置改成其它集。
     test('集号可靠时不被 usePosition 覆盖', () {
       final cards = TmdbEpisodeCards.build(
         sourceNames: const ['第1集', '第1集', '第1集'],
@@ -391,15 +390,19 @@ void main() {
       expect(cards[1].title, 'E1 开端');
     });
 
-    test('元数据缺失剧照时按顺序回退（每集仍有画面）', () {
+    test('没有匹配的 TMDB 集时不回退贴其它剧照', () {
       final cards = TmdbEpisodeCards.build(
         sourceNames: const ['第1集', '第2集'],
         metadataByNumber: const {},
         seasonNumber: 1,
-        fallbackStills: const ['$_imageBase/f1.jpg', '$_imageBase/f2.jpg'],
       );
-      expect(cards[0].stillUrl, '$_imageBase/f1.jpg');
-      expect(cards[1].stillUrl, '$_imageBase/f2.jpg');
+      expect(cards.map((card) => card.number), [1, 2]);
+      expect(cards.map((card) => card.title), ['第1集', '第2集']);
+      expect(cards.every((card) => card.stillUrl == null), isTrue);
+      expect(
+        cards.every((card) => card.date.isEmpty && card.runtime == 0),
+        isTrue,
+      );
     });
 
     test('纯 TMDB 页：直接由元数据生成卡片', () {
@@ -429,7 +432,7 @@ void main() {
       expect(cards.map((c) => c.title), ['E3 T3', 'E2 T2', 'E1 T1']);
     });
 
-    test('缺号集按原始线路位置回退，而不是子集位置', () {
+    test('缺号集不借原始线路位置伪造身份，其它集仍按源集号', () {
       // 原始线路 4 集；季度过滤后只剩后 3 集（原始下标 1、2、3）。
       final cards = TmdbEpisodeCards.build(
         sourceNames: const ['上', '第3集', '第4集'],
@@ -439,7 +442,10 @@ void main() {
         seasonNumber: 1,
         sourceIndices: const [1, 2, 3],
       );
-      expect(cards.map((c) => c.number), [2, 3, 4]);
+      expect(cards.map((c) => c.number), [-1, 3, 4]);
+      expect(cards.first.title, '上');
+      expect(cards.first.date, isEmpty);
+      expect(cards.first.runtime, 0);
     });
 
     test('季度过滤出的子集不重新从 1 编号', () {

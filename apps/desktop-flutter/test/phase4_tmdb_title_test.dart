@@ -8,6 +8,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/tmdb_title.dart';
 
 void main() {
+  test('原文件名集号提取对齐安卓版常见文件命名，排除画质与大小', () {
+    const cases = <String, int>{
+      '03.mp4': 3,
+      '85_4K.mp4': 85,
+      '106. 六圣紫霄议封神.mkv': 106,
+      '[1.08G] S01E03.2026.2160p.WEB-DL.H265.10bit': 3,
+      '02.mp4[5.17GB]': 2,
+      '0-4K玩偶哥哥.MP4': -1,
+      '0-4K玩偶哥哥.MP4 (4.42 MB)': -1,
+      '4K.mp4': -1,
+      '00.mp4': -1,
+      '2026-07-18.mp4': -1,
+      '601-620.mp4': -1,
+    };
+    for (final entry in cases.entries) {
+      expect(sourceEpisodeNumber(entry.key), entry.value, reason: entry.key);
+    }
+  });
   group('TMDB 标题清洗（§3.3）', () {
     test('步骤 1：去掉文件扩展名', () {
       expect(cleanTitle('剧名.mkv'), '剧名');

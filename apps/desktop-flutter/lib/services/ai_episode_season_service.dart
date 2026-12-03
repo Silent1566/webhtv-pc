@@ -9,6 +9,7 @@ import 'dart:convert';
 
 import '../core/ai_config.dart';
 import '../core/protocol.dart';
+import '../core/tmdb_season.dart';
 import 'ai_completion_client.dart';
 
 /// 集名采样上限（**不得放宽**，对齐上游 `MAX_EPISODES`）。
@@ -139,11 +140,9 @@ String buildAiSeasonPrompt({
 }
 
 List<int> _sortedSeasons(Map<int, int> seasonCounts) {
-  final seasons = seasonCounts.keys
-      .where((season) => season >= 0 && (seasonCounts[season] ?? 0) > 0)
-      .toList()
-    ..sort();
-  return seasons;
+  return tmdbSeasonDisplayOrder(
+    seasonCounts.keys.where((season) => (seasonCounts[season] ?? 0) > 0),
+  );
 }
 
 bool _isContinuousFromOne(List<int> numbers, int expectedCount) {

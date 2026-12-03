@@ -250,6 +250,7 @@ abstract final class EpisodeManualMatch {
     required int episodeNumber,
     bool compact = false,
   }) {
+    if (episodeNumber <= 0) return '';
     if (!variety) {
       return seasonNumber > 0
           ? 'S${seasonNumber}E$episodeNumber'

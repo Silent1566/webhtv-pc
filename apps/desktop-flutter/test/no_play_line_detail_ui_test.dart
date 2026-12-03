@@ -202,7 +202,11 @@ class _TestAppState extends AppState with ExternalMetaOff {
 
   /// 并入后的 TMDB 重载走不到真实网络（本文件只关心卡片与弹窗接线）。
   @override
-  Future<void> reloadTmdb() async {}
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async {}
 
   /// 被请求播放的 `episode.url` 序列（只记录，不真的解析/开播放器）。
   final List<String> playedTargets = [];

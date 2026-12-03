@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 
 import '../core/episode_manual_match.dart';
 import '../core/tmdb_media.dart';
+import '../core/tmdb_season.dart';
 import 'poster_image.dart';
 import 'glass_dialog.dart';
 import 'tokens.dart';
@@ -122,7 +123,7 @@ class _EpisodeMatchDialogState extends State<_EpisodeMatchDialog> {
     final seasons =
         widget.seasonEpisodeCounts.keys.where((season) => season >= 0).toSet()
           ..add(widget.initialSeason);
-    return seasons.toList()..sort();
+    return tmdbSeasonDisplayOrder(seasons);
   }
 
   int? get _initialEpisode =>

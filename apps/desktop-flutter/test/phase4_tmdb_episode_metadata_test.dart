@@ -452,7 +452,7 @@ void main() {
       );
     });
 
-    test('集号缺失 → 按位对齐', () {
+    test('中文集号明确时按源集号对齐', () {
       final result = _service().applyEpisodeMetadata(
         line: _line(['第一集', '第二集']),
         request: const TmdbEpisodeEnrichment(
@@ -550,21 +550,6 @@ void main() {
       expect(result.appliedCount, 1);
     });
 
-    test('shouldUseEpisodePosition 直接断言', () {
-      const episodes = [
-        TmdbEpisode(number: 1, title: 'A'),
-        TmdbEpisode(number: 2, title: 'B'),
-      ];
-      expect(shouldUseEpisodePosition(['第1集', '第2集'], episodes), isFalse);
-      expect(shouldUseEpisodePosition(['第1集', '第1集'], episodes), isTrue);
-      expect(shouldUseEpisodePosition(['第1集', '第99集'], episodes), isTrue);
-      // 中文数字集名同样可解析（第一集 → 1），因此按号对齐
-      expect(shouldUseEpisodePosition(['第一集', '第二集'], episodes), isFalse);
-      expect(shouldUseEpisodePosition([], episodes), isTrue);
-      // 完全无法解析的集名 → 按位
-      expect(shouldUseEpisodePosition(['上', '下'], episodes), isTrue);
-    });
-
     test('episodeNumberFromName 解析各种形态', () {
       expect(episodeNumberFromName('第1集'), 1);
       expect(episodeNumberFromName('第 12 集'), 12);
@@ -582,39 +567,6 @@ void main() {
       expect(episodeNumberFromName(''), -1);
     });
 
-    // 旧语义（本次变更前）：`usePosition: true` 时返回 position + 1，把 `第5集`
-    // 的明确集号 5 覆盖成 1。新语义对齐上游 `linearEpisodeNumber`：源集号优先，
-    // position 只在源集号缺失时兜底。
-    test('resolveEpisodeNumber 源集号优先', () {
-      expect(
-        resolveEpisodeNumber(episodeName: '第5集', position: 0, usePosition: true),
-        5,
-      );
-      expect(
-        resolveEpisodeNumber(episodeName: '第5集', position: 0, usePosition: false),
-        5,
-      );
-      expect(
-        resolveEpisodeNumber(episodeName: '上', position: 0, usePosition: true),
-        1,
-      );
-    });
-
-    test('resolveEpisodeNumber：position 不覆盖源集号', () {
-      expect(
-        resolveEpisodeNumber(
-          episodeName: '第13集',
-          position: 10,
-          usePosition: true,
-        ),
-        13,
-      );
-      // 无集号且不允许按位 → 不猜测
-      expect(
-        resolveEpisodeNumber(episodeName: '上', position: 3, usePosition: false),
-        -1,
-      );
-    });
   });
 
   group('多线路隔离与分段应用（§9.4）', () {

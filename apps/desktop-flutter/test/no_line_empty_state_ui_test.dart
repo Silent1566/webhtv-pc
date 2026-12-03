@@ -213,7 +213,11 @@ class _TestAppState extends AppState with ExternalMetaOff {
 
   /// 并入后的 TMDB 重载走不到真实网络（本文件只关心空态的接线）。
   @override
-  Future<void> reloadTmdb() async {}
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async {}
 
   /// 匹配弹窗打开即搜索：走假数据，避免 fake-async 区里发真实请求。
   @override

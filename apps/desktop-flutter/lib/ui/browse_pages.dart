@@ -38,6 +38,7 @@ import '../core/source_meta_resolver.dart';
 import '../core/source_swap.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
+import '../core/tmdb_season.dart';
 import '../core/tmdb_source_payload.dart';
 import '../core/tmdb_media.dart';
 import '../core/tmdb_playback.dart';
@@ -47,6 +48,7 @@ import '../services/ai_season_mapping_service.dart';
 import '../services/detail_load_trace.dart';
 import '../services/spider_router.dart';
 import '../services/storage.dart';
+import '../services/tmdb_season_service.dart';
 import '../services/ui_preferences_store.dart';
 import '../services/external_meta_service.dart';
 import '../state/app_state.dart';
@@ -2358,7 +2360,7 @@ class _DetailPageState extends State<DetailPage> {
     // 季集数绑到本页线路上）。
     final tmdb = _ownedTmdb;
     final counts = tmdb?.seasonEpisodeCounts ?? const <int, int>{};
-    final seasons = counts.keys.toList()..sort();
+    final seasons = tmdbSeasonDisplayOrder(counts.keys);
     if (seasons.isEmpty) {
       showToast('TMDB 未返回季度信息，暂时无法手动绑定季度', kind: ToastKind.error);
       return;
@@ -2408,7 +2410,7 @@ class _DetailPageState extends State<DetailPage> {
 
     await state.bindTmdbSeason(choice);
     if (!mounted) return;
-    await state.reloadTmdb();
+    await _reloadTmdbForActiveLine();
   }
 
   /// 跑一次 AI 集季分析并走预览确认（`docs/phase6/design/04` §7.2–§7.5）。
@@ -3725,6 +3727,7 @@ class _DetailPageState extends State<DetailPage> {
       // 已经不存在的 flag 上（那会让 `_activeLine` 落到 `lines.first` 之外的猜测）。
       _selectedLineFlag = '';
     });
+    unawaited(_reloadTmdbForActiveLine());
   }
 
   /// 打开换源浮层，并把选中的候选并入本页线路。
@@ -3762,6 +3765,8 @@ class _DetailPageState extends State<DetailPage> {
       searchListenable: state,
       outcomeOf: () => swapSearch,
       siteOptions: searchSites,
+      initialSiteKeys: state.sourceSwapSearchSiteKeys,
+      onSiteSelectionConfirmed: state.setSourceSwapSearchSiteKeys,
       onSearch: (keyword, scope) async {
         final search = state.searchAll(keyword, quick: true, scope: scope);
         // searchAll 在开始异步请求前同步登记批次；只读取和取消此弹窗创建的批次。
@@ -3850,7 +3855,8 @@ class _DetailPageState extends State<DetailPage> {
       }
       best = widest;
     }
-    _selectLine(best, lines);
+    _selectLine(best, lines, reloadTmdb: false);
+    await _reloadTmdbForActiveLine(selectedLineFlag: best.flag);
     await _resumeAfterSourceSwap(vod, best);
   }
 
@@ -4374,6 +4380,7 @@ class _DetailPageState extends State<DetailPage> {
                         if (owned)
                           TmdbStatusBar(
                             state: tmdb,
+                            allSeasons: _navSourceMode,
                             // 与空态的「配置 TMDB」共用同一段跳转，不写两遍。
                             onConfigure: _openTmdbSettings,
                             onMatch: _openMatchDialog,
@@ -4974,7 +4981,7 @@ class _DetailPageState extends State<DetailPage> {
         builder: (_) => TmdbPersonPage(
           service: state.tmdbService,
           person: person,
-          onOpenItem: _openItemDetail,
+          onOpenItem: _openPersonWorkDetail,
           onSearchTitle: _searchRecommendationTitle,
           externalLoader: ref == null ? null : state.externalMetaService.person,
           photoLoader: photoLoader,
@@ -4983,7 +4990,14 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 打开某个 TMDB 作品详情（相关推荐 / 人物作品点击）。
+  /// 人物页的作品已带 TMDB 身份；直接走站源详情页的导航展示与换源入口，
+  /// 不再绕去纯 TMDB 详情，也不为已有身份重复搜索站源。
+  void _openPersonWorkDetail(TmdbItem item) {
+    if (item.identity == null) return;
+    unawaited(_pushRecommendationDetail(recommendationFallbackVod(item)));
+  }
+
+  /// 打开某个 TMDB 作品详情（相关推荐入口）。
   void _openItemDetail(TmdbItem item) {
     final identity = item.identity;
     if (identity == null) return;
@@ -5054,7 +5068,11 @@ class _DetailPageState extends State<DetailPage> {
   /// 必须把**当前季度作为意图**传给状态层：新线路可能没有当前季度的集
   /// （例如「线路一 S1+S2」切到「只有 S2 的线路二」），不给意图就会回落到
   /// 默认季（S1），线路二在 S1 下一集都没有 → 剧集区空白。
-  void _selectLine(VodPlayLine line, List<VodPlayLine> lines) {
+  void _selectLine(
+    VodPlayLine line,
+    List<VodPlayLine> lines, {
+    bool reloadTmdb = true,
+  }) {
     if (line.flag == _activeLine(lines).flag &&
         (!widget.state.detailLinesLoading || _selectedLineFlag == line.flag)) {
       return;
@@ -5063,13 +5081,54 @@ class _DetailPageState extends State<DetailPage> {
     // 当成「当前季度意图」带进新线路解析）。
     final tmdb = _ownedTmdb;
     final preferred = tmdb?.selectedSeason ?? -1;
+    final vod = _currentVod;
+    final seasonSourceScope = vod == null
+        ? null
+        : _seasonSourceScopeForLine(line, vod);
     setState(() {
       _selectedLineFlag = line.flag;
       _episodeSelectionEpoch++;
       _manualRange = false;
     });
-    tmdb?.selectLine(line.flag, preferredSeason: preferred);
-    unawaited(widget.state.reloadTmdb());
+    tmdb?.selectLine(
+      line.flag,
+      preferredSeason: preferred,
+      seasonSourceScope: seasonSourceScope,
+    );
+    if (reloadTmdb) {
+      unawaited(_reloadTmdbForActiveLine(selectedLineFlag: line.flag));
+    }
+  }
+
+  TmdbSeasonSourceScope _seasonSourceScopeForLine(VodPlayLine line, Vod vod) {
+    final route = _externalRoutes[line.flag];
+    return TmdbSeasonSourceScope(
+      siteKey: route?.siteKey ?? _pageSite?.key ?? '',
+      vodId: route?.vodId ?? vod.vodId,
+      sourceTitle: vod.vodName,
+    );
+  }
+
+  Future<void> _reloadTmdbForActiveLine({String? selectedLineFlag}) async {
+    final vod = _currentVod;
+    if (vod == null) {
+      await widget.state.reloadTmdb();
+      return;
+    }
+    final lines = _playableLines(vod);
+    final line = lines.isEmpty
+        ? null
+        : lines.firstWhere(
+            (candidate) => candidate.flag == selectedLineFlag,
+            orElse: () => _activeLine(lines),
+          );
+    await widget.state.reloadTmdb(
+      lines: lines,
+      selectedLineFlag: line?.flag,
+      seasonSourceScope: line == null
+          ? null
+          : _seasonSourceScopeForLine(line, vod),
+    );
   }
 
   /// 每条线路在当前季度下**渲染**的集数（供线路条展示）。
@@ -6010,7 +6069,7 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 全季全集的 TMDB 剧集：季号升序、季内集号升序（用户决策 6：铺出 TMDB 全部
+  /// 全季全集的 TMDB 剧集：正片季优先、季内集号升序（用户决策 6：铺出 TMDB 全部
   /// 季的全部集，不按季分组渲染）。
   ///
   /// 首选 [TmdbState.episodesBySeason]（按季聚合的真实集名/剧照）。
@@ -6022,7 +6081,7 @@ class _DetailPageState extends State<DetailPage> {
   List<TmdbEpisode> _allSeasonEpisodes(TmdbState tmdb) {
     final bySeason = tmdb.episodesBySeason;
     if (bySeason.isNotEmpty) {
-      final seasons = bySeason.keys.toList()..sort();
+      final seasons = tmdbSeasonDisplayOrder(bySeason.keys);
       return [
         for (final season in seasons)
           ...(bySeason[season]!.toList()
@@ -6033,7 +6092,7 @@ class _DetailPageState extends State<DetailPage> {
     if (counts.isEmpty) return const [];
     final selected = tmdb.selectedSeason;
     final metadata = tmdb.episodeMetadataByNumber;
-    final seasons = counts.keys.toList()..sort();
+    final seasons = tmdbSeasonDisplayOrder(counts.keys);
     return [
       for (final season in seasons)
         for (var number = 1; number <= counts[season]!; number++)

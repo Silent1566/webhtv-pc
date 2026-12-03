@@ -1459,6 +1459,13 @@ void main() {
     await _pumpRounds(tester, rounds: 10);
     expect(tmdb.hasMatch, isTrue, reason: '合成条目仍必须按标题匹配到 TMDB 作品');
     expect(tmdb.episodesBySeason.keys.toSet(), {1});
+    final status = find.byKey(const ValueKey('tmdb-status-matched'));
+    await _revealInViewport(tester, status);
+    expect(
+      tester.widget<Text>(status).data,
+      'TMDB · 导航剧 · 第 1 季',
+      reason: '展示第一季元数据卡片时不能同时说季度待定',
+    );
     final cards = _navCards();
     await _revealInViewport(tester, cards);
     expect(cards, findsNWidgets(2), reason: '两集 TMDB 剧集卡片');
@@ -1531,7 +1538,7 @@ void main() {
     );
   });
 
-  testWidgets('纯 TMDB 页底部推荐同样先搜当前站点（无命中 → 导航源回退页）', (tester) async {
+  testWidgets('演员作品进入站源导航详情并显示已识别季度', (tester) async {
     await size(tester);
     final dir = Directory.systemTemp.createTempSync('task4-pure-page');
     // 带演员的夹具：纯 TMDB 页要从「演职人员 → 人物页 → 作品」进去。
@@ -1565,9 +1572,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    // 状态条上的「在 TMDB 中查看」（`tmdb-open-detail`）已按用户决策
-    // （2026-11-11）删除，纯 TMDB 详情页现在只剩「演职人员 → 人物页 → 作品」
-    // 这一条生产入口（见 `browse_pages.dart` 的 `_noLineTmdbAction`）。
+    // 真实点击链：站点详情 → 演员 → 人物作品；不能绕过入口直接构造目标页。
     final person = find.byKey(const ValueKey('tmdb-person-88'));
     await _revealInViewport(tester, person);
     await tester.tap(person);
@@ -1578,25 +1583,40 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     await _pumpRounds(tester, rounds: 30);
-    expect(find.byType(TmdbDetailPage), findsOneWidget);
-    await tester.drag(
-      find.byType(SingleChildScrollView).first,
-      const Offset(0, -2200),
-    );
-    await _pumpRounds(tester, rounds: 10);
-    final card = find
-        .byKey(const ValueKey('recommendation-related-movie:2'))
-        .last;
-    await tester.ensureVisible(card);
-    await _pumpRounds(tester, rounds: 5);
-    await tester.tap(card);
-    await tester.pumpAndSettle();
-    expect(state.searchCalls.last.$1, 'current', reason: '纯页用当前选中站点搜索');
-    expect(state.searchCalls.last.$2, '推荐作品');
-    final pages = tester
+    expect(find.byType(TmdbDetailPage, skipOffstage: false), findsNothing);
+    final workPages = tester
         .widgetList<DetailPage>(find.byType(DetailPage, skipOffstage: false))
         .toList();
-    expect(pages.last.vod.vodId, isEmpty);
+    expect(workPages, hasLength(2));
+    expect(workPages.last.vod.vodId, isEmpty);
+    expect(workPages.last.vod.extra['tmdb_id'], 1399);
+    // SourceState 屏蔽真实详情加载；在该入口页注入同一合成作品应有的 TMDB 结果。
+    await tmdb.loadForVod(
+      workPages.last.vod,
+      siteKey: 'current',
+      siteName: '当前站',
+      navSource: true,
+      knownIdentity: TmdbIdentity.from(
+        workPages.last.vod.extra['media_type'],
+        workPages.last.vod.extra['tmdb_id'],
+      ),
+    );
+    await tmdb.ensureAllSeasonEpisodes(generation: tmdb.generation);
+    await _pumpRounds(tester, rounds: 30);
+    expect(state.searchCalls, isEmpty, reason: '人物作品按其已知 TMDB 身份直接打开导航详情');
+    final status = find.byKey(const ValueKey('tmdb-status-matched'));
+    await _revealInViewport(tester, status);
+    expect(
+      tester.widget<Text>(status).data,
+      'TMDB · 导航剧 · 第 1 季',
+      reason: '第一季全集卡片已从 TMDB 取回，不能显示季度待定',
+    );
+    await _revealInViewport(tester, _navCards());
+    expect(_navCards(), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey('tmdb-line-selector')),
+      findsNothing,
+    );
   });
   const knownSeries = TmdbItem(
     tmdbId: 1399,

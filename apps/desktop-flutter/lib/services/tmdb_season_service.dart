@@ -15,6 +15,19 @@ import '../core/tmdb_identity.dart';
 import '../core/tmdb_season.dart';
 import '../core/tmdb_title.dart';
 
+/// 手动季度绑定的来源身份。
+class TmdbSeasonSourceScope {
+  const TmdbSeasonSourceScope({
+    required this.siteKey,
+    required this.vodId,
+    required this.sourceTitle,
+  });
+
+  final String siteKey;
+  final String vodId;
+  final String sourceTitle;
+}
+
 /// 一条来源线路的结构快照（供解析器与指纹使用）。
 class TmdbSourceLine {
   const TmdbSourceLine({
@@ -25,6 +38,7 @@ class TmdbSourceLine {
     this.sourceSeasonNumbers,
     this.sourceEpisodeNumbers,
     this.explicitEpisodeSeasons,
+    this.seasonSourceScope,
   });
 
   /// 线路绑定键（`02` §2.2）。
@@ -47,6 +61,9 @@ class TmdbSourceLine {
 
   /// 每集解析出的季度号（可空，用于分段校验）。
   final List<int>? explicitEpisodeSeasons;
+
+  /// 当前线路手动绑定所归属的站点条目。
+  final TmdbSeasonSourceScope? seasonSourceScope;
 
   int get episodeCount => episodeNames.length;
 
@@ -489,6 +506,7 @@ class TmdbSeasonService {
           return const [];
       }
     }
+    if (resolution.scope is KnownSeason) return resolution.scope.seasons;
     // 自动落盘绑定（`02` §3.4）也是权威来源：解析结论已确证时直接采用。
     if (binding != null &&
         binding.matches(request.tmdbId) &&
