@@ -226,8 +226,7 @@ class ExternalComment {
       rating <= 0 || maxRating <= 0 ? 0 : (rating / maxRating * 10).clamp(0, 10).toDouble();
 
   /// 半星步进（0..10）：一步 = 半颗星。0 表示未评分。
-  int get ratingHalfStars =>
-      rating <= 0 || maxRating <= 0 ? 0 : ratingOutOfTen.round().clamp(0, 10);
+  int get ratingHalfStars => halfStarsOf(rating, maxRating);
 }
 
 /// 一页短评。
@@ -247,6 +246,160 @@ class ExternalCommentPage {
   final int nextOffset;
 
   bool get isEmpty => comments.isEmpty;
+}
+
+/// 10 分制 → 半星步进（0..10）。短评与影评共用同一套换算：
+/// 两个模型各算一遍的话，同一区块里两种卡片会画出不同的星。
+int halfStarsOf(double rating, double maxRating) => rating <= 0 || maxRating <= 0
+    ? 0
+    : (rating / maxRating * 10).clamp(0, 10).round();
+
+/// 一篇外部影评（长评）。
+///
+/// 与 [ExternalComment] 分开建模、而不是给短评加一个 flag：影评有标题、有「摘要 vs
+/// 全文」之分、有回复数，短评都没有；混进一个类会让「哪些字段一定有值」变成看运气。
+class ExternalReview {
+  const ExternalReview({
+    required this.source,
+    required this.id,
+    this.title = '',
+    this.abstractText = '',
+    this.author = '',
+    this.rating = 0,
+    this.maxRating = 5,
+    this.date = '',
+    this.votes = 0,
+    this.replies = 0,
+    this.url = '',
+  });
+
+  final MetaSourceKind source;
+
+  /// 该来源内的影评 id（豆瓣用 `/review/{id}` 取全文）。
+  final String id;
+  final String title;
+
+  /// 列表给的摘要。豆瓣约 470 字且**明确是截断的**，不等于全文。
+  final String abstractText;
+  final String author;
+
+  /// 作者评分；`0` 表示未评分。[maxRating] 是该来源的量纲（豆瓣 5 星）。
+  final double rating;
+  final double maxRating;
+  final String date;
+  final int votes;
+
+  /// 该影评下的回复数：与「有用」不是一回事，不合并成一个数字。
+  final int replies;
+  final String url;
+
+  String get sourceLabel => source.label;
+
+  /// 只有摘要、连标题都没有的条目没有可读内容，UI 据此跳过。
+  bool get isEmpty => title.isEmpty && abstractText.trim().isEmpty;
+
+  bool get hasAbstract => abstractText.trim().isNotEmpty;
+
+  /// 统一到 10 分制，供 UI 用同一套星条渲染。
+  double get ratingOutOfTen =>
+      rating <= 0 || maxRating <= 0 ? 0 : (rating / maxRating * 10).clamp(0, 10).toDouble();
+
+  /// 半星步进（0..10）：一步 = 半颗星。0 表示未评分。
+  int get ratingHalfStars => halfStarsOf(rating, maxRating);
+}
+
+/// 一页影评。
+class ExternalReviewPage {
+  const ExternalReviewPage({
+    this.reviews = const [],
+    this.total = 0,
+    this.hasMore = false,
+    this.nextOffset = 0,
+  });
+
+  final List<ExternalReview> reviews;
+
+  /// 该来源声称的总数（豆瓣给的是这部片全部影评的量级）。
+  final int total;
+  final bool hasMore;
+  final int nextOffset;
+
+  bool get isEmpty => reviews.isEmpty;
+}
+
+/// 豆瓣影评列表 `/reviews` → [ExternalReviewPage]。
+///
+/// **「还有没有下一页」不能用「返回条数 == 页长」判断。** 豆瓣会过滤条目，长评实测
+/// count=10 只回 8/9 条、count=20 只回 17 条；按条数判会让「加载更多」在还有上万条
+/// 影评时提前消失。这里统一用 `start + 返回 < total`。
+ExternalReviewPage externalReviews(
+  List<Map<String, Object?>> reviews, {
+  required MetaSourceKind source,
+  int offset = 0,
+  int total = 0,
+}) {
+  final result = <ExternalReview>[];
+  for (final item in reviews) {
+    final title = _text(item, const ['title']);
+    final abstractText = _text(item, const ['abstract']);
+    // 标题与摘要都空的条目没有可读内容：跳过，不占位也不报错。
+    if (title.isEmpty && abstractText.trim().isEmpty) continue;
+    final user = _mapOf(item['user']);
+    final rating = _mapOf(item['rating']);
+    final maxRating = _double(rating['max']) > 0 ? _double(rating['max']) : 5.0;
+    result.add(
+      ExternalReview(
+        source: source,
+        id: '${item['id'] ?? ''}',
+        title: title,
+        abstractText: abstractText,
+        author: _text(user, const ['name']),
+        rating: _double(rating['value']),
+        maxRating: maxRating,
+        date: _text(item, const ['create_time']),
+        votes: _int(item['useful_count']) ?? 0,
+        replies: _int(item['comments_count']) ?? 0,
+        url: _text(item, const ['sharing_url']),
+      ),
+    );
+  }
+  final next = offset + result.length;
+  return ExternalReviewPage(
+    reviews: result,
+    total: total > 0 ? total : next,
+    hasMore: total > 0 && next < total,
+    nextOffset: next,
+  );
+}
+
+/// 豆瓣影评正文是 HTML（实测 `content` 含 `<p>` 段落与 `<img>`）。
+///
+/// 这里只做一件事：拆成可读段落。**不为一个「读全文」弹窗引入 HTML 渲染器**——
+/// 那是整套标签与样式引擎的成本；图片和排版保真交给「到豆瓣阅读全文」。
+List<String> externalReviewParagraphs(String html) {
+  if (html.trim().isEmpty) return const [];
+  final flat = html
+      .replaceAll(RegExp(r'<(script|style)[^>]*>[\s\S]*?</\1>', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'</p\s*>', caseSensitive: false), '\n')
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&ldquo;', '“')
+      .replaceAll('&rdquo;', '”')
+      .replaceAll('&hellip;', '…')
+      .replaceAll('&mdash;', '—')
+      // &amp; 最后替换：先替换会把 `&amp;lt;` 二次解码成 `<`。
+      .replaceAll('&amp;', '&');
+  final result = <String>[];
+  for (final raw in flat.split('\n')) {
+    final line = raw.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (line.isNotEmpty) result.add(line);
+  }
+  return result;
 }
 
 /// 人物页需要的全部数据（简介/基本信息/照片/作品）。
