@@ -27,6 +27,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
@@ -503,6 +504,14 @@ void main() {
     await plainState.bootstrap();
     await unmatchedState.bootstrap();
     await listState.bootstrap();
+    // 本套件保留旧的说明与手动提交契约；新默认机制另有 flow/session 门禁。
+    for (final state in [navState, plainState, unmatchedState, listState]) {
+      await state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
+      );
+    }
     // 真实 async 区里写盘：`testWidgets` 内 await 它会永远不返回。
     await listState.setEpisodeViewMode(UiEpisodeViewMode.list);
   });

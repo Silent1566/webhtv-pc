@@ -5,7 +5,7 @@
 /// - 单站点失败**不阻塞**其他站点（失败站点保留错误状态而不是消失）；
 /// - 取消后**不再投递**任何在途结果；
 /// - 被更新的查询取代的旧批次同样不投递结果；
-/// - 结果按配置顺序稳定排序；未声明 `searchable` 与运行时不可用的站点被跳过并计数。
+/// - 结果按配置顺序稳定排序；显式禁用 `searchable` 与运行时不可用的站点被跳过并计数；缺省能力保持兼容启用。
 ///
 /// 用真实 `AppState` + 真实 HTTP（`TestFixtureServer`）驱动，只有这样才能证明
 /// 「迟到结果不投递」这类时序约束真的成立。
@@ -65,8 +65,8 @@ void main() {
     'name': '站点 $key',
     'type': type,
     'api': api,
-    if (searchable) 'searchable': 1,
-    if (searchable) 'quickSearch': 1,
+    'searchable': searchable ? 1 : 0,
+    'quickSearch': searchable ? 1 : 0,
   };
 
   Future<void> importSites(List<Map<String, Object?>> sites) async {
@@ -155,7 +155,15 @@ void main() {
       }
     });
 
-    test('未声明 searchable 与运行时不可用的站点被跳过并计数（§8.1）', () async {
+    test('未声明 searchable 时沿用普通站点缺省可搜索能力', () async {
+      await importSites([siteOf('s-default', okApi())..remove('searchable')]);
+      final outcome = await state.searchAll('样本');
+      expect(outcome.skippedNotSearchable, 0);
+      expect(outcome.succeededCount, 1);
+      expect(outcome.results.single.siteKey, 's-default');
+    });
+
+    test('显式禁用 searchable 与运行时不可用的站点被跳过并计数（§8.1）', () async {
       await importSites([
         siteOf('s-ok', okApi()),
         siteOf('s-nosearch', okApi(), searchable: false),

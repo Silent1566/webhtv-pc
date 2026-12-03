@@ -2,12 +2,17 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../core/app_error.dart';
+import '../core/navigation_playback.dart';
+import '../core/navigation_playback_target.dart';
+import '../core/resume_matching.dart';
+import '../services/navigation_playback_session.dart';
 import '../core/episode_manual_match.dart';
 import '../core/episode_range.dart';
 import '../core/episode_aggregation.dart';
@@ -46,6 +51,7 @@ import '../services/ai_episode_season_service.dart';
 import '../services/ai_season_mapping_service.dart';
 import '../services/detail_load_trace.dart';
 import '../services/spider_router.dart';
+import '../services/site_service.dart';
 import '../services/storage.dart';
 import '../services/ui_preferences_store.dart';
 import '../services/external_meta_service.dart';
@@ -1034,6 +1040,27 @@ class _VodGrid extends StatelessWidget {
   }
 
   Future<void> _openDetail(BuildContext context, Vod vod) async {
+    final site = state.selectedSite;
+    if (site?.indexs == 1 &&
+        !vod.isFolder &&
+        vod.vodTag != 'action' &&
+        SpiderAccountAction.fromVod(vod) == null &&
+        state.navigationPlaybackSettings.mode ==
+            NavigationPlaybackMode.search) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SearchPage(
+            state: state,
+            initialKeyword: vod.vodName,
+            navigationTarget: state.navigationPlaybackTargetFor(
+              vod,
+              origin: site,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => DetailPage(state: state, vod: vod),
@@ -1281,6 +1308,8 @@ class DetailPage extends StatefulWidget {
     this.resumeSeed,
     this.sourceContext,
     this.sourceSiteKey = '',
+    this.navigationTarget,
+    this.siteOverride,
   });
 
   final AppState state;
@@ -1313,6 +1342,8 @@ class DetailPage extends StatefulWidget {
   /// 所以必须把原记录自带的 `positionMs/durationMs` 一路带进来，由
   /// [resolveResumeStart] 判定"是不是同一集"后再换算成起点。
   final ResumeSeed? resumeSeed;
+  final NavigationPlaybackTarget? navigationTarget;
+  final Site? siteOverride;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -1342,6 +1373,7 @@ class _DetailPageState extends State<DetailPage> {
   /// （既有行为）。这里**不**调用 `selectSite`，顶栏与生效配置不受影响。
   Site? get _pageSite =>
       widget.sourceContext?.siteByKey(widget.sourceSiteKey) ??
+      widget.siteOverride ??
       widget.state.selectedSite;
 
   /// 本页查询/写入历史用的来源 key（`null` = 沿用当前历史范围）。
@@ -1382,6 +1414,23 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     if (widget.state.detailLinesLoading) return null;
     if (override != null) return override;
+    final target = widget.navigationTarget;
+    final vod = _currentVod ?? widget.vod;
+    final site = _pageSite;
+    if (target != null &&
+        target.resumeSeed != null &&
+        _writtenHistory == null &&
+        site != null) {
+      final match = matchNavigationPlayback(
+        target: target,
+        site: site,
+        vod: vod,
+        lines: [line],
+      );
+      return match == null || match.episodeIndex != index
+          ? null
+          : navigationResumeSeedForMatch(target, match);
+    }
     final written = _writtenHistory;
     if (written == null) return widget.resumeSeed;
     final route = _externalRoutes[line.flag];
@@ -1462,6 +1511,17 @@ class _DetailPageState extends State<DetailPage> {
   /// 全部**不写盘**：换源是「这一次看这部片」的临时选择，写盘会让下一次进别的
   /// 剧也带着上一部剧的外部线路（串线路）。
   final List<VodPlayLine> _externalLines = [];
+  static const _automaticLineFlag = '自动匹配';
+  NavigationPlaybackSession? _navigationDiscovery;
+  List<NavigationSourceCollection> _navigationPlaybackSources = const [];
+  final _navigationLineKeys = <String, String>{};
+  Timer? _navigationDiscoveryDelay;
+  int? _navigationEmptyToast;
+  bool _navigationEmptyNotified = false;
+  int _navigationClickEpoch = 0;
+  SiteService? _navigationService;
+  String? _navigationSourceKey;
+  Completer<void>? _navigationIntentCancelled;
   final Map<String, SwapLineRoute> _externalRoutes = {};
   final Map<String, SourceStatus> _externalStatus = {};
 
@@ -1589,8 +1649,18 @@ class _DetailPageState extends State<DetailPage> {
   /// 换源并入外部线路后判据自然失效（[_externalLines] 非空），页面回到既有的
   /// 「线路条 + 该线路的集」——那时才有真实线路与真实集可播（用户决策 5）。
   /// 导航源本身没有播放线路（用户原话：「实际也没有播放线路」）。
+  bool get _navigationDefaultAvailable =>
+      (_navSourceFallback || _pageSite?.indexs == 1) &&
+      widget.state.navigationPlaybackSettings.mode !=
+          NavigationPlaybackMode.legacy &&
+      widget.state.navigationPlaybackSettings.mode !=
+          NavigationPlaybackMode.search;
+
   bool get _navSourceMode =>
-      (_navSourceFallback || _pageSite?.indexs == 1) && _externalLines.isEmpty;
+      (_navSourceFallback || _pageSite?.indexs == 1) &&
+      (_navigationDefaultAvailable
+          ? _selectedLineFlag.isEmpty || _selectedLineFlag == _automaticLineFlag
+          : _externalLines.isEmpty);
 
   /// 「本片没有可播放线路」的 TMDB 卡片路径：**非**导航源站点、本页真正可播放的
   /// 线路为空（`vod_play_url` 为空或解析不出集）、且 TMDB 已匹配本片。
@@ -1612,15 +1682,11 @@ class _DetailPageState extends State<DetailPage> {
       final source =
           widget.sourceContext ??
           state.playbackContextFor(state.activeSourceKey);
-      final siteKey = widget.sourceContext != null
-          ? widget.sourceSiteKey
-          : state.selectedSite?.key ?? '';
+      final siteKey = _pageSite?.key ?? '';
       _folderPage = FolderBrowserPage(
         state: state,
         folder: widget.vod,
-        site:
-            source?.siteByKey(siteKey) ??
-            (widget.sourceContext == null ? state.selectedSite : null),
+        site: source?.siteByKey(siteKey) ?? _pageSite,
         service: source?.service ?? state.siteService,
         filters: Map.of(state.categoryFilters),
         sourceContext: source,
@@ -1643,8 +1709,375 @@ class _DetailPageState extends State<DetailPage> {
       // `initState` 里直接推等于把已挂载的全局 `ToastHost` 在构建期标脏
       // （与 `app.dart` 首次投影同样的理由）。
       _syncDetailErrorToast();
-      unawaited(_loadPageDetail(mountToShell: mountClock.elapsed));
+      final detailLoaded = _loadPageDetail(mountToShell: mountClock.elapsed);
+      _queueNavigationDiscovery(detailLoaded);
     });
+  }
+
+  bool get _navigationOwnerCurrent =>
+      _navigationService != null &&
+      identical(_navigationService, widget.state.siteService) &&
+      _navigationSourceKey == widget.state.activeSourceKey;
+
+  void _cancelNavigationIntent() {
+    _navigationClickEpoch++;
+    _playFeedback?.close();
+    _playFeedback = null;
+    final pending = _navigationIntentCancelled;
+    if (pending != null && !pending.isCompleted) pending.complete();
+  }
+
+  void _invalidateNavigationSources() {
+    _cancelNavigationIntent();
+    _stopNavigationDiscovery();
+    _navigationPlaybackSources = const [];
+    _navigationLineKeys.clear();
+    _externalLines.clear();
+    _externalRoutes.clear();
+    _externalStatus.clear();
+    _selectedLineFlag = '';
+  }
+
+  bool get _shouldDiscoverNavigationSources =>
+      _navigationDefaultAvailable &&
+      (widget.state.navigationPlaybackSettings.mode !=
+              NavigationPlaybackMode.sourceAware ||
+          _navSourceFallback ||
+          _pageSite?.changeable != false);
+
+  void _queueNavigationDiscovery(Future<void> detailLoaded) {
+    if (!_shouldDiscoverNavigationSources) return;
+    _navigationService = widget.state.siteService;
+    _navigationSourceKey = widget.state.activeSourceKey;
+    final vod = _currentVod ?? widget.vod;
+    final metadata = _ownedTmdb;
+    final identity =
+        metadata?.identity ??
+        vod.tmdb?.identity ??
+        TmdbIdentity.from(vod.extra['media_type'], vod.extra['tmdb_id']);
+    final settings = widget.state.navigationPlaybackSettings;
+    if (!settings.preferCompleteSources ||
+        identity?.isMovie == true ||
+        metadata?.seasonEpisodeCounts.isNotEmpty == true ||
+        metadata?.phase == TmdbLoadPhase.disabled) {
+      _startNavigationDiscovery();
+      return;
+    }
+    late final Timer delay;
+    void ready() {
+      if (identical(_navigationDiscoveryDelay, delay)) {
+        _startNavigationDiscovery();
+      }
+    }
+
+    delay = _navigationDiscoveryDelay = Timer(
+      const Duration(seconds: 3),
+      ready,
+    );
+    unawaited(detailLoaded.then((_) => ready()));
+  }
+
+  void _startNavigationDiscovery() {
+    _navigationDiscoveryDelay?.cancel();
+    _navigationDiscoveryDelay = null;
+    if (!mounted ||
+        !_navigationOwnerCurrent ||
+        !_shouldDiscoverNavigationSources ||
+        _navigationDiscovery != null) {
+      return;
+    }
+    final target = widget.state.navigationPlaybackTargetFor(
+      _currentVod ?? widget.vod,
+      origin: _navSourceFallback ? null : _pageSite,
+      metadata: _ownedTmdb,
+    );
+    final session = widget.state.createNavigationPlaybackSession(
+      target,
+      collectSources: true,
+    );
+    _navigationDiscovery = session;
+    session.addListener(_onNavigationDiscovery);
+    unawaited(session.start());
+  }
+
+  void _stopNavigationDiscovery() {
+    _navigationDiscoveryDelay?.cancel();
+    _navigationDiscoveryDelay = null;
+    final session = _navigationDiscovery;
+    _navigationDiscovery = null;
+    if (session == null) return;
+    session.removeListener(_onNavigationDiscovery);
+    widget.state.cancelNavigationPlayback(session, 'detail_disposed');
+    session.dispose();
+  }
+
+  String _navigationLineKey(NavigationSourceCollection item, VodPlayLine line) {
+    final route = item.routes[line.flag];
+    return jsonEncode([
+      route?.siteKey ?? item.site.key,
+      route?.vodId ?? item.vod.vodId,
+      line.playbackFlag,
+    ]);
+  }
+
+  void _onNavigationDiscovery() {
+    final session = _navigationDiscovery;
+    if (!mounted ||
+        session == null ||
+        session.cancelled ||
+        !_navigationOwnerCurrent) {
+      return;
+    }
+    final statuses = _siteStatusByKey();
+    var changed = false;
+    final collections = session.collections;
+    _navigationPlaybackSources = session.playbackCollections;
+    for (final item in collections) {
+      if (widget.state.isSiteBlocked(item.site.key)) continue;
+      for (final line in item.lines) {
+        final key = _navigationLineKey(item, line);
+        if (_navigationLineKeys.containsKey(key)) continue;
+        final existing = _externalLines.where((candidate) {
+          final route = _externalRoutes[candidate.flag];
+          final itemRoute = item.routes[line.flag];
+          return route?.siteKey == (itemRoute?.siteKey ?? item.site.key) &&
+              route?.vodId == (itemRoute?.vodId ?? item.vod.vodId) &&
+              candidate.playbackFlag == line.playbackFlag;
+        }).firstOrNull;
+        if (existing != null) {
+          _navigationLineKeys[key] = existing.flag;
+          continue;
+        }
+        final merged = externalPlayLine(
+          siteName: item.site.name,
+          line: line,
+          taken: {..._takenFlags, _automaticLineFlag},
+        );
+        _externalLines.add(merged);
+        _navigationLineKeys[key] = merged.flag;
+        _externalRoutes[merged.flag] =
+            item.routes[line.flag] ??
+            SwapLineRoute(
+              siteKey: item.site.key,
+              siteName: item.site.name,
+              vodId: item.vod.vodId,
+            );
+        _externalStatus[merged.flag] =
+            statuses[item.site.key] ?? SourceStatus.unknown;
+        changed = true;
+      }
+    }
+    final sources = session.sources;
+    final order = {
+      for (var i = 0; i < sources.length; i++)
+        sources[i].site.key: collections.length + i,
+      for (var i = 0; i < collections.length; i++) collections[i].site.key: i,
+    };
+    final flags = _externalLines.map((line) => line.flag).toList();
+    _externalLines.sort((a, b) {
+      final rankA = order[_externalRoutes[a.flag]?.siteKey] ?? order.length;
+      final rankB = order[_externalRoutes[b.flag]?.siteKey] ?? order.length;
+      final rank = rankA.compareTo(rankB);
+      return rank != 0
+          ? rank
+          : flags.indexOf(a.flag).compareTo(flags.indexOf(b.flag));
+    });
+    if (changed) setState(() {});
+    if (session.matchingComplete &&
+        _externalLines.isEmpty &&
+        !_navigationEmptyNotified) {
+      _navigationEmptyNotified = true;
+      if (ModalRoute.isCurrentOf(context) != false) {
+        _navigationEmptyToast = showToast('未找到匹配线路，可点击换源或选集卡片重试。');
+      }
+    }
+  }
+
+  Widget _buildNavigationLineSelector(List<VodPlayLine> lines) {
+    final defaultLine = VodPlayLine(
+      flag: _automaticLineFlag,
+      episodes: const [],
+    );
+    final choices = [defaultLine, ...lines];
+    final selected = _navSourceMode
+        ? _automaticLineFlag
+        : _activeLine(lines).flag;
+    return TmdbLineSelector(
+      lines: choices,
+      selectedFlag: selected,
+      episodeCounts: {
+        for (final line in lines) line.flag: line.episodes.length,
+      },
+      onChanged: (line) {
+        _cancelNavigationIntent();
+        if (line.flag == _automaticLineFlag) {
+          setState(() {
+            _selectedLineFlag = _automaticLineFlag;
+            _episodeSelectionEpoch++;
+            _manualRange = false;
+          });
+        } else {
+          _selectLine(line, lines);
+        }
+      },
+      externalOrigins: {
+        for (final entry in _externalRoutes.entries)
+          entry.key: entry.value.siteName,
+      },
+      externalStatus: _externalStatus,
+      onSwapSource: _openSourceSwap,
+    );
+  }
+
+  Future<void> _playAutomaticTarget(NavigationPlaybackTarget target) async {
+    if (!_navigationOwnerCurrent) {
+      if (_navigationService != null) return;
+      _navigationService = widget.state.siteService;
+      _navigationSourceKey = widget.state.activeSourceKey;
+    }
+    if (_navigationDiscoveryDelay != null) _startNavigationDiscovery();
+    final feedback = AsyncActionFeedback.begin(context, '正在匹配播放来源');
+    if (feedback == null) return;
+    final epoch = ++_navigationClickEpoch;
+    final cancelled = Completer<void>();
+    _navigationIntentCancelled = cancelled;
+    _playFeedback = feedback;
+    bool current() =>
+        mounted &&
+        feedback.isCurrent &&
+        epoch == _navigationClickEpoch &&
+        _navigationOwnerCurrent &&
+        _navSourceMode &&
+        ModalRoute.isCurrentOf(context) != false;
+    NavigationPlaybackSession? playback;
+    try {
+      final settings = widget.state.navigationPlaybackSettings;
+      final discovery = _navigationDiscovery;
+      (NavigationPlaybackMatch, VodPlayLine)? pickReady() {
+        (NavigationPlaybackMatch, VodPlayLine)? backup;
+        var bestScore = -1.0;
+        final settled =
+            discovery == null ||
+            discovery.matchingComplete ||
+            discovery.cancelled;
+        for (final item in _navigationPlaybackSources) {
+          if (widget.state.isSiteBlocked(item.site.key)) continue;
+          final match = matchNavigationPlayback(
+            target: target,
+            site: item.site,
+            vod: item.vod,
+            lines: item.lines,
+            preferCompleteSources: settings.preferCompleteSources,
+          );
+          if (match == null) continue;
+          final flag =
+              _navigationLineKeys[_navigationLineKey(item, match.line)];
+          final line = _externalLines
+              .where((candidate) => candidate.flag == flag)
+              .firstOrNull;
+          if (line == null) continue;
+          final score = settings.preferCompleteSources
+              ? navigationSourceCompleteness(target, match.vod, [
+                  match.line,
+                ], seasonNumber: match.seasonNumber)
+              : null;
+          if (score == null ||
+              score >= settings.minEpisodeCompletenessPercent / 100) {
+            return (match, line);
+          }
+          if (settled && score > bestScore) {
+            backup = (match, line);
+            bestScore = score;
+          }
+        }
+        return backup;
+      }
+
+      while (current()) {
+        final ready = pickReady();
+        if (ready != null) {
+          final (match, line) = ready;
+          feedback.close();
+          if (identical(_playFeedback, feedback)) _playFeedback = null;
+          await _play(
+            _currentVod ?? widget.vod,
+            line,
+            match.episodeIndex,
+            resumeSeedOverride: navigationResumeSeedForMatch(target, match),
+          );
+          return;
+        }
+        if (discovery == null ||
+            discovery.matchingComplete ||
+            discovery.cancelled) {
+          break;
+        }
+        final changed = Completer<void>();
+        void notified() {
+          if (!changed.isCompleted) changed.complete();
+        }
+
+        discovery.addListener(notified);
+        try {
+          await Future.any([changed.future, cancelled.future]);
+        } finally {
+          discovery.removeListener(notified);
+        }
+      }
+      if (!current()) return;
+      feedback.dismiss();
+      playback = widget.state.createNavigationPlaybackSession(target);
+      unawaited(playback.start());
+      while (current()) {
+        final attempt = playback.claimNext();
+        if (attempt != null) {
+          final request = await widget.state.resolveNavigationPlaybackMatch(
+            attempt.match,
+            target,
+            isCurrent: current,
+          );
+          if (!mounted || !current()) return;
+          if (request != null) {
+            feedback.close();
+            if (identical(_playFeedback, feedback)) _playFeedback = null;
+            _playerRouteOpen = true;
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) =>
+                    PlayerPage(state: widget.state, request: request),
+              ),
+            );
+            _playerRouteOpen = false;
+            return;
+          }
+          playback.markFailed(attempt.id, StateError('未取得可播放地址'));
+          continue;
+        }
+        if (playback.exhausted || playback.cancelled) break;
+        final changed = Completer<void>();
+        void notified() {
+          if (!changed.isCompleted) changed.complete();
+        }
+
+        playback.addListener(notified);
+        try {
+          await Future.any([changed.future, cancelled.future]);
+        } finally {
+          playback.removeListener(notified);
+        }
+      }
+      if (current()) showToast('未找到该集的匹配线路，请手动换源。');
+    } finally {
+      if (playback != null) {
+        widget.state.cancelNavigationPlayback(playback, 'detail_play_finished');
+        playback.dispose();
+      }
+      if (identical(_playFeedback, feedback)) _playFeedback = null;
+      if (identical(_navigationIntentCancelled, cancelled)) {
+        _navigationIntentCancelled = null;
+      }
+      feedback.close();
+    }
   }
 
   Future<void> _loadPageDetail({Duration? mountToShell}) {
@@ -2182,6 +2615,14 @@ class _DetailPageState extends State<DetailPage> {
       super.dispose();
       return;
     }
+    _cancelNavigationIntent();
+    _stopNavigationDiscovery();
+    final navigationToast = _navigationEmptyToast;
+    if (navigationToast != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => dismissToast(navigationToast),
+      );
+    }
     _finishPageFrameTrace('disposed');
     // 评分查询随页面一起收走：控制器会取消还在等限速间隔的请求。
     _externalMetaGeneration++;
@@ -2207,6 +2648,9 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _onStateChanged() {
+    if (_navigationService != null && !_navigationOwnerCurrent) {
+      _invalidateNavigationSources();
+    }
     final trace = _pageLoadTrace;
     if (trace != null && !identical(trace, widget.state.detailLoadTrace)) {
       _finishPageFrameTrace('superseded');
@@ -2990,6 +3434,31 @@ class _DetailPageState extends State<DetailPage> {
   /// 只有一条（或没有）可续播记录时走改造前的路径——按钮上的「继续播放 ·
   /// 第N集」点下去就是播那一集，不该因为「同时存在过别的历史」多一次点击。
   Future<void> _playFromHero(Vod vod, List<VodPlayLine> lines) async {
+    final navigation = widget.navigationTarget;
+    final site = _pageSite;
+    if (navigation != null &&
+        site != null &&
+        MatchConfidence.canAutoPlay(
+          navigationTitleConfidence(navigation, vod),
+        )) {
+      final match = matchNavigationPlayback(
+        target: navigation,
+        site: site,
+        vod: vod,
+        lines: lines,
+      );
+      if (match != null) {
+        await _play(
+          vod,
+          match.line,
+          match.episodeIndex,
+          historyChoiceMade: true,
+        );
+      } else {
+        showToast('无法可靠定位原目标集，请选择正确的季度与剧集', kind: ToastKind.error);
+      }
+      return;
+    }
     final resolution = _resolveDetailHistory(widget.vod, lines);
     final options = resolution.options;
     if (options.length >= 2) {
@@ -3430,7 +3899,9 @@ class _DetailPageState extends State<DetailPage> {
         vodId: route?.vodId ?? vod.vodId,
         // 非 null 时只解析这一次、不切全局站源（顶栏/设置里的 site 不许变）。
         siteOverride: route == null
-            ? (widget.sourceContext == null ? null : _pageSite)
+            ? (widget.sourceContext == null && widget.siteOverride == null
+                  ? null
+                  : _pageSite)
             : state.siteByKey(route.siteKey),
         // 原来源记录：解析走它自己那份配置的服务（请求头/规则/运行时都不串）。
         //
@@ -3716,6 +4187,10 @@ class _DetailPageState extends State<DetailPage> {
   /// 清空换源并入的外部线路，回到默认线路。
   void _clearExternalLines() {
     if (_externalLines.isEmpty) return;
+    _cancelNavigationIntent();
+    _stopNavigationDiscovery();
+    _navigationPlaybackSources = const [];
+    _navigationLineKeys.clear();
     setState(() {
       _externalLines.clear();
       _externalRoutes.clear();
@@ -3732,6 +4207,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 接到 [AppState]（UI 层不得直接发网络请求）、把结果包装成外部线路、把选择
   /// 落到「集数最多」的那条线路上。
   Future<void> _openSourceSwap() async {
+    _cancelNavigationIntent();
     final state = widget.state;
     final vod = _currentVod;
     if (vod == null) {
@@ -4041,6 +4517,7 @@ class _DetailPageState extends State<DetailPage> {
     // 分集完整命中决定能否续播；集入口失效不应阻止恢复仍存在的历史线路。
     // 用户手动切过线路后，历史不得把选择抢回去。
     if (belongs &&
+        !_navigationDefaultAvailable &&
         !state.detailLinesLoading &&
         lines.isNotEmpty &&
         _selectedLineFlag.isEmpty) {
@@ -4336,8 +4813,20 @@ class _DetailPageState extends State<DetailPage> {
                     ),
                     // 只剩播放入口：简介已改为在 hero 内按剩余高度完整显示，
                     // 「查看简介」按钮及其对话框按 2026-10-22 用户反馈移除。
-                    heroActions: lines.isEmpty
-                        ? null
+                    heroActions: _navSourceMode || lines.isEmpty
+                        ? (_navSourceMode &&
+                                  state.navigationPlaybackSettings.mode !=
+                                      NavigationPlaybackMode.legacy
+                              ? FilledButton.icon(
+                                  key: const ValueKey('detail-navigation-play'),
+                                  onPressed: () => _playNavigation(
+                                    isMovie:
+                                        owned && tmdb.identity?.isMovie == true,
+                                  ),
+                                  icon: const Icon(Icons.play_arrow),
+                                  label: Text(_navigationActionLabel),
+                                )
+                              : null)
                         : Builder(
                             key: const ValueKey(
                               'detail-hero-play-presentation',
@@ -4395,10 +4884,9 @@ class _DetailPageState extends State<DetailPage> {
                         // 下留白；这里只补 16，让「状态条 → 线路」看上去与其它区块
                         // 一样是 ~32（用户 2026-11-12 反馈这一处偏大）。
                         SizedBox(height: owned ? AppSpace.lg : AppSpace.xl),
-                        // 导航源模式**整段跳过**线路条、「没有可播放的剧集」提示与
-                        // 清空外部线路按钮（用户决策 4：导航站进来不显示线路，
-                        // 实际也没有播放线路），改渲染 TMDB 全集卡片。
-                        // 非导航源模式走下面原样的两条分支，行为一字不改。
+                        // 默认自动线路不依赖外部来源是否已经返回。
+                        if (_navigationDefaultAvailable)
+                          _buildNavigationLineSelector(lines),
                         if (_navSourceMode)
                           _buildNavSourceEpisodes(context, _ownedTmdb)
                         else if (loading && lines.isEmpty)
@@ -4452,29 +4940,30 @@ class _DetailPageState extends State<DetailPage> {
                                 ],
                               ),
                             ),
-                          TmdbLineSelector(
-                            lines: lines,
-                            selectedFlag: _activeLine(lines).flag,
-                            // 「最近播放」标记（`design/02` §5）：只有
-                            // `matched == true` 才标——`matched == false` 涵盖
-                            // 「无历史」与「历史线路在但那一集已消失」两种情形，
-                            // 后者标出来会把用户引到一条没有那一集的线路上。
-                            // 线路 chip 的「最近播放」标的是**本站**上次那条线路；
-                            // 别的源的目标映射在当前线路上，标它等于标错线路。
-                            recentFlag: _ownResumeTarget(lines).matched
-                                ? _ownResumeTarget(lines).flag
-                                : '',
-                            episodeCounts: _episodeCountsByLine(lines),
-                            onChanged: (line) => _selectLine(line, lines),
-                            // 外部线路的来源站点与健康态（行尾色点 + Tooltip）。
-                            externalOrigins: {
-                              for (final entry in _externalRoutes.entries)
-                                entry.key: entry.value.siteName,
-                            },
-                            externalStatus: _externalStatus,
-                            // 换源的常驻次入口：即使没有报错也要能换。
-                            onSwapSource: _openSourceSwap,
-                          ),
+                          if (!_navigationDefaultAvailable)
+                            TmdbLineSelector(
+                              lines: lines,
+                              selectedFlag: _activeLine(lines).flag,
+                              // 「最近播放」标记（`design/02` §5）：只有
+                              // `matched == true` 才标——`matched == false` 涵盖
+                              // 「无历史」与「历史线路在但那一集已消失」两种情形，
+                              // 后者标出来会把用户引到一条没有那一集的线路上。
+                              // 线路 chip 的「最近播放」标的是**本站**上次那条线路；
+                              // 别的源的目标映射在当前线路上，标它等于标错线路。
+                              recentFlag: _ownResumeTarget(lines).matched
+                                  ? _ownResumeTarget(lines).flag
+                                  : '',
+                              episodeCounts: _episodeCountsByLine(lines),
+                              onChanged: (line) => _selectLine(line, lines),
+                              // 外部线路的来源站点与健康态（行尾色点 + Tooltip）。
+                              externalOrigins: {
+                                for (final entry in _externalRoutes.entries)
+                                  entry.key: entry.value.siteName,
+                              },
+                              externalStatus: _externalStatus,
+                              // 换源的常驻次入口：即使没有报错也要能换。
+                              onSwapSource: _openSourceSwap,
+                            ),
                           // 清空是**显式**动作：外部线路是临时的，用户要能主动退回原线路，
                           // 而不是只能靠离开详情页来丢弃它。
                           if (_externalLines.isNotEmpty)
@@ -5054,7 +5543,8 @@ class _DetailPageState extends State<DetailPage> {
   /// （例如「线路一 S1+S2」切到「只有 S2 的线路二」），不给意图就会回落到
   /// 默认季（S1），线路二在 S1 下一集都没有 → 剧集区空白。
   void _selectLine(VodPlayLine line, List<VodPlayLine> lines) {
-    if (line.flag == _activeLine(lines).flag &&
+    if (!_navSourceMode &&
+        line.flag == _activeLine(lines).flag &&
         (!widget.state.detailLinesLoading || _selectedLineFlag == line.flag)) {
       return;
     }
@@ -6070,7 +6560,12 @@ class _DetailPageState extends State<DetailPage> {
           key: ValueKey('tmdb-episode-strip-$base'),
           cards: ordered,
           keyPrefix: 'tmdb-episode-card-$base',
-          actionLabel: '换源播放',
+          actionLabel:
+              base.startsWith('nav-') &&
+                  widget.state.navigationPlaybackSettings.mode !=
+                      NavigationPlaybackMode.legacy
+              ? _navigationActionLabel
+              : '换源播放',
           cardWidth: _episodeCardWidth(context, ordered.length),
           gridMode: _episodeGridMode,
           posterUrl: _ownedTmdb?.detailData?.posterUrl ?? widget.vod.vodPic,
@@ -6088,7 +6583,12 @@ class _DetailPageState extends State<DetailPage> {
           onTap: (_, card) => unawaited(onCardTap(card)),
           onLongPress: (_, card) => _showEpisodeDetails(
             card,
-            actionLabel: '换源播放',
+            actionLabel:
+                base.startsWith('nav-') &&
+                    widget.state.navigationPlaybackSettings.mode !=
+                        NavigationPlaybackMode.legacy
+                ? _navigationActionLabel
+                : '换源播放',
             onAction: () => unawaited(onCardTap(card)),
           ),
         ),
@@ -6154,22 +6654,78 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 导航源卡片的点击：先弹出「需要换源」说明，确认后才打开换源浮层。
+  String get _navigationActionLabel =>
+      widget.state.navigationPlaybackSettings.mode ==
+          NavigationPlaybackMode.search
+      ? '搜索站源'
+      : '播放（自动换源）';
+
+  Future<void> _playNavigation({TmdbEpisodeCard? card, bool? isMovie}) async {
+    final vod = _currentVod ?? widget.vod;
+    final tmdb = _ownedTmdb;
+    final identity = tmdb?.identity ?? vod.tmdb?.identity;
+    final historyTarget = widget.state.navigationPlaybackTargetFor(
+      vod,
+      origin: _navSourceFallback ? null : _pageSite,
+    );
+    final entry = _entryResumeSeed;
+    final seed = entry ?? historyTarget.resumeSeed;
+    final target = navigationTargetFor(
+      vod,
+      identity: identity,
+      seasonNumber:
+          card?.seasonNumber ??
+          (seed == null &&
+                  identity?.isTv == true &&
+                  tmdb != null &&
+                  tmdb.selectedSeason >= 0
+              ? tmdb.selectedSeason
+              : null),
+      episodeNumber: card?.number,
+      resumeSeed: card == null ? seed : null,
+      resumeSeasonNumber: card == null && entry == null
+          ? historyTarget.resumeSeasonNumber
+          : null,
+      isMovie: isMovie,
+      expectedEpisodeCounts: widget.state.navigationEpisodeCounts(tmdb),
+      knownRegularSeasonNumbers: widget.state
+          .navigationKnownRegularSeasonNumbers(tmdb),
+    );
+    if (widget.state.navigationPlaybackSettings.mode ==
+        NavigationPlaybackMode.search) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SearchPage(
+            state: widget.state,
+            initialKeyword: vod.vodName,
+            navigationTarget: target,
+          ),
+        ),
+      );
+      return;
+    }
+    await _playAutomaticTarget(target);
+  }
+
+  /// 导航源卡片的点击：旧模式说明，新模式直接按偏好匹配或搜索。
   ///
   /// 卡片不可直接播（用户决策 3）：导航源只提供索引，没有可播地址。这里也**不**
   /// 记忆待续播意图——换源后线路与集都是另一套，按旧下标续播只会播错集。
   Future<void> _showNavSourceSwapDialog(TmdbEpisodeCard card) =>
-      _showSwapOnlyDialog(
-        card,
-        boundaryKey: 'nav-source-swap-boundary',
-        dialogKey: 'nav-source-swap',
-        dismissKey: 'nav-source-swap-dismiss',
-        confirmKey: 'nav-source-swap-confirm',
-        title: _navSourceFallback ? '需要换源播放' : '导航源需要换源播放',
-        reason: _navSourceFallback
-            ? '当前站点没有这部作品，换到有播放线路的站点后即可播放。'
-            : '当前站点是导航源，只提供索引，不提供可直接播放的地址。',
-      );
+      widget.state.navigationPlaybackSettings.mode !=
+          NavigationPlaybackMode.legacy
+      ? _playNavigation(card: card)
+      : _showSwapOnlyDialog(
+          card,
+          boundaryKey: 'nav-source-swap-boundary',
+          dialogKey: 'nav-source-swap',
+          dismissKey: 'nav-source-swap-dismiss',
+          confirmKey: 'nav-source-swap-confirm',
+          title: _navSourceFallback ? '需要换源播放' : '导航源需要换源播放',
+          reason: _navSourceFallback
+              ? '当前站点没有这部作品，换到有播放线路的站点后即可播放。'
+              : '当前站点是导航源，只提供索引，不提供可直接播放的地址。',
+        );
 
   /// 「本片没有可播放线路」的卡片点击：与导航源同一条换源链路，只换文案。
   ///
