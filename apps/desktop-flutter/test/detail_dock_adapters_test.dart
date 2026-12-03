@@ -139,7 +139,15 @@ Finder _mainScroll() => find
     .first;
 
 EdgeInsets _tail(WidgetTester tester, String kind) {
-  if (kind == 'source' || kind == 'person') {
+  if (kind == 'source') {
+    final scroll = tester.widget<CustomScrollView>(
+      find
+          .ancestor(of: _mainScroll(), matching: find.byType(CustomScrollView))
+          .first,
+    );
+    return scroll.slivers.whereType<SliverPadding>().last.padding as EdgeInsets;
+  }
+  if (kind == 'person') {
     final list = tester.widget<ListView>(
       find.ancestor(of: _mainScroll(), matching: find.byType(ListView)).first,
     );

@@ -11,6 +11,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -467,6 +468,21 @@ class CspJvmBinding {
   }
 
   /// 在缓存目录内定位入口：优先 `index.jar`，其次唯一的一个 jar，最后类目录。
+  /// File discovery for asynchronous callers; synchronous access stays available to workers.
+  Future<({String directory, String? entry})> lookupInBackground(
+    String siteKey,
+  ) => Isolate.run(
+    () => (directory: directoryFor(siteKey), entry: entryFor(siteKey)),
+  );
+
+  Future<Set<String>> existingSiteKeysInBackground(List<String> siteKeys) =>
+      Isolate.run(
+        () => {
+          for (final key in siteKeys)
+            if (entryFor(key) != null) key,
+        },
+      );
+
   String? entryFor(String siteKey) => _entryInDirectory(directoryFor(siteKey));
 
   static String? _entryInDirectory(String path) {
@@ -578,6 +594,7 @@ class LocalSpiderCommand {
   final List<String> arguments;
 
   static SidecarCommand? _preferredPythonCommand;
+  // Python/CatVod discovery generation; Java and Node are unaffected.
   static int runtimeRevision = 0;
 
   static RuntimeCommandSnapshot snapshot() => RuntimeCommandSnapshot(
@@ -603,12 +620,15 @@ class LocalSpiderCommand {
     _javaProbeCache.addAll(snapshot.java);
   }
 
-  static void mergeSnapshot(RuntimeCommandSnapshot snapshot) {
-    if (!_pythonProbed && snapshot.pythonProbed) {
+  static void mergeSnapshot(
+    RuntimeCommandSnapshot snapshot, {
+    bool includePython = true,
+  }) {
+    if (includePython && !_pythonProbed && snapshot.pythonProbed) {
       _pythonProbed = true;
       _pythonResolved = snapshot.python;
     }
-    if (!_pythonCatVodProbed && snapshot.catVodProbed) {
+    if (includePython && !_pythonCatVodProbed && snapshot.catVodProbed) {
       _pythonCatVodProbed = true;
       _pythonCatVodResolved = snapshot.catVod;
     }

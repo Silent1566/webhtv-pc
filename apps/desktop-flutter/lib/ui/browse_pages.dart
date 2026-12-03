@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -50,6 +51,8 @@ import '../core/tmdb_playback.dart';
 import '../core/tmdb_title.dart';
 import '../services/ai_episode_season_service.dart';
 import '../services/ai_season_mapping_service.dart';
+import '../services/detail_entry_trace.dart';
+import 'detail_entry_layout_probe.dart';
 import '../services/detail_load_trace.dart';
 import '../services/spider_router.dart';
 import '../services/site_service.dart';
@@ -72,6 +75,7 @@ import 'config_pages.dart';
 import 'player_page.dart';
 import 'search_page.dart';
 import 'detail_ratings_section.dart';
+import 'detail_metadata_projection.dart';
 import 'detail_comments_section.dart';
 import 'detail_reviews_section.dart';
 import 'detail_recommendations.dart';
@@ -92,6 +96,8 @@ import 'toast.dart';
 import 'shell_dock_insets.dart';
 import 'glass_chrome.dart' show glassChromeControlTheme;
 import 'tokens.dart';
+
+part 'detail_episode_projection.dart';
 
 class BrowsePage extends StatelessWidget {
   const BrowsePage({
@@ -1310,12 +1316,14 @@ class DetailPage extends StatefulWidget {
     this.resumeSeed,
     this.sourceContext,
     this.sourceSiteKey = '',
+    this.entryTrace,
     this.navigationTarget,
     this.siteOverride,
   });
 
   final AppState state;
   final Vod vod;
+  final DetailEntryTrace? entryTrace;
 
   /// 用**哪一份配置**看这一页（`null` = 生效配置，既有行为）。
   ///
@@ -1462,6 +1470,11 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 剧集卡片是否倒序（对齐上游 `@id/episodeReverse`）。
   bool _episodesReversed = false;
+  final _episodeProjection =
+      _EpisodeProjectionCache<_DetailEpisodeProjection>();
+  final _allSeasonsProjection = _EpisodeProjectionCache<List<TmdbEpisode>>();
+  final _metadataCardsProjection =
+      _EpisodeProjectionCache<List<TmdbEpisodeCard>>();
 
   /// 剧集是否网格模式（对齐上游 `@id/episodeViewMode`）。
   ///
@@ -1638,6 +1651,14 @@ class _DetailPageState extends State<DetailPage> {
   /// 属于本页影片的 TMDB 状态；`null` 表示按「无 TMDB」渲染。
   TmdbState? get _ownedTmdb => _tmdbOwnsThisPage ? widget.state.tmdb : null;
 
+  TmdbState? _buildingTmdb;
+  TmdbDetailData? _buildingTmdbData;
+
+  TmdbDetailData? _dataOf(TmdbState? tmdb) =>
+      tmdb != null && identical(tmdb, _buildingTmdb)
+          ? _buildingTmdbData
+          : tmdb?.detailData;
+
   /// 本页是不是**推荐回退页**：条目没有站源身份（`vodId` 为空）。
   ///
   /// 推荐卡片在当前站点没命中时，用 [recommendationFallbackVod] 造一条只有 TMDB
@@ -1664,21 +1685,14 @@ class _DetailPageState extends State<DetailPage> {
           ? _selectedLineFlag.isEmpty || _selectedLineFlag == _automaticLineFlag
           : _externalLines.isEmpty);
 
-  /// 「本片没有可播放线路」的 TMDB 卡片路径：**非**导航源站点、本页真正可播放的
-  /// 线路为空（`vod_play_url` 为空或解析不出集）、且 TMDB 已匹配本片。
-  ///
-  /// 与导航源的区别只在**原因**：导航源永远给不出播放地址，这里则是这一部影片
-  /// 在源站没有剧集地址。两者都没有线路可播，卡片因此都只能当换源入口。
-  bool get _noLineTmdbMode =>
-      !_navSourceMode &&
-      _playableLines(_currentVod ?? widget.vod).isEmpty &&
-      _ownedTmdb?.hasMatch == true;
-
   @override
   void initState() {
     super.initState();
     // 账号条目没有媒体详情：不发详情请求，也不注册详情相关的监听。
-    if (_accountAction != null) return;
+    if (_accountAction != null) {
+      _scheduleEntryShell();
+      return;
+    }
     if (widget.vod.isFolder && !isBridgeFolderVodId(widget.vod.vodId)) {
       final state = widget.state;
       final source =
@@ -1693,6 +1707,7 @@ class _DetailPageState extends State<DetailPage> {
         filters: Map.of(state.categoryFilters),
         sourceContext: source,
       );
+      _scheduleEntryShell();
       return;
     }
     // 必须监听 AppState：详情请求在页面挂载后才完成，不重建就永远停在加载中
@@ -1700,20 +1715,68 @@ class _DetailPageState extends State<DetailPage> {
     // 搜索页、Spider 管理页同样监听了各自的状态变更。
     widget.state.addListener(_onStateChanged);
     // TMDB 区块也需监听（异步匹配/详情完成后重建，`04` §3.3）。
-    widget.state.tmdb.addListener(_onStateChanged);
+    widget.state.tmdb.addListener(_onTmdbStateChanged);
     // 播放进度写库单独订阅：它不走全局 notify（播放中每 5 秒一次，全局通知会
     // 把首页/侧栏一起重建），见 [AppState.progressRevision]。
     widget.state.progressRevision.addListener(_onProgressWritten);
-    final mountClock = Stopwatch()..start();
+    _initialLoadClock = Stopwatch()..start();
+    _initialLoadPending = true;
+    _scheduleInitialLoad();
+  }
+
+  bool _initialLoadPending = false;
+  bool _initialLoadScheduled = false;
+  Stopwatch? _initialLoadClock;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (ModalRoute.isCurrentOf(context) != false && _initialLoadPending) {
+      _scheduleInitialLoad();
+    }
+  }
+
+  void _scheduleInitialLoad() {
+    if (!_initialLoadPending || _initialLoadScheduled) return;
+    _initialLoadScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // 详情错误的投影也排在首帧之后：`showToast` 会 `notifyListeners`，在
-      // `initState` 里直接推等于把已挂载的全局 `ToastHost` 在构建期标脏
-      // （与 `app.dart` 首次投影同样的理由）。
+      _initialLoadScheduled = false;
+      if (!mounted || !_initialLoadPending ||
+          ModalRoute.isCurrentOf(context) == false) {
+        return;
+      }
+      _initialLoadPending = false;
+      _markEntryShell();
       _syncDetailErrorToast();
-      final detailLoaded = _loadPageDetail(mountToShell: mountClock.elapsed);
+      final detailLoaded = _loadPageDetail(mountToShell: _initialLoadClock?.elapsed);
       _queueNavigationDiscovery(detailLoaded);
+      _initialLoadClock = null;
     });
+  }
+
+  void _scheduleEntryShell() {
+    if (widget.entryTrace == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _markEntryShell());
+  }
+
+  void _markEntryShell() {
+    final entry = widget.entryTrace;
+    if (!mounted || entry == null || entry.finished) return;
+    if (ModalRoute.isCurrentOf(context) == false) {
+      entry.finish('route_not_current');
+      return;
+    }
+    entry.firstShell(
+      frameNumber:
+          SchedulerBinding.instance.platformDispatcher.frameData.frameNumber,
+      kind: _accountAction != null
+          ? 'account'
+          : widget.vod.isFolder
+          ? 'folder'
+          : widget.vod.vodId.isEmpty
+          ? 'synthetic'
+          : 'source',
+    );
   }
 
   bool get _navigationOwnerCurrent =>
@@ -2093,6 +2156,7 @@ class _DetailPageState extends State<DetailPage> {
     );
     final trace = state.detailLoadTrace;
     if (trace == null || identical(previous, trace)) return pending;
+    widget.entryTrace?.linkDetailRun(trace.runId);
     _pageLoadTrace = trace;
     if (mountToShell != null) {
       trace.mark(
@@ -2193,6 +2257,13 @@ class _DetailPageState extends State<DetailPage> {
   int _ratingsGeneration = 0;
   bool _externalCommentsLoading = false;
   MetaQuery? _commentsQuery;
+  DetailValueSnapshot? _externalMetaInputs;
+  Object? _externalMetaFallbackInputs;
+  DetailValueFingerprint? _externalMetaFingerprint;
+  DetailValueSnapshot? _externalMetaPolicy;
+  DetailValueFingerprint? _externalMetaPolicyFingerprint;
+  int _externalMetaPolicyFingerprintEpoch = -1;
+  int _notificationEpoch = 0;
 
   /// 影评（长评）与短评是两条端点、两个游标，因此各存一份状态。
   ExternalReviewPage _externalReviews = const ExternalReviewPage();
@@ -2207,8 +2278,33 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 评论区当前标签：0 = 短评，1 = 影评。
   int _commentsTab = 0;
-  String? _externalMetaKey;
   int _externalMetaGeneration = 0;
+  int _metaAuditEvents = 0;
+  TmdbDetailData? _auditLastData;
+
+  void _recordMetaAudit(String event, String reason, {
+    String categories = 'none', bool modelChanged = false,
+    int? incomingPhotos, int? incomingProviders,
+  }) {
+    if (!detailWorkDiagnostics || _metaAuditEvents >= 24) return;
+    if (event == 'clear' && _externalMeta == null && _externalFields == null) return;
+    _metaAuditEvents++;
+    widget.state.log.info(
+      '[detail-meta-audit] seq=$_metaAuditEvents event=$event reason=$reason '
+      'categories=$categories modelIdentityChanged=$modelChanged '
+      'entry=${widget.entryTrace?.entryId ?? 'none'} '
+      'epoch=$_notificationEpoch pageGeneration=$_externalMetaGeneration '
+      'current=${mounted && ModalRoute.isCurrentOf(context) != false} '
+      'sourcePhase=${widget.state.detailPhase.name} '
+      'tmdbPhase=${_buildingTmdb?.phase.name ?? 'unobserved'} '
+      'detailRun=${_pageLoadTrace?.runId ?? 'none'} '
+      'incomingPhotos=${incomingPhotos ?? 'none'} '
+      'incomingProviders=${incomingProviders ?? 'none'} '
+      'hasExternal=${_externalMeta != null} hasFields=${_externalFields != null}',
+      scope: 'metadata',
+    );
+  }
+
 
   /// 上一次打过的「剧照来源构成」，用于去重日志（build 每帧都跑）。
   String _lastPhotoTrace = '';
@@ -2374,7 +2470,7 @@ class _DetailPageState extends State<DetailPage> {
         query,
       );
       if (!mounted || generation != _ratingsGeneration) return;
-      setState(() => _extraRatings = found);
+      setState(() => _extraRatings = Map.unmodifiable(found));
     }());
   }
 
@@ -2462,19 +2558,18 @@ class _DetailPageState extends State<DetailPage> {
 
   void _ensureExternalMeta(Vod vod, TmdbState? tmdb) {
     if (!widget.state.externalMetaEnabled) {
+      _recordMetaAudit('clear', 'external_disabled');
       _externalMetaGeneration++;
       _externalMeta = null;
       _externalFields = null;
-      _externalMetaKey = null;
+      _externalMetaInputs = null;
+      _externalMetaFallbackInputs = null;
+      _externalMetaFingerprint = null;
+      _externalMetaPolicy = null;
+      _externalMetaPolicyFingerprint = null;
+      _externalMetaPolicyFingerprintEpoch = -1;
       return;
     }
-    if (widget.state.detailPhase == LoadPhase.loading ||
-        tmdb?.phase == TmdbLoadPhase.loading ||
-        (tmdb?.phase == TmdbLoadPhase.idle &&
-            widget.state.tmdbConfig.isReady)) {
-      return;
-    }
-    if (vod.vodName.trim().isEmpty) return;
     final type = '${vod.extra['type_name'] ?? ''}'.toLowerCase();
     final query = MetaQuery(
       title: vod.vodName,
@@ -2484,20 +2579,125 @@ class _DetailPageState extends State<DetailPage> {
         if (vod.extra['original_title'] case final String original) original,
       ],
     );
-    final key =
-        '${vod.vodId}|${_pageSite?.key}|${query.key}|${widget.state.metaPipeline.toJson()}|${tmdb?.detail.hashCode}|${tmdb?.identity?.key}|${widget.state.metaOverrides.of(vod.vodId)?.key}';
-    if (_externalMetaKey == key) return;
-    _externalMetaKey = key;
-    _externalMeta = null;
-    _externalFields = null;
+    final state = widget.state;
+    final pipeline = state.metaPipeline;
+    final pinned = state.metaOverrides.of(vod.vodId);
+    final identity = tmdb?.identity;
+    final config = state.tmdbConfig;
+    final policySettings = <Object?>[
+      widget.sourceContext, _pageSourceKey ?? state.activeSourceKey,
+      _pageSite?.key, _pageSite?.api, state.tmdbConfigId,
+      config.enabled, config.isReady, config.apiBase, config.language,
+      config.imageBase, config.backdropBase, config.enabledSites,
+      config.disabledSites, config.allowedSites, config.excludeKeywordsConfigured,
+      config.smartMatch, config.heuristicSeasonGuessing,
+      state.tmdbConfigRevision, state.externalMetaService, tmdb, identity?.key,
+      for (final field in MetaField.values) ...[
+        pipeline.ruleOf(field).mode, pipeline.ruleOf(field).order,
+      ],
+      pinned?.key,
+    ];
+    final settings = <Object?>[
+      state.externalMetaEnabled, tmdb?.phase, tmdb?.error, ...policySettings,
+    ];
+    final data = _dataOf(tmdb);
+    final policyValues = <Object?>[
+      vod.vodId, vod.vodName, vod.vodPic, vod.vodContent, vod.vodArea,
+      vod.vodYear, vod.vodDirector, vod.vodActor,
+      vod.vodPlayFrom, vod.vodPlayUrl, vod.vodTag,
+      vod.extra['type_name'], vod.extra['original_title'],
+      vod.extra['tmdb_id'], vod.extra['media_type'],
+      query.key, policySettings, data, tmdb?.detail?['external_ids'],
+    ];
+    const policyNodeLimit = 16384;
+    const policyTextLimit = 256 * 1024;
+    final policyMatch = _externalMetaPolicy?.matchesIfSmall(
+        policyValues, limit: policyNodeLimit, textLimit: policyTextLimit);
+    final policyIsSmall = policyMatch != null ||
+        (_externalMetaPolicy == null &&
+            smallDetailValue(policyValues, policyNodeLimit, policyTextLimit));
+    final overflowPolicyActive = _externalMetaPolicy == null &&
+        _externalMetaPolicyFingerprintEpoch == _notificationEpoch;
+    final policyFingerprint = !policyIsSmall && !overflowPolicyActive
+        ? DetailValueFingerprint.capture(policyValues)
+        : null;
+    final samePolicy = policyIsSmall
+        ? policyMatch ?? false
+        : overflowPolicyActive ||
+            (policyFingerprint != null &&
+                (_externalMetaPolicyFingerprint?.matches(policyFingerprint) ??
+                    false));
+    if (!samePolicy) {
+      final changed = detailWorkDiagnostics
+          ? _externalMetaPolicy?.changedListIndices(policyValues) : null;
+      _recordMetaAudit('clear', 'policy_changed',
+          categories: changed?.join(',') ?? 'unavailable',
+          modelChanged: !identical(_auditLastData, data));
+      _externalMetaGeneration++;
+      _externalMeta = null;
+      _externalFields = null;
+      _externalMetaInputs = null;
+      _externalMetaFallbackInputs = null;
+      _externalMetaFingerprint = null;
+    }
+    if (detailWorkDiagnostics) _auditLastData = data;
+    if (policyIsSmall) {
+      if (!samePolicy) {
+        _externalMetaPolicy = DetailValueSnapshot(policyValues);
+      }
+      _externalMetaPolicyFingerprint = null;
+      _externalMetaPolicyFingerprintEpoch = -1;
+    } else if (!overflowPolicyActive) {
+      _externalMetaPolicy = null;
+      _externalMetaPolicyFingerprint = policyFingerprint;
+      _externalMetaPolicyFingerprintEpoch = _notificationEpoch;
+    }
+    if (state.detailPhase == LoadPhase.loading ||
+        tmdb?.phase == TmdbLoadPhase.loading ||
+        (tmdb?.phase == TmdbLoadPhase.idle && config.isReady) ||
+        vod.vodName.trim().isEmpty) {
+      return;
+    }
+    final inputs = <Object?>[
+      detailVodValues(vod), query.key, settings, detailProjectionValues(tmdb?.detail),
+      if (tmdb?.item case final TmdbItem item) detailItemValues(item),
+      if (tmdb != null)
+        for (final episode in tmdb.episodes) detailEpisodeValue(episode),
+    ];
+    const inputNodeLimit = 8192;
+    const inputTextLimit = 256 * 1024;
+    final smallInputs = smallDetailValue(inputs, inputNodeLimit, inputTextLimit);
+    if (smallInputs) {
+      if (_externalMetaInputs?.matches(inputs) ?? false) return;
+      _externalMetaInputs = DetailValueSnapshot(inputs);
+      _externalMetaFallbackInputs = null;
+      _externalMetaFingerprint = null;
+    } else {
+      // Recheck large values once per notification without withdrawing equal fields.
+      final fallback = (
+        _notificationEpoch, vod, query.key, tmdb, tmdb?.detail,
+        state.externalMetaService, state.tmdbConfigRevision,
+        config.imageBase, config.backdropBase, identity?.key, pipeline, pinned?.key,
+      );
+      if (_externalMetaFallbackInputs == fallback) return;
+      _externalMetaFallbackInputs = fallback;
+      final fingerprint = DetailValueFingerprint.capture(inputs);
+      if (fingerprint != null &&
+          (_externalMetaFingerprint?.matches(fingerprint) ?? false)) {
+        return;
+      }
+      _externalMetaInputs = null;
+      _externalMetaFingerprint = fingerprint;
+    }
+    // Remarks/auxiliary values re-resolve while same-work policy fields stay visible.
+    _recordMetaAudit('resolve', 'inputs_changed');
     final generation = ++_externalMetaGeneration;
     unawaited(() async {
-      final identity = tmdb?.identity;
       final fields = await widget.state.externalMetaService.resolveFields(
         query,
         source: vod,
-        pipeline: widget.state.metaPipeline,
-        tmdb: tmdb?.detailData,
+        pipeline: pipeline,
+        tmdb: data,
         tmdbIdentity: identity == null
             ? null
             : MetaIdentity.of(
@@ -2505,15 +2705,20 @@ class _DetailPageState extends State<DetailPage> {
                 identity.mediaType,
                 identity.tmdbId,
               ),
-        pinned: widget.state.metaOverrides.of(vod.vodId),
+        pinned: pinned,
       );
       final loaded = fields.primary;
       // 不要在 TMDB 已匹配时丢弃结果：聚合字段（剧照）还要用它。
       if (!mounted ||
           generation != _externalMetaGeneration ||
           !widget.state.externalMetaEnabled) {
+        _recordMetaAudit('drop', !mounted ? 'unmounted'
+            : generation != _externalMetaGeneration ? 'generation_changed' : 'disabled');
         return;
       }
+      _recordMetaAudit('apply', loaded == null ? 'no_primary' : 'current_result',
+          incomingPhotos: loaded?.data.photoUrls.length ?? 0,
+          incomingProviders: fields.providers.length);
       setState(() {
         _externalMeta = loaded;
         _externalFields = fields;
@@ -2549,12 +2754,18 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   void _refreshExternalMeta() {
+    _recordMetaAudit('clear', 'explicit_refresh');
     _externalMetaGeneration++;
     _commentsGeneration++;
     _ratingsGeneration++;
     _externalMeta = null;
     _externalFields = null;
-    _externalMetaKey = null;
+    _externalMetaInputs = null;
+    _externalMetaFallbackInputs = null;
+    _externalMetaFingerprint = null;
+    _externalMetaPolicy = null;
+    _externalMetaPolicyFingerprint = null;
+    _externalMetaPolicyFingerprintEpoch = -1;
     _commentsKey = null;
     _commentsQuery = null;
     _externalCommentsLoading = false;
@@ -2608,6 +2819,7 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
+    widget.entryTrace?.finish('disposed');
     _backdropReadiness.dispose();
     if (_accountAction != null) {
       super.dispose();
@@ -2634,7 +2846,7 @@ class _DetailPageState extends State<DetailPage> {
     _ratingsController?.dispose();
     _ratingsController = null;
     widget.state.removeListener(_onStateChanged);
-    widget.state.tmdb.removeListener(_onStateChanged);
+    widget.state.tmdb.removeListener(_onTmdbStateChanged);
     widget.state.progressRevision.removeListener(_onProgressWritten);
     // 详情错误通知的动作指向本页的 `_openSourceSwap`，页面销毁后那条通知必须一起
     // 收走：否则用户返回列表后点「换源」，回调会拿一个已失效的 context 去开浮层。
@@ -2649,7 +2861,89 @@ class _DetailPageState extends State<DetailPage> {
     super.dispose();
   }
 
+  DetailValueSnapshot? _sourceOnlyNotificationInputs;
+  List<VodPlayLine> _notificationLines = const [];
+  bool _smallNotificationLines = false;
+
+  List<Object?> _historyNotificationValue(PlaybackHistory row) => [
+    row.id, row.sourceKey, row.siteKey, row.vodId, row.vodName, row.vodPic,
+    row.flag, row.episodeName, row.episodeId, row.positionMs, row.durationMs,
+    row.updatedAt, row.completed, row.vodYear, row.tmdbId, row.mediaType,
+  ];
+
+  List<Object?>? _sourceOnlyInputs(Vod vod) {
+    final state = widget.state;
+    final tmdb = state.tmdb;
+    final trace = state.detailLoadTrace;
+    // Anything beyond a small, settled source-only page keeps the original path.
+    if (state.externalMetaEnabled || state.detailPhase != LoadPhase.ready ||
+        state.detailLinesLoading || state.detailError != null ||
+        (trace != null && !trace.framesFinished) ||
+        tmdb.detail != null || tmdb.hasMatch ||
+        tmdb.phase == TmdbLoadPhase.loading || tmdb.busy ||
+        tmdb.episodes.isNotEmpty || tmdb.episodesBySeason.isNotEmpty ||
+        tmdb.availableSeasons.isNotEmpty || tmdb.seasonEpisodeCounts.isNotEmpty ||
+        tmdb.cast.isNotEmpty || tmdb.creators.isNotEmpty ||
+        tmdb.recommendations.isNotEmpty || tmdb.videos.isNotEmpty ||
+        tmdb.photos.isNotEmpty || tmdb.sourcePayload != null ||
+        widget.sourceContext != null || _externalLines.isNotEmpty ||
+        _holdingRecommendationDetail || _playerRouteOpen || _navSourceMode ||
+        !_smallNotificationLines ||
+        !smallDetailValue(vod.extra)) {
+      return null;
+    }
+    final config = state.tmdbConfig;
+    final pipeline = state.metaPipeline;
+    final pinned = state.metaOverrides.of(vod.vodId);
+    final inputs = <Object?>[
+      detailVodValues(vod), state.detailRequestVodId, trace,
+      state.selectedVod?.vodId, state.selectedVod?.vodName,
+      _pageSite, state.config, state.siteService, state.activeSourceKey,
+      state.tmdbConfigId, state.tmdbConfigRevision, state.tmdbSiteKeyForAi,
+      tmdb, tmdb.phase, tmdb.error, tmdb.generation, tmdb.metadataGeneration,
+      tmdb.matchResult, tmdb.vodId, _tmdbOwnsThisPage,
+      tmdb.seasonEpoch, tmdb.selectedSeason, tmdb.sourceLine?.flagKey,
+      config.enabled, config.isReady, config.apiBase, config.language,
+      config.imageBase, config.backdropBase, config.enabledSites,
+      config.disabledSites, config.allowedSites, config.excludeKeywordsConfigured,
+      config.smartMatch, config.heuristicSeasonGuessing,
+      for (final field in MetaField.values) ...[
+        pipeline.ruleOf(field).mode, pipeline.ruleOf(field).order,
+      ],
+      pinned?.key, state.historyScope, state.historyAggregation,
+      state.episodeViewMode, state.episodeShowScrapedName,
+      state.episodeAggregateVersions,
+    ];
+    if (!smallDetailValue(inputs, 512)) return null;
+    for (final line in _notificationLines) {
+      if (state.manualEpisodeAnchorsFor(vod, line).isNotEmpty ||
+          state.manualEpisodeDroppedFor(vod, line) != 0 ||
+          state.aiMappingsFor(vod, line) != null) {
+        return null;
+      }
+    }
+    if (_crossSiteHistoryCandidates(vod).isNotEmpty) return null;
+    final history = _history;
+    final site = _pageSite;
+    final following = site == null
+        ? null
+        : state.followingForVod(siteKey: site.key, vodId: vod.vodId);
+    inputs.addAll([
+      _measureEntryWork(DetailEntryWork.favoriteRead,
+                () => state.isFavorite(kind: 'vod', targetId: vod.vodId)),
+      following?.seriesKey, following?.season,
+      history == null ? null : _historyNotificationValue(history),
+    ]);
+    return inputs;
+  }
+
+  void _onTmdbStateChanged() {
+    _sourceOnlyNotificationInputs = null;
+    _onStateChanged();
+  }
+
   void _onStateChanged() {
+    _notificationEpoch++;
     if (_navigationService != null && !_navigationOwnerCurrent) {
       _invalidateNavigationSources();
     }
@@ -2665,6 +2959,17 @@ class _DetailPageState extends State<DetailPage> {
     _historyResolutionKey = '';
     if (!mounted || _holdingRecommendationDetail) return;
     _syncDetailErrorToast();
+    final result = widget.state.detailResult;
+    final vod = result != null && result.list.isNotEmpty &&
+        widget.state.detailRequestVodId == widget.vod.vodId
+        ? result.list.first : widget.vod;
+    final inputs = _sourceOnlyInputs(vod);
+    if (inputs != null &&
+        (_sourceOnlyNotificationInputs?.matches(inputs) ?? false)) {
+      return;
+    }
+    _sourceOnlyNotificationInputs = inputs == null
+        ? null : DetailValueSnapshot.captureIfSmall(inputs);
     setState(() {});
   }
 
@@ -3111,7 +3416,10 @@ class _DetailPageState extends State<DetailPage> {
   /// 本页要用的历史记录。
   ///
   /// 初次尊重入口选中的记录；本片产生新进度后改为查库。
-  PlaybackHistory? get _history {
+  PlaybackHistory? get _history =>
+      _measureEntryWork(DetailEntryWork.historyRead, _readHistory);
+
+  PlaybackHistory? _readHistory() {
     final written = _writtenHistory;
     if (written != null) return written;
     final seed = _entryResumeSeed;
@@ -3520,6 +3828,7 @@ class _DetailPageState extends State<DetailPage> {
   ({String label, String tooltip}) _heroPlayCopy(
     List<VodPlayLine> lines,
     Vod vod,
+    _DetailEpisodeProjection? projection,
   ) {
     if (widget.state.detailLinesLoading) {
       const label = '播放已加载剧集';
@@ -3556,7 +3865,7 @@ class _DetailPageState extends State<DetailPage> {
         ? sourceLine.episodes[target.episodeIndex]
         : null;
     final kind = _heroPlayKind(vod, target);
-    final card = _heroEpisodeCard(vod, lines, target);
+    final card = _heroEpisodeCard(vod, lines, target, projection);
     final part = sourceEpisode == null
         ? ''
         : EpisodeAggregation.contentPart(sourceEpisode.name);
@@ -3591,7 +3900,7 @@ class _DetailPageState extends State<DetailPage> {
             sourceTypes.any((value) => value.endsWith('电影')))) {
       return DetailPlayKind.movie;
     }
-    final genres = tmdb?.detailData?.genres ?? const <String>[];
+    final genres = _dataOf(tmdb)?.genres ?? const <String>[];
     final variety = genres.isNotEmpty
         ? EpisodeManualMatch.isVariety(genres)
         : sourceTypes.any((value) => value.endsWith('综艺')) ||
@@ -3613,6 +3922,7 @@ class _DetailPageState extends State<DetailPage> {
     Vod vod,
     List<VodPlayLine> lines,
     HistoryResumeTarget target,
+    _DetailEpisodeProjection? projection,
   ) {
     final rawLine = _lineOfFlag(lines, target.flag);
     if (rawLine == null ||
@@ -3621,13 +3931,24 @@ class _DetailPageState extends State<DetailPage> {
       return null;
     }
     final active = rawLine.flag == _activeLine(lines).flag;
-    final episodes = _renderEpisodes(rawLine, active: active);
-    final indices = sourceEpisodeIndices(rawLine.episodes, episodes);
-    final position = indices.indexOf(target.episodeIndex);
+    final rendered =
+        projection?.lines[lines.indexOf(rawLine)] ??
+        _renderEpisodeLine(vod, rawLine, active: active);
+    return rendered.heroCardsBySourceIndex.putIfAbsent(
+      target.episodeIndex,
+      () => _projectHeroCard(rendered, target.episodeIndex, active: active),
+    );
+  }
+
+  TmdbEpisodeCard? _projectHeroCard(
+    _RenderedEpisodeLine rendered,
+    int sourceIndex, {
+    required bool active,
+  }) {
+    final position = rendered.sourceIndices.indexOf(sourceIndex);
     if (position < 0) return null;
-    final episode = episodes[position];
-    if (widget.state.hasEpisodeBindings(vod, rawLine) &&
-        episode.extra['episode_identity_confirmed'] == true) {
+    final episode = rendered.episodes[position];
+    if (rendered.bound && episode.extra['episode_identity_confirmed'] == true) {
       return _aiEpisodeCard(episode);
     }
     final tmdb = _ownedTmdb;
@@ -3637,7 +3958,7 @@ class _DetailPageState extends State<DetailPage> {
     final metadataSafe =
         active ||
         TmdbEpisodeCards.metadataSafeForLine(
-          episodes: rawLine.episodes,
+          episodes: rendered.rawLine.episodes,
           selectedSeason: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
           seasonOf: _seasonOfEpisode,
         );
@@ -3773,7 +4094,7 @@ class _DetailPageState extends State<DetailPage> {
     HistoryResumeTarget target,
     List<VodPlayLine> lines,
     VodPlayLine rawLine,
-    List<VodEpisode> ordered,
+    List<int> sourceIndices,
   ) {
     if (!target.matched) return -1;
     final targetLine = lines
@@ -3821,7 +4142,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     if (mark == null) return -1;
     final rawIndex = rawLine.episodes.indexOf(mark);
-    return sourceEpisodeIndices(rawLine.episodes, ordered).indexOf(rawIndex);
+    return sourceIndices.indexOf(rawIndex);
   }
 
   Vod? get _currentVod {
@@ -3956,7 +4277,7 @@ class _DetailPageState extends State<DetailPage> {
         // IntroDB 只收 IMDb 键；拿不到就留空，该源会自行跳过。
         imdbId: externalImdbId(tmdb?.detail),
       );
-      // 选集卡片数据（阶段 A）：与 [_buildEpisodes] 的 `cards` 用**同一套构造**，
+      // 选集卡片数据（阶段 A）：与 [_buildEpisodeSlivers] 的 `cards` 用**同一套构造**，
       // 否则播放器浮层里的卡片会与详情页选集对不上——两者都按「当前季度过滤 →
       // 可能倒序 → 按原始线路下标推断缺号集编号」得出，任一环节走样都会错位。
       // 每条线路各算一份：播放器切线路时要取那条线路自己的卡片。
@@ -4006,7 +4327,7 @@ class _DetailPageState extends State<DetailPage> {
               vodPic: vod.vodPic,
               // 选集卡片的剧照回退图：与详情页卡片同一个取值口径（TMDB 海报优先、
               // 站源封面兜底）。有 TMDB 匹配时播放器才会拿到和详情页一样的那张图。
-              posterUrl: _ownedTmdb?.detailData?.posterUrl ?? vod.vodPic,
+              posterUrl: _dataOf(_ownedTmdb)?.posterUrl ?? vod.vodPic,
               // 弹幕库搜索要按「片名 + 年份」区分同名不同年的剧（`一马当先` 2026
               // 电视剧 vs 2023 短剧）：播放器手上只有这份请求，年份只能由这里带下去。
               vodYear: vod.vodYear,
@@ -4464,6 +4785,23 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   Widget build(BuildContext context) {
+    widget.entryTrace?.firstBuild(
+      frameNumber:
+          SchedulerBinding.instance.platformDispatcher.frameData.frameNumber,
+    );
+    final child = _measureEntryWork(DetailEntryWork.pagePrepare,
+        () => _buildPage(context));
+    final trace = widget.entryTrace;
+    return trace?.workDiagnostics == true
+        ? DetailEntryLayoutProbe(trace: trace!, child: child) : child;
+  }
+
+  T _measureEntryWork<T>(DetailEntryWork work, T Function() action) {
+    final trace = widget.entryTrace;
+    return trace == null ? action() : trace.measureFirstBuild(work, action);
+  }
+
+  Widget _buildPage(BuildContext context) {
     final accountAction = _accountAction;
     if (accountAction != null) {
       return SpiderAccountPage(state: widget.state, action: accountAction);
@@ -4477,6 +4815,18 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   Widget _buildDetail(BuildContext context) {
+    final tmdb = _ownedTmdb;
+    _buildingTmdb = tmdb;
+    _buildingTmdbData = tmdb?.detailData;
+    try {
+      return _buildDetailView(context);
+    } finally {
+      _buildingTmdb = null;
+      _buildingTmdbData = null;
+    }
+  }
+
+  Widget _buildDetailView(BuildContext context) {
     final state = widget.state;
     // 只有「结果属于本页影片」才允许渲染（§8.3）。
     //
@@ -4493,11 +4843,21 @@ class _DetailPageState extends State<DetailPage> {
     // 原线路 + 换源并入的外部线路（外部恒在后，见 [_linesOf]）。
     // 导航源例外：站源线路不可播放，不进线路条（见 [_playableLines]）。
     final lines = _playableLines(vod);
+    _smallNotificationLines = lines.length <= 4 &&
+        lines.every((line) => line.episodes.length <= 32);
+    _notificationLines = _smallNotificationLines ? lines : const [];
+    final notificationInputs = _sourceOnlyInputs(vod);
+    _sourceOnlyNotificationInputs = notificationInputs == null
+        ? null : DetailValueSnapshot.captureIfSmall(notificationInputs);
     // 「本片没有可播放线路」时的 TMDB 卡片：先按代际触发一次全季聚合，
     // 聚合未落地之前**只转圈**——否则会先闪一帧「没有可播放的剧集」假空态，
     // 再跳成卡片。聚合落地（成功或全部季失败）后才决定铺卡片还是退回文字分支。
     final noLineTmdb = _ownedTmdb;
-    final noLineMode = _noLineTmdbMode && noLineTmdb != null;
+    final noLineMode =
+        !_navSourceMode &&
+        lines.isEmpty &&
+        noLineTmdb != null &&
+        noLineTmdb.hasMatch;
     final noLineAggregating =
         noLineMode &&
         noLineTmdb.episodesBySeason.isEmpty &&
@@ -4569,7 +4929,7 @@ class _DetailPageState extends State<DetailPage> {
     // 展示规则只读取原始资源，不能把 TMDB enrich 的结果当作爬虫字段。
     final display = vod;
     // TMDB 展示模型（海报/背景/类型/时长/季集数/演职人员…）。
-    final tmdbData = owned ? tmdb.detailData : null;
+    final tmdbData = owned ? _dataOf(tmdb) : null;
     // 头部数据：未匹配 TMDB 时回退到来源海报，保证头部不空白。
     //
     // 提成局部变量是因为**页面级背景**要用同一份。两处各算一次的话，
@@ -4586,9 +4946,11 @@ class _DetailPageState extends State<DetailPage> {
     final ratings = owned && tmdb.detail != null
         ? _syncRatings(ratingRequest)
         : const DetailRatings();
-    _ensureExternalMeta(vod, owned ? tmdb : null);
-    _ensureComments(vod);
-    _ensureRatings(vod);
+    _measureEntryWork(DetailEntryWork.externalPrepare, () {
+      _ensureExternalMeta(vod, owned ? tmdb : null);
+      _ensureComments(vod);
+      _ensureRatings(vod);
+    });
     // 评分行站名固定：管线分替换老链路的同位值（[_chipsRatings]），只有评分行
     // 装不下的来源（Bangumi 等）才在后面追加——同一个站名不允许出现两次。
     final ratingChips = _chipsRatings(ratings);
@@ -4599,20 +4961,22 @@ class _DetailPageState extends State<DetailPage> {
     // 之前这里 `&& tmdbData == null` 让合并永远不会发生（用户反馈 2026-11-18：
     // 「照片貌似只看到了 TMDB 的」）。
     final external = state.externalMetaEnabled ? _externalMeta : null;
+    final externalRatingSource = external?.identity.kind;
     // TMDB 已匹配时，**聚合字段**（剧照）仍要并进来：TMDB 只有自己的剧照，
     // 豆瓣那 24 张不能因为「主来源是 TMDB」就被丢掉。
     final mergedData = tmdbData != null && external != null
         ? _mergeAggregates(tmdbData, external.data)
         : tmdbData;
     final fields = state.externalMetaEnabled ? _externalFields : null;
-    final headerData = SourceMetaResolver.resolve(
+    final headerData = _measureEntryWork(DetailEntryWork.externalPrepare,
+        () => SourceMetaResolver.resolve(
       pipeline:
           fields?.effectivePipeline(state.metaPipeline) ?? state.metaPipeline,
       source: vod,
       tmdb: mergedData,
       providers: fields?.providers ?? const {},
       primary: external?.data,
-    );
+    ));
     _traceMetaPhotos(tmdbData, external, mergedData, headerData);
     _markFirstDetailFrame(state.detailPhase, lines.length);
 
@@ -4638,7 +5002,8 @@ class _DetailPageState extends State<DetailPage> {
       // 点不开的空记录，因此回退页不给这两个入口（换源后落在真实条目上的页面照旧）。
       if (!_navSourceFallback)
         IconButton(
-          tooltip: state.isFavorite(kind: 'vod', targetId: vod.vodId)
+          tooltip: _measureEntryWork(DetailEntryWork.favoriteRead,
+                () => state.isFavorite(kind: 'vod', targetId: vod.vodId))
               ? '取消收藏'
               : '收藏该影片',
           onPressed: () => state.toggleFavorite(
@@ -4650,7 +5015,8 @@ class _DetailPageState extends State<DetailPage> {
             vodPic: display.vodPic ?? '',
           ),
           icon: Icon(
-            state.isFavorite(kind: 'vod', targetId: vod.vodId)
+            _measureEntryWork(DetailEntryWork.favoriteRead,
+                () => state.isFavorite(kind: 'vod', targetId: vod.vodId))
                 ? Icons.bookmark
                 : Icons.bookmark_border,
           ),
@@ -4661,10 +5027,11 @@ class _DetailPageState extends State<DetailPage> {
           if (_navSourceFallback) return const SizedBox.shrink();
           final site = state.selectedSite;
           if (site == null) return const SizedBox.shrink();
-          final existing = state.followingForVod(
+          final existing = _measureEntryWork(DetailEntryWork.favoriteRead,
+              () => state.followingForVod(
             siteKey: site.key,
             vodId: vod.vodId,
-          );
+          ));
           final followed = existing != null;
           return IconButton(
             key: const ValueKey('detail-follow'),
@@ -4698,6 +5065,232 @@ class _DetailPageState extends State<DetailPage> {
         icon: const Icon(Icons.refresh),
       ),
     ];
+
+    Widget buildScrollView() {
+      final projection = !_navSourceMode && lines.isNotEmpty
+          ? _projectEpisodes(vod, lines)
+          : null;
+      final leadingContent = <Widget>[];
+      final episodeSlivers = <Widget>[];
+      if (owned) {
+        leadingContent.add(
+          TmdbStatusBar(
+            state: tmdb,
+            allSeasons: _navSourceMode,
+            onConfigure: _openTmdbSettings,
+            onMatch: _openMatchDialog,
+            onRematch: _openMatchDialog,
+            onSelectSeason: _openSeasonDialog,
+            onRetry: () => state.reloadTmdb(),
+          ),
+        );
+      }
+      leadingContent.add(SizedBox(height: owned ? AppSpace.lg : AppSpace.xl));
+      if (_navigationDefaultAvailable) {
+        leadingContent.add(_buildNavigationLineSelector(lines));
+      }
+      if (_navSourceMode) {
+        episodeSlivers.addAll(_buildNavSourceEpisodes(context, _ownedTmdb));
+      } else if (noLineAggregating) {
+        episodeSlivers.add(
+          SliverToBoxAdapter(
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: AppSpace.xl),
+              child: LoadingBlock(),
+            ),
+          ),
+        );
+      } else if (noLineEpisodes.isNotEmpty) {
+        episodeSlivers.addAll(_buildNoLineEpisodes(context, noLineEpisodes));
+      } else if (lines.isEmpty) {
+        episodeSlivers.add(
+          SliverToBoxAdapter(
+            child: GlassPane(
+              blurBackdrop: false,
+              padding: const EdgeInsets.all(AppSpace.md),
+              child: _buildNoLineEmptyState(context, noLineTmdb),
+            ),
+          ),
+        );
+      }
+
+      if (projection != null) {
+        if (state.detailLinesLoading) {
+          leadingContent.add(
+            Padding(
+              key: const ValueKey('detail-lines-loading'),
+              padding: const EdgeInsets.only(bottom: AppSpace.md),
+              child: Row(
+                children: [
+                  const LoadingBlock(size: 16, center: false),
+                  const SizedBox(width: AppSpace.sm),
+                  Expanded(
+                    child: Text(
+                      '其余线路加载中，已加载剧集可播放',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        if (!_navigationDefaultAvailable) {
+          leadingContent.add(
+          TmdbLineSelector(
+            lines: lines,
+            selectedFlag: _activeLine(lines).flag,
+            recentFlag: _ownResumeTarget(lines).matched
+                ? _ownResumeTarget(lines).flag
+                : '',
+            episodeCounts: projection.counts,
+            onChanged: (line) => _selectLine(line, lines),
+            externalOrigins: {
+              for (final entry in _externalRoutes.entries)
+                entry.key: entry.value.siteName,
+            },
+            externalStatus: _externalStatus,
+            onSwapSource: _openSourceSwap,
+          ),
+        );
+        }
+        if (_externalLines.isNotEmpty) {
+          leadingContent.add(
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(top: AppSpace.xs, bottom: 10),
+                child: TextButton(
+                  key: const ValueKey('detail-clear-external'),
+                  onPressed: _clearExternalLines,
+                  child: const Text('清空外部线路'),
+                ),
+              ),
+            ),
+          );
+        }
+        episodeSlivers.addAll(
+          _buildEpisodeSlivers(context, vod, lines, projection),
+        );
+      }
+      final trailingContent = <Widget>[
+        ..._buildTmdbBlocks(context, tmdb, headerData),
+        _buildExternalComments(context),
+        _buildRecommendationBottom(vod),
+        if (owned && tmdb.detail != null)
+          DetailRatingsSection(
+            request: ratingRequest,
+            ratings: ratings,
+            onOpen: state.openExternalUrl,
+            onCopy: copyToClipboard,
+            keyPrefix: 'detail-ratings',
+          ),
+      ];
+
+      return CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: TmdbDetailHeader(
+              paintImage: false,
+              compactWithoutArtwork: compactWithoutArtwork,
+              data: headerData,
+              platformLabel: playbackPlatformLabel(
+                networks: headerData.networks,
+              ),
+              heroOverview: headerData.overview,
+              ratingTags: Wrap(
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.xs,
+                children: [
+                  if (tmdbData != null)
+                    DetailRatingTags(
+                      ratings: ratingChips,
+                      tmdbRating: headerData.rating,
+                    )
+                  else if (external != null && headerData.rating > 0)
+                    TagChip(
+                      keyValue: 'detail-external-rating',
+                      label: headerData.ratingLabel,
+                      icon: Icons.star,
+                      emphasized: true,
+                    ),
+                  for (final entry in _extraRatings.entries)
+                    if (externalRatingSource != entry.key &&
+                        !renderedRatingSources.contains(
+                          _ratingSourceOf(entry.key),
+                        ))
+                      TagChip(
+                        keyValue: 'detail-pipeline-rating-${entry.key.key}',
+                        label:
+                            '${entry.key.label} ${entry.value.toStringAsFixed(1)}',
+                        icon: Icons.star,
+                        emphasized: true,
+                      ),
+                ],
+              ),
+              heroActions: _navSourceMode || lines.isEmpty
+                  ? (_navSourceMode &&
+                      state.navigationPlaybackSettings.mode != NavigationPlaybackMode.legacy
+                      ? FilledButton.icon(
+                          key: const ValueKey('detail-navigation-play'),
+                          onPressed: () => _playNavigation(
+                              isMovie: owned && tmdb.identity?.isMovie == true),
+                          icon: const Icon(Icons.play_arrow),
+                          label: Text(_navigationActionLabel),
+                        )
+                      : null)
+                  : Builder(
+                      key: const ValueKey('detail-hero-play-presentation'),
+                      builder: (context) {
+                        final copy = _heroPlayCopy(lines, vod, projection);
+                        final button = FilledButton.icon(
+                          key: const ValueKey('detail-hero-play'),
+                          onPressed: () => _playFromHero(vod, lines),
+                          icon: const Icon(Icons.play_arrow),
+                          label: Text(copy.label),
+                        );
+                        return copy.tooltip == copy.label
+                            ? button
+                            : Tooltip(
+                                key: const ValueKey('detail-hero-play-tooltip'),
+                                message: copy.tooltip,
+                                child: button,
+                              );
+                      },
+                    ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: leadingContent,
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            sliver: SliverMainAxisGroup(slivers: episodeSlivers),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: trailingContent,
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: EdgeInsets.only(
+              bottom: ShellNavigationPage.bottomInsetOf(context),
+            ),
+            sliver: const SliverToBoxAdapter(child: SizedBox.shrink()),
+          ),
+        ],
+      );
+    }
 
     return ShellNavigationPage(
       child: Scaffold(
@@ -4759,270 +5352,7 @@ class _DetailPageState extends State<DetailPage> {
             if (loading && lines.isEmpty)
               const Positioned.fill(child: Center(child: LoadingBlock()))
             else
-              ListView(
-                padding: EdgeInsets.only(
-                  bottom: ShellNavigationPage.bottomInsetOf(context),
-                ),
-                children: [
-                  // 详情错误不再在页面里拼横幅：它由 [_syncDetailErrorToast] 推成
-                  // 右下角通知，动作（「换源」）随通知一起走——页面内没有第二个
-                  // 渲染点，同一条错误只会出现在一处。
-                  // 动态背景头部（`04` §3.1 ①）：用 TMDB 海报/剧照当背景，
-                  // 未匹配时回退到来源海报，保证头部不空白。
-                  // 高度由组件按视口自适应：图片框取整屏，内容贴它的底部
-                  // （= 视口底部，窗口与全屏一致；2026-10-23 内容带退场）。
-                  TmdbDetailHeader(
-                    // 图片由页面级背景负责（见本 body 的 Stack），头部只画内容。
-                    paintImage: false,
-                    compactWithoutArtwork: compactWithoutArtwork,
-                    data: headerData,
-                    platformLabel: playbackPlatformLabel(
-                      networks: headerData.networks,
-                    ),
-                    heroOverview: headerData.overview,
-                    // 评分多源并列：TMDB 分 + 兜底来源分 + 额外来源分，各取各的不互斥。
-                    ratingTags: Wrap(
-                      spacing: AppSpace.sm,
-                      runSpacing: AppSpace.xs,
-                      children: [
-                        // 三种情况：
-                        // - 有 TMDB 数据：走老链路（TMDB 分 + IMDB/烂番茄等外链）；
-                        // - 无 TMDB 但有外部详情：显示兜底来源的分（如「豆瓣 9.4」）；
-                        // - 都没有：不渲染占位。
-                        if (tmdbData != null)
-                          DetailRatingTags(
-                            ratings: ratingChips,
-                            tmdbRating: headerData.rating,
-                          )
-                        else if (external != null && headerData.rating > 0)
-                          TagChip(
-                            keyValue: 'detail-external-rating',
-                            label: headerData.ratingLabel,
-                            icon: Icons.star,
-                            emphasized: true,
-                          ),
-                        for (final entry in _extraRatings.entries)
-                          if ((external == null ||
-                                  external.identity.kind != entry.key) &&
-                              !renderedRatingSources.contains(
-                                _ratingSourceOf(entry.key),
-                              ))
-                            TagChip(
-                              keyValue:
-                                  'detail-pipeline-rating-${entry.key.key}',
-                              label:
-                                  '${entry.key.label} ${entry.value.toStringAsFixed(1)}',
-                              icon: Icons.star,
-                              emphasized: true,
-                            ),
-                      ],
-                    ),
-                    // 只剩播放入口：简介已改为在 hero 内按剩余高度完整显示，
-                    // 「查看简介」按钮及其对话框按 2026-10-22 用户反馈移除。
-                    heroActions: _navSourceMode || lines.isEmpty
-                        ? (_navSourceMode &&
-                                  state.navigationPlaybackSettings.mode !=
-                                      NavigationPlaybackMode.legacy
-                              ? FilledButton.icon(
-                                  key: const ValueKey('detail-navigation-play'),
-                                  onPressed: () => _playNavigation(
-                                    isMovie:
-                                        owned && tmdb.identity?.isMovie == true,
-                                  ),
-                                  icon: const Icon(Icons.play_arrow),
-                                  label: Text(_navigationActionLabel),
-                                )
-                              : null)
-                        : Builder(
-                            key: const ValueKey(
-                              'detail-hero-play-presentation',
-                            ),
-                            builder: (context) {
-                              final copy = _heroPlayCopy(lines, vod);
-                              final button = FilledButton.icon(
-                                key: const ValueKey('detail-hero-play'),
-                                onPressed: () => _playFromHero(vod, lines),
-                                icon: const Icon(Icons.play_arrow),
-                                label: Text(copy.label),
-                              );
-                              return copy.tooltip == copy.label
-                                  ? button
-                                  : Tooltip(
-                                      key: const ValueKey(
-                                        'detail-hero-play-tooltip',
-                                      ),
-                                      message: copy.tooltip,
-                                      child: button,
-                                    );
-                            },
-                          ),
-                  ),
-                  // 正文统一留 16 边距（hero 不加，才能左右铺满）。
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // TMDB 状态条原在 hero 之上（会被悬浮 app bar 遮住），
-                        // 改到 hero 下方：既不与图标重叠，也更靠近正文。
-                        if (owned)
-                          TmdbStatusBar(
-                            state: tmdb,
-                            allSeasons: _navSourceMode,
-                            // 与空态的「配置 TMDB」共用同一段跳转，不写两遍。
-                            onConfigure: _openTmdbSettings,
-                            onMatch: _openMatchDialog,
-                            onRematch: _openMatchDialog,
-                            onSelectSeason: _openSeasonDialog,
-                            onRetry: () => state.reloadTmdb(),
-                          ),
-                        // 信息表已退场（2026-10-22 用户反馈）：`备注` 去掉，
-                        // `语言` 已进 hero 标签行，两行都不剩，空表不再渲染。
-                        //
-                        // 季度区**整行退场**（2026-11-12 用户反馈）：它与上面状态条
-                        // 右侧的「切换季度」本来就是同一个对话框的两个入口，却多占
-                        // 一整行，还要一条分隔线。现在「第几季」直接写进状态条，
-                        // 切季仍走那个按钮——行没了，能力没丢。
-                        //
-                        // 原来那条 `Divider(height: AppSpace.xxl)` 同时退场：
-                        // 它在深色底上是一条亮线，把季度/线路切成两段。
-                        // 间距按 DESIGN.md 标度：区块之间统一 `AppSpace.xl`。
-                        // 例外：状态条只有 40 高、文字在其中居中，视觉上自带约 10px
-                        // 下留白；这里只补 16，让「状态条 → 线路」看上去与其它区块
-                        // 一样是 ~32（用户 2026-11-12 反馈这一处偏大）。
-                        SizedBox(height: owned ? AppSpace.lg : AppSpace.xl),
-                        // 默认自动线路不依赖外部来源是否已经返回。
-                        if (_navigationDefaultAvailable)
-                          _buildNavigationLineSelector(lines),
-                        if (_navSourceMode)
-                          _buildNavSourceEpisodes(context, _ownedTmdb)
-                        else if (loading && lines.isEmpty)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(
-                              vertical: AppSpace.xl,
-                            ),
-                            child: LoadingBlock(),
-                          )
-                        // 普通站点但本片没有任何可播放线路：TMDB 已匹配时先等全季聚合
-                        // 落地（转圈），落地后铺全集卡片（用户决策 1）；TMDB 未匹配
-                        // 或摊不出剧集时才退回提示文字 + 换源入口。
-                        else if (noLineAggregating)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(
-                              vertical: AppSpace.xl,
-                            ),
-                            child: LoadingBlock(),
-                          )
-                        else if (noLineEpisodes.isNotEmpty)
-                          _buildNoLineEpisodes(context, noLineEpisodes)
-                        // 无线路、也无 TMDB 剧集可铺：给空态卡片。它必须解释
-                        // 「为什么不能播」，并同时给出 TMDB 与换源两条出路。
-                        else if (lines.isEmpty)
-                          GlassPane(
-                            blurBackdrop: false,
-                            padding: const EdgeInsets.all(AppSpace.md),
-                            child: _buildNoLineEmptyState(context, noLineTmdb),
-                          ),
-                        if (!_navSourceMode && lines.isNotEmpty) ...[
-                          // 线路选择（`04` §3.1 ④）：点击即切换，剧集卡片随之切换。
-                          // 对齐上游 `@id/flag` —— 上游也只渲染**当前线路**的选集区。
-                          if (state.detailLinesLoading)
-                            Padding(
-                              key: const ValueKey('detail-lines-loading'),
-                              padding: const EdgeInsets.only(
-                                bottom: AppSpace.md,
-                              ),
-                              child: Row(
-                                children: [
-                                  const LoadingBlock(size: 16, center: false),
-                                  const SizedBox(width: AppSpace.sm),
-                                  Expanded(
-                                    child: Text(
-                                      '其余线路加载中，已加载剧集可播放',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (!_navigationDefaultAvailable)
-                            TmdbLineSelector(
-                              lines: lines,
-                              selectedFlag: _activeLine(lines).flag,
-                              // 「最近播放」标记（`design/02` §5）：只有
-                              // `matched == true` 才标——`matched == false` 涵盖
-                              // 「无历史」与「历史线路在但那一集已消失」两种情形，
-                              // 后者标出来会把用户引到一条没有那一集的线路上。
-                              // 线路 chip 的「最近播放」标的是**本站**上次那条线路；
-                              // 别的源的目标映射在当前线路上，标它等于标错线路。
-                              recentFlag: _ownResumeTarget(lines).matched
-                                  ? _ownResumeTarget(lines).flag
-                                  : '',
-                              episodeCounts: _episodeCountsByLine(lines),
-                              onChanged: (line) => _selectLine(line, lines),
-                              // 外部线路的来源站点与健康态（行尾色点 + Tooltip）。
-                              externalOrigins: {
-                                for (final entry in _externalRoutes.entries)
-                                  entry.key: entry.value.siteName,
-                              },
-                              externalStatus: _externalStatus,
-                              // 换源的常驻次入口：即使没有报错也要能换。
-                              onSwapSource: _openSourceSwap,
-                            ),
-                          // 清空是**显式**动作：外部线路是临时的，用户要能主动退回原线路，
-                          // 而不是只能靠离开详情页来丢弃它。
-                          if (_externalLines.isNotEmpty)
-                            Align(
-                              alignment: Alignment.centerLeft,
-                              child: Padding(
-                                // 下 10 与区块头的下内边距同口径：这条按钮
-                                // 插在「线路」与「选集」之间，不能让选集贴着它。
-                                padding: const EdgeInsets.only(
-                                  top: AppSpace.xs,
-                                  bottom: 10,
-                                ),
-                                child: TextButton(
-                                  key: const ValueKey('detail-clear-external'),
-                                  onPressed: _clearExternalLines,
-                                  child: const Text('清空外部线路'),
-                                ),
-                              ),
-                            ),
-                          _buildEpisodes(context, vod, lines),
-                        ],
-
-                        // ⑥⑦⑧⑨ TMDB 附加区块（`04` §3.1）：失败时整块隐藏（不显示空态占位）。
-                        //
-                        // folder 展开**也要**渲染：被点的 folder 条目本身就是一部作品
-                        // （名称/海报/集数备注齐备），只是它没有线路而已（用户反馈
-                        // 「桥接站点还是没有 tmdb 详情页」）。信息表缺失字段由
-                        // `TmdbInfoTable` 自行跳过空值行。
-                        ..._buildTmdbBlocks(context, tmdb, headerData),
-                        // 短评排在相关视频之后、个性推荐之前（用户要求 2026-11-18）：
-                        // 它是「别人怎么看这部片」，属于作品信息的收尾，
-                        // 不该插在 TMDB 资料块中间，也不该压到推荐行下面。
-                        _buildExternalComments(context),
-                        _buildRecommendationBottom(vod),
-                        // 外部链接沉到页面最底部（用户决策 2026-11-11）：它是
-                        // 「去别的站继续查」的出口，不属于任何内容区块，放在推荐行
-                        // 之后才不会打断阅读。
-                        if (owned && tmdb.detail != null)
-                          // 不再套第二层 16/24 内边距：外层已经是左右 16、底 24，
-                          // 再套一次会让「外部链接」比上面所有区块右缩 16px。
-                          DetailRatingsSection(
-                            request: ratingRequest,
-                            ratings: ratings,
-                            onOpen: state.openExternalUrl,
-                            onCopy: copyToClipboard,
-                            keyPrefix: 'detail-ratings',
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+              buildScrollView(),
           ],
         ),
       ),
@@ -5043,7 +5373,7 @@ class _DetailPageState extends State<DetailPage> {
     TmdbState tmdb,
     TmdbDetailData fallback,
   ) {
-    final matched = _ownedTmdb?.detailData;
+    final matched = _dataOf(_ownedTmdb);
     final external = matched == null && widget.state.externalMetaEnabled
         ? _externalMeta
         : null;
@@ -5620,73 +5950,52 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 每条线路在当前季度下**渲染**的集数（供线路条展示）。
-  ///
-  /// 只有当前线路能拿到 TMDB 季度解析结果（季度是线路级的，`02` §2.2），
-  /// 因此其余线路只做**来源季度信号**过滤，不套用当前线路的季度。
-  Map<String, int> _episodeCountsByLine(List<VodPlayLine> lines) {
-    final active = _activeLine(lines);
-    final result = <String, int>{};
-    for (final line in lines) {
-      final isActive = line.flag == active.flag;
-      if (isActive) {
-        result[line.flag] = _renderEpisodes(line, active: true).length;
-        continue;
-      }
-      result[line.flag] = _renderEpisodes(line, active: false).length;
-    }
-    return result;
-  }
-
-  /// 某条线路在「当前季度」下要渲染的集（`04` §4.2）。
-  ///
-  /// - 当前线路：先应用 TMDB 剧集元数据，再按可播放季度过滤；
-  /// - 其他线路：不套用当前季度的元数据与过滤（避免跨线路串集），
-  ///   只保留来源集名自带的季度信号过滤。
   int _aiSelectedSeason = -1;
-  List<VodEpisode> _renderEpisodes(
+
+  _RenderedEpisodeLine _renderEpisodeLine(
+    Vod vod,
     VodPlayLine rawLine, {
     required bool active,
   }) {
-    // 归属门：不属于本页影片的 TMDB 数据一律不参与渲染，直接直通原集列表。
     final tmdb = _ownedTmdb;
-    final vod = _currentVod;
-    if (vod != null && widget.state.hasAiMappings(vod, rawLine)) {
-      final mapped = widget.state.applyAiMappingsToLine(vod, rawLine).episodes;
-      return _aiSelectedSeason == -1
-          ? mapped
-          : mapped
+    final bound = widget.state.hasAiMappings(vod, rawLine);
+    final fullLine = bound
+        ? widget.state.applyAiMappingsToLine(vod, rawLine)
+        : rawLine;
+    List<VodEpisode> episodes;
+    if (bound) {
+      episodes = _aiSelectedSeason == -1
+          ? fullLine.episodes
+          : fullLine.episodes
                 .where(
-                  (e) => _aiSelectedSeason == -100
-                      ? e.extra['tmdb_season_number'] == null
-                      : e.extra['tmdb_season_number'] == _aiSelectedSeason,
+                  (episode) => _aiSelectedSeason == -100
+                      ? episode.extra['tmdb_season_number'] == null
+                      : episode.extra['tmdb_season_number'] ==
+                            _aiSelectedSeason,
                 )
                 .toList();
+    } else if (tmdb == null) {
+      episodes = rawLine.episodes;
+    } else {
+      final enriched = active
+          ? tmdb.applyEpisodesToLine(rawLine).line
+          : rawLine;
+      episodes = !active && tmdb.selectedSeason < 0
+          ? rawLine.episodes
+          : TmdbEpisodeRenderPolicy.filter(
+              episodes: enriched.episodes,
+              availableSeasons: active ? tmdb.availableSeasons : const [],
+              selectedSeason: tmdb.selectedSeason,
+              seasonOf: _seasonOfEpisode,
+            );
     }
-    if (tmdb == null) return rawLine.episodes;
-    if (!active) {
-      final selected = tmdb.selectedSeason;
-      if (selected < 0) return rawLine.episodes;
-      return TmdbEpisodeRenderPolicy.filter(
-        episodes: rawLine.episodes,
-        availableSeasons: const [],
-        selectedSeason: selected,
-        seasonOf: _seasonOfEpisode,
-      );
-    }
-    final line = tmdb.applyEpisodesToLine(rawLine).line;
-    return TmdbEpisodeRenderPolicy.filter(
-      episodes: line.episodes,
-      availableSeasons: tmdb.availableSeasons,
-      selectedSeason: tmdb.selectedSeason,
-      seasonOf: _seasonOfEpisode,
-    );
+    return _RenderedEpisodeLine(rawLine, fullLine.episodes, episodes, bound);
   }
 
   /// 交给播放器的剧集卡片：**每条线路各一份**，按线路展示标识分组。
   ///
-  /// 构造规则必须与 [_buildEpisodes] 里的 `cards` **逐条一致**，否则卡片与集对不上：
-  /// - 当前线路取 `_renderEpisodes(rawLine, active: true)`（当前季度过滤后的渲染集）；
+  /// 构造规则必须与 [_buildEpisodeSlivers] 里的 `cards` **逐条一致**，否则卡片与集对不上：
+  /// - 当前线路取 `_renderEpisodeLine`（当前季度过滤后的渲染集）；
   /// - 尊重页面的倒序开关（用户看到的第 0 张必须就是播放器里的第 0 张）；
   /// - 自动刮削只认来源集名中明确的单集号，无号条目保留源名。
   ///
@@ -5718,7 +6027,8 @@ class _DetailPageState extends State<DetailPage> {
     final cards = <String, List<TmdbEpisodeCard>>{};
     for (final rawLine in lines) {
       final isActive = rawLine.flag == activeFlag;
-      final episodes = _renderEpisodes(rawLine, active: isActive);
+      final rendered = _renderEpisodeLine(vod, rawLine, active: isActive);
+      final episodes = rendered.episodes;
       final ordered = _episodesReversed ? episodes.reversed.toList() : episodes;
       // 季归属门：非当前线路也可能被播放器面板预览，那一屏同样要集标题/剧照；
       // 但只要这条线路里有一集明确属于别的季就不贴，否则会把当前季的 E5 贴成
@@ -5735,7 +6045,7 @@ class _DetailPageState extends State<DetailPage> {
         seasonNumber: seasonNumber,
         includeMetadata: metadataSafe,
       );
-      cards[rawLine.flag] = widget.state.hasEpisodeBindings(vod, rawLine)
+      cards[rawLine.flag] = rendered.bound
           ? _boundAwareCards(ordered, autoCards)
           : autoCards;
     }
@@ -5784,28 +6094,110 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  Widget _buildEpisodes(
-    BuildContext context,
-    Vod vod,
-    List<VodPlayLine> lines,
-  ) {
-    // 归属门：TMDB 数据不属于本页影片时只按来源集名出卡片（不带任何 TMDB 元数据，
-    // 否则会拿到上一部剧的剧照/集标题）。
+  _DetailEpisodeProjection _projectEpisodes(Vod vod, List<VodPlayLine> lines) {
+    final state = widget.state;
     final tmdb = _ownedTmdb;
-    final rawLine = _activeLine(lines);
-    final episodes = _renderEpisodes(rawLine, active: true);
-    final fullLine = widget.state.applyAiMappingsToLine(vod, rawLine);
-    final hasDuplicates = EpisodeAggregation.build(
-      fullLine.episodes,
+    final active = _activeLine(lines);
+    final mappings = [for (final line in lines) state.aiMappingsFor(vod, line)];
+    final inputs = <Object?>[
+      _pageSourceKey ?? state.activeSourceKey, _pageSite?.key,
+      vod.vodId, vod.vodName, state.tmdbConfigId, state.tmdbSiteKeyForAi,
+      active.flag,
+      _aiSelectedSeason,
+      _episodesReversed,
+      _episodeAggregateVersions,
+      ..._metadataEpisodeInputs(tmdb),
+      // Manual spreading and AI validity also use the binding store's season counts.
+      if (tmdb == null) ...[
+        state.tmdb.seasonEpisodeCounts.length,
+        for (final e in state.tmdb.seasonEpisodeCounts.entries)
+          (e.key, e.value),
+      ],
+    ];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final route = _externalRoutes[line.flag];
+      final anchors = state.manualEpisodeAnchorsFor(vod, line);
+      final ai = mappings[i];
+      inputs.add((
+        line.flag,
+        line.sourceFlag,
+        route?.siteKey,
+        route?.vodId,
+        line.episodes.length,
+      ));
+      for (final episode in line.episodes) {
+        inputs.add((episode.name, episode.url, episode.extra.length));
+        if (episode.extra.isNotEmpty) {
+          _appendEpisodeValues(inputs, episode.extra);
+        }
+      }
+      inputs.add(anchors.length);
+      for (final a in anchors) {
+        inputs.add((
+          a.sourceIndex,
+          a.sourceName,
+          a.seasonNumber,
+          a.episodeNumber,
+          a.spread,
+        ));
+      }
+      if (ai == null) {
+        inputs.add(null);
+      } else {
+        inputs.add((
+          ai.status,
+          ai.bindings.length,
+          ai.skippedSourceIndexes.length,
+        ));
+        for (final b in ai.bindings) {
+          inputs.add((b.sourceIndex, b.seasonNumber, b.episodeNumber));
+        }
+        inputs.addAll(ai.skippedSourceIndexes);
+      }
+    }
+    return _episodeProjection.resolve(inputs, () {
+      final rendered = [
+        for (final rawLine in lines)
+          _renderEpisodeLine(vod, rawLine, active: rawLine.flag == active.flag),
+      ];
+      final activeIndex = lines.indexOf(active);
+      return _projectActiveLine(
+        vod,
+        active,
+        tmdb,
+        rendered,
+        activeIndex,
+        mappings[activeIndex],
+      );
+    });
+  }
+
+  _DetailEpisodeProjection _projectActiveLine(
+    Vod vod,
+    VodPlayLine rawLine,
+    TmdbState? tmdb,
+    List<_RenderedEpisodeLine> rendered,
+    int activeIndex,
+    AiSeasonBindingsResult? ai,
+  ) {
+    final line = rendered[activeIndex];
+    final episodes = line.episodes;
+    final sourceIndices = line.sourceIndices;
+    final wholeLine = identical(episodes, line.fullEpisodes);
+    final fullGroups = EpisodeAggregation.build(
+      line.fullEpisodes,
       scope: rawLine.flag,
-    ).any((group) => group.isMultiple);
-    final sourceIndices = sourceEpisodeIndices(rawLine.episodes, episodes);
+      sourceIndices: wholeLine ? sourceIndices : null,
+    );
     final sourceGroups = _episodeAggregateVersions
-        ? EpisodeAggregation.build(
-            episodes,
-            scope: rawLine.flag,
-            sourceIndices: sourceIndices,
-          )
+        ? (wholeLine
+              ? fullGroups
+              : EpisodeAggregation.build(
+                  episodes,
+                  scope: rawLine.flag,
+                  sourceIndices: sourceIndices,
+                ))
         : [
             for (var i = 0; i < episodes.length; i++)
               EpisodeGroup(
@@ -5837,21 +6229,85 @@ class _DetailPageState extends State<DetailPage> {
             seasonNumber: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
             includeMetadata: true,
           );
-    final rawCards = widget.state.hasEpisodeBindings(vod, rawLine)
+    final rawCards = line.bound
         ? _boundAwareCards(ordered, autoCards)
         : autoCards;
 
-    final cards = [
-      for (var i = 0; i < rawCards.length; i++)
-        _groupCard(rawCards[i], groups[i]),
-    ];
+    final cards = <TmdbEpisodeCard>[];
+    for (var i = 0; i < rawCards.length; i++) {
+      final group = groups[i];
+      final representative = group.versions.first;
+      final sourceIndex = representative.sourceIndex;
+      final episode = representative.episode;
+      cards.add(_groupCard(rawCards[i], group));
+      if (sourceIndex < 0) continue;
+      final confirmed =
+          line.bound && episode.extra['episode_identity_confirmed'] == true;
+      // Reuse the original card when the hero has the same metadata lookup.
+      if (!confirmed) {
+        if (tmdb == null) continue;
+        final season = _seasonOfEpisode(episode);
+        if (season >= 0 && season != tmdb.selectedSeason) continue;
+      }
+      line.heroCardsBySourceIndex[sourceIndex] = rawCards[i];
+    }
+    // 集级手动匹配：卡面标记、摘要行与卡片菜单（`docs/superpowers/specs/
+    // 2026-11-21-episode-manual-match-design.md`）。标记按**卡片下标**算：
+    // 聚合组里任一版本被锚点覆盖，整张卡就算手动匹配。
+    final manualTargets = widget.state.manualEpisodeTargetsFor(vod, rawLine);
+    final duplicateSourceIndexes = EpisodeManualMatch.duplicateIndexes(
+      manualTargets,
+    );
+    final manualCardIndexes = <int>{};
+    final duplicateCardIndexes = <int>{};
+    for (var i = 0; i < groups.length; i++) {
+      if (groups[i].versions.any(
+        (version) => manualTargets.containsKey(version.sourceIndex),
+      )) {
+        manualCardIndexes.add(i);
+      }
+      if (groups[i].versions.any(
+        (version) => duplicateSourceIndexes.contains(version.sourceIndex),
+      )) {
+        duplicateCardIndexes.add(i);
+      }
+    }
+    return (
+      lines: rendered,
+      counts: {for (final r in rendered) r.rawLine.flag: r.episodes.length},
+      groups: groups,
+      ordered: ordered,
+      cards: cards,
+      hasDuplicates: fullGroups.any((g) => g.isMultiple),
+      manualIndexes: manualCardIndexes,
+      duplicateIndexes: duplicateCardIndexes,
+      aiSeasons: ai == null
+          ? const <int>[]
+          : (ai.bindings.map((b) => b.seasonNumber).toSet().toList()..sort()),
+      aiSkipped: ai?.skippedSourceIndexes.isNotEmpty ?? false,
+    );
+  }
+
+  List<Widget> _buildEpisodeSlivers(
+    BuildContext context,
+    Vod vod,
+    List<VodPlayLine> lines,
+    _DetailEpisodeProjection projection,
+  ) {
+    final tmdb = _ownedTmdb;
+    final rawLine = _activeLine(lines);
+    final sourceIndices =
+        projection.lines[lines.indexOf(rawLine)].sourceIndices;
+    final groups = projection.groups;
+    final ordered = projection.ordered;
+    final cards = projection.cards;
     // 本站记录的角标**只认本站目标**：默认续播目标可能来自别的爬虫源
     // （更新），但「上次看到这里」这句话说的是本站的记录，二者不能混用。
     final recentEpisodeIndex = _recentRenderedIndexFor(
       _ownResumeTarget(lines),
       lines,
       rawLine,
-      episodes,
+      sourceIndices,
     );
     final recentSourceIndex = recentEpisodeIndex < 0
         ? -1
@@ -5924,29 +6380,8 @@ class _DetailPageState extends State<DetailPage> {
         ? _rangeIndex.clamp(0, ranges.length - 1)
         : EpisodeRangePolicy.selectedPosition(ranges);
 
-    // 集级手动匹配：卡面标记、摘要行与卡片菜单（`docs/superpowers/specs/
-    // 2026-11-21-episode-manual-match-design.md`）。标记按**卡片下标**算：
-    // 聚合组里任一版本被锚点覆盖，整张卡就算手动匹配。
-    final manualTargets = widget.state.manualEpisodeTargetsFor(vod, rawLine);
-    final duplicateSourceIndexes = EpisodeManualMatch.duplicateIndexes(
-      manualTargets,
-    );
-    final manualCardIndexes = <int>{};
-    final duplicateCardIndexes = <int>{};
-    for (var i = 0; i < groups.length; i++) {
-      if (groups[i].versions.any(
-        (version) => manualTargets.containsKey(version.sourceIndex),
-      )) {
-        manualCardIndexes.add(i);
-      }
-      if (groups[i].versions.any(
-        (version) => duplicateSourceIndexes.contains(version.sourceIndex),
-      )) {
-        duplicateCardIndexes.add(i);
-      }
-    }
     final variety = EpisodeManualMatch.isVariety(
-      tmdb?.detailData?.genres ?? const [],
+      _dataOf(tmdb)?.genres ?? const [],
     );
 
     void showDetails(int index, TmdbEpisodeCard card) => _showEpisodeDetails(
@@ -5959,112 +6394,111 @@ class _DetailPageState extends State<DetailPage> {
       onAction: () => _playEpisodeGroup(vod, rawLine, groups[index]),
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // 这里只放 **AI** 的季节 chips：手动匹配也能让 hasEpisodeBindings 为真，
-        // 但那种情况下 aiMappingsFor 可能为 null。
-        if (widget.state.aiMappingsFor(vod, rawLine)?.bindings.isNotEmpty ??
-            false)
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                label: const Text('全部映射'),
-                selected: _aiSelectedSeason == -1,
-                onSelected: (_) => setState(() => _aiSelectedSeason = -1),
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 这里只放 **AI** 的季节 chips：手动匹配也能让 hasEpisodeBindings 为真，
+            // 但那种情况下 aiMappingsFor 可能为 null。
+            if (projection.aiSeasons.isNotEmpty)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  ChoiceChip(
+                    label: const Text('全部映射'),
+                    selected: _aiSelectedSeason == -1,
+                    onSelected: (_) => setState(() => _aiSelectedSeason = -1),
+                  ),
+                  for (final season in projection.aiSeasons)
+                    ChoiceChip(
+                      label: Text('第$season季'),
+                      selected: _aiSelectedSeason == season,
+                      onSelected: (_) =>
+                          setState(() => _aiSelectedSeason = season),
+                    ),
+                  if (projection.aiSkipped)
+                    ChoiceChip(
+                      label: const Text('其他 / 未映射'),
+                      selected: _aiSelectedSeason == -100,
+                      onSelected: (_) =>
+                          setState(() => _aiSelectedSeason = -100),
+                    ),
+                ],
               ),
-              for (final season
-                  in widget.state
-                      .aiMappingsFor(vod, rawLine)!
-                      .bindings
-                      .map((b) => b.seasonNumber)
-                      .toSet()
-                      .toList()
-                    ..sort())
-                ChoiceChip(
-                  label: Text('第$season季'),
-                  selected: _aiSelectedSeason == season,
-                  onSelected: (_) => setState(() => _aiSelectedSeason = season),
-                ),
-              if (widget.state
-                  .aiMappingsFor(vod, rawLine)!
-                  .skippedSourceIndexes
-                  .isNotEmpty)
-                ChoiceChip(
-                  label: const Text('其他 / 未映射'),
-                  selected: _aiSelectedSeason == -100,
-                  onSelected: (_) => setState(() => _aiSelectedSeason = -100),
-                ),
-            ],
-          ),
-        TmdbEpisodeHeader(
-          episodeCount: groups.length,
-          reversed: _episodesReversed,
-          gridMode: _episodeGridMode,
-          lineName: rawLine.displayName,
-          showScrapedName: _episodeShowScrapedName,
-          onToggleNameMode: _toggleEpisodeNameMode,
-          aggregateVersions: _episodeAggregateVersions,
-          onToggleAggregation: hasDuplicates ? _toggleEpisodeAggregation : null,
-          onToggleReversed: () =>
-              setState(() => _episodesReversed = !_episodesReversed),
-          onToggleGridMode: _toggleEpisodeGridMode,
+            TmdbEpisodeHeader(
+              episodeCount: groups.length,
+              reversed: _episodesReversed,
+              gridMode: _episodeGridMode,
+              lineName: rawLine.displayName,
+              showScrapedName: _episodeShowScrapedName,
+              onToggleNameMode: _toggleEpisodeNameMode,
+              aggregateVersions: _episodeAggregateVersions,
+              onToggleAggregation: projection.hasDuplicates
+                  ? _toggleEpisodeAggregation
+                  : null,
+              onToggleReversed: () =>
+                  setState(() => _episodesReversed = !_episodesReversed),
+              onToggleGridMode: _toggleEpisodeGridMode,
+            ),
+            TmdbEpisodeMatchSummary(
+              manualCount: widget.state
+                  .manualEpisodeAnchorsFor(vod, rawLine)
+                  .length,
+              droppedCount: widget.state.manualEpisodeDroppedFor(vod, rawLine),
+              onClear:
+                  widget.state.manualEpisodeAnchorsFor(vod, rawLine).isEmpty
+                  ? null
+                  : () => widget.state.clearManualEpisodeMatch(
+                      vod: vod,
+                      line: rawLine,
+                      siteKey: widget.state.tmdbSiteKeyForAi,
+                    ),
+            ),
+            // 剧集海报卡片：本线路**唯一**的选集入口（用户反馈 2026-10-08：
+            // 有卡片时不再渲染文字版集按钮，二者取其一）。
+            // 聚合只改变此处投影；未匹配 TMDB 时用来源剧照/海报兑底，
+            // 保证「每集都有画面」。
+          ],
         ),
-        TmdbEpisodeMatchSummary(
-          manualCount: widget.state
-              .manualEpisodeAnchorsFor(vod, rawLine)
-              .length,
-          droppedCount: widget.state.manualEpisodeDroppedFor(vod, rawLine),
-          onClear: widget.state.manualEpisodeAnchorsFor(vod, rawLine).isEmpty
-              ? null
-              : () => widget.state.clearManualEpisodeMatch(
-                  vod: vod,
-                  line: rawLine,
-                  siteKey: widget.state.tmdbSiteKeyForAi,
-                ),
+      ),
+      TmdbEpisodeStrip(
+        sliverMode: true,
+        key: ValueKey('tmdb-episode-strip-${rawLine.flag}'),
+        cards: cards,
+        keyPrefix: 'tmdb-episode-card-${rawLine.flag}',
+        actionLabel: '播放',
+        showScrapedName: _episodeShowScrapedName,
+        cardWidth: _episodeCardWidth(context, groups.length),
+        gridMode: _episodeGridMode,
+        // 剧照缺失/失败时回退本剧海报（TMDB 海报优先，否则来源海报）。
+        posterUrl: _dataOf(_ownedTmdb)?.posterUrl ?? vod.vodPic,
+        recentIndex: recentGroupIndex,
+        foreignMarks: foreignMarks,
+        ranges: ranges,
+        rangeIndex: rangeIndex,
+        onRangeChanged: (index) => setState(() {
+          _rangeIndex = index;
+          _manualRange = true;
+        }),
+        variety: variety,
+        manualIndexes: projection.manualIndexes,
+        duplicateIndexes: projection.duplicateIndexes,
+        onTap: (index, _) => _playEpisodeGroup(vod, rawLine, groups[index]),
+        onEpisodeMenu: (index, card, position) => _showEpisodeMenu(
+          context,
+          vod,
+          rawLine,
+          groups,
+          index,
+          card,
+          position,
+          () => showDetails(index, card),
         ),
-        // 剧集海报卡片：本线路**唯一**的选集入口（用户反馈 2026-10-08：
-        // 有卡片时不再渲染文字版集按钮，二者取其一）。
-        // 聚合只改变此处投影；未匹配 TMDB 时用来源剧照/海报兑底，
-        // 保证「每集都有画面」。
-        TmdbEpisodeStrip(
-          key: ValueKey('tmdb-episode-strip-${rawLine.flag}'),
-          cards: cards,
-          keyPrefix: 'tmdb-episode-card-${rawLine.flag}',
-          actionLabel: '播放',
-          showScrapedName: _episodeShowScrapedName,
-          cardWidth: _episodeCardWidth(context, groups.length),
-          gridMode: _episodeGridMode,
-          // 剧照缺失/失败时回退本剧海报（TMDB 海报优先，否则来源海报）。
-          posterUrl: _ownedTmdb?.detailData?.posterUrl ?? vod.vodPic,
-          recentIndex: recentGroupIndex,
-          foreignMarks: foreignMarks,
-          ranges: ranges,
-          rangeIndex: rangeIndex,
-          onRangeChanged: (index) => setState(() {
-            _rangeIndex = index;
-            _manualRange = true;
-          }),
-          variety: variety,
-          manualIndexes: manualCardIndexes,
-          duplicateIndexes: duplicateCardIndexes,
-          onTap: (index, _) => _playEpisodeGroup(vod, rawLine, groups[index]),
-          onEpisodeMenu: (index, card, position) => _showEpisodeMenu(
-            context,
-            vod,
-            rawLine,
-            groups,
-            index,
-            card,
-            position,
-            () => showDetails(index, card),
-          ),
-          onLongPress: showDetails,
-        ),
-      ],
-    );
+        onLongPress: showDetails,
+      ),
+    ];
   }
 
   TmdbEpisodeCard _groupCard(TmdbEpisodeCard card, EpisodeGroup group) =>
@@ -6112,7 +6546,7 @@ class _DetailPageState extends State<DetailPage> {
       number: 0,
       title: episode.name,
       seasonNumber: card.seasonNumber,
-      stillUrl: _ownedTmdb?.detailData?.posterUrl,
+      stillUrl: _dataOf(_ownedTmdb)?.posterUrl,
     );
   }
 
@@ -6212,7 +6646,7 @@ class _DetailPageState extends State<DetailPage> {
           current?.episodeNumber ??
           (group.episodeNumber > 0 ? group.episodeNumber : index + 1),
       variety: EpisodeManualMatch.isVariety(
-        tmdb.detailData?.genres ?? const [],
+        _dataOf(tmdb)?.genres ?? const [],
       ),
       loadSeason: (season) async {
         await tmdb.ensureAllSeasonEpisodes(
@@ -6380,11 +6814,11 @@ class _DetailPageState extends State<DetailPage> {
     ],
   );
 
-  Widget _buildNavSourceEpisodes(BuildContext context, TmdbState? tmdb) {
+  List<Widget> _buildNavSourceEpisodes(BuildContext context, TmdbState? tmdb) {
     // TMDB 未配置 / 未匹配：给一句说明 + 换源入口，**不**回退渲染站源集卡片
     // （用户决策 7：站源没有可播地址，渲染出来只会误导）。
     if (tmdb == null || !tmdb.hasMatch) {
-      return _buildNavSourceSwapEmpty();
+      return [SliverToBoxAdapter(child: _buildNavSourceSwapEmpty())];
     }
     final counts = tmdb.seasonEpisodeCounts;
     final episodes = _allSeasonEpisodes(tmdb);
@@ -6397,26 +6831,42 @@ class _DetailPageState extends State<DetailPage> {
     // 电影、以及 TMDB 没给任何季度集数的剧：没有「集」可铺，也没有请求可发。
     // 继续转圈就是永久空态（这条路径没有站源线路可退回），直接给换源入口。
     final isMovie = tmdb.item?.isTv == false;
-    if (counts.isEmpty) return _buildNavSourceSwapEmpty(isMovie: isMovie);
+    if (counts.isEmpty) {
+      return [
+        SliverToBoxAdapter(child: _buildNavSourceSwapEmpty(isMovie: isMovie)),
+      ];
+    }
     if (episodes.isEmpty) {
       // 请求确实结束了却一集也拿不到 → 诚实的空态，而不是把「没有数据」当成
       // 「仍在加载」。
-      if (settled) return _buildNavSourceSwapEmpty(isMovie: isMovie);
+      if (settled) {
+        return [
+          SliverToBoxAdapter(child: _buildNavSourceSwapEmpty(isMovie: isMovie)),
+        ];
+      }
       // 聚合是**显式触发**的补充加载（`TmdbState` 不会自动调）：本帧先转圈，
       // 聚合到达后 `notifyListeners` 会重建本页。
       _ensureAllSeasonEpisodes(tmdb);
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: LoadingBlock(),
-      );
+      return const [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: LoadingBlock(),
+          ),
+        ),
+      ];
     }
     if (!allSeasonsArrived && !settled) {
       // 只到了一部分季：此时铺卡会先出 3 张、再跳成 5 张。等整块聚合结束。
       _ensureAllSeasonEpisodes(tmdb);
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 24),
-        child: LoadingBlock(),
-      );
+      return const [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: LoadingBlock(),
+          ),
+        ),
+      ];
     }
     return _buildTmdbOnlyEpisodes(
       context,
@@ -6429,9 +6879,9 @@ class _DetailPageState extends State<DetailPage> {
   /// 「本片没有可播放线路」的选集区：卡片与导航源同源（TMDB 全集），只是
   /// key 前缀与弹窗文案换一套。
   ///
-  /// 调用前已由 [_noLineTmdbMode] 与「摊得出剧集」两道门保证有卡片可铺，
+  /// 调用前已由本片无线路与「摊得出剧集」两道门保证有卡片可铺，
   /// 因此这里没有空态——空态留给页面主分支的提示文字 + 换源按钮。
-  Widget _buildNoLineEpisodes(
+  List<Widget> _buildNoLineEpisodes(
     BuildContext context,
     List<TmdbEpisode> episodes,
   ) => _buildTmdbOnlyEpisodes(
@@ -6555,7 +7005,13 @@ class _DetailPageState extends State<DetailPage> {
   /// （例如全季 404）时 `episodesBySeason` 永远为空，没有它就一集都铺不出来，
   /// 用户只能看到「没有可播放的剧集」——那正是这条路径要消灭的空态。兜底只能
   /// 给出集号占位（`第 N 集`），数量仍与 TMDB 全季全集一致。
-  List<TmdbEpisode> _allSeasonEpisodes(TmdbState tmdb) {
+  List<TmdbEpisode> _allSeasonEpisodes(TmdbState tmdb) =>
+      _allSeasonsProjection.resolve(
+        _metadataEpisodeInputs(tmdb),
+        () => _flattenAllSeasonEpisodes(tmdb),
+      );
+
+  List<TmdbEpisode> _flattenAllSeasonEpisodes(TmdbState tmdb) {
     final bySeason = tmdb.episodesBySeason;
     if (bySeason.isNotEmpty) {
       final seasons = tmdbSeasonDisplayOrder(bySeason.keys);
@@ -6581,14 +7037,19 @@ class _DetailPageState extends State<DetailPage> {
   /// 只由 TMDB 数据铺卡的选集区（导航源与「本片没有线路」共用）。
   ///
   /// [base] 决定卡片与选集条的 key 前缀，两个调用方各用一套命名空间。
-  Widget _buildTmdbOnlyEpisodes(
+  List<Widget> _buildTmdbOnlyEpisodes(
     BuildContext context,
     List<TmdbEpisode> episodes, {
     required String base,
     required Future<void> Function(TmdbEpisodeCard card) onCardTap,
   }) {
-    final cards = TmdbEpisodeCards.fromMetadata(episodes);
-    final ordered = _episodesReversed ? cards.reversed.toList() : cards;
+    final ordered = _metadataCardsProjection.resolve(
+      [base, episodes, _episodesReversed],
+      () {
+        final cards = TmdbEpisodeCards.fromMetadata(episodes);
+        return _episodesReversed ? cards.reversed.toList() : cards;
+      },
+    );
     // 没有季度切换器，也就没有「切季重置区间」；焦点固定在首页区间。
     final ranges = _navRangeLabels(
       ordered,
@@ -6603,56 +7064,54 @@ class _DetailPageState extends State<DetailPage> {
     final rangeIndex = _manualRange
         ? _rangeIndex.clamp(0, ranges.length - 1)
         : EpisodeRangePolicy.selectedPosition(ranges);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        TmdbEpisodeHeader(
-          episodeCount: cards.length,
-          reversed: _episodesReversed,
-          gridMode: _episodeGridMode,
-          // 没有线路可言：`lineName` 留空（用户决策 4）。
-          onToggleReversed: () =>
-              setState(() => _episodesReversed = !_episodesReversed),
-          onToggleGridMode: _toggleEpisodeGridMode,
+    final navigationActionLabel = base.startsWith('nav-') &&
+        widget.state.navigationPlaybackSettings.mode != NavigationPlaybackMode.legacy
+        ? _navigationActionLabel : '换源播放';
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TmdbEpisodeHeader(
+              episodeCount: ordered.length,
+              reversed: _episodesReversed,
+              gridMode: _episodeGridMode,
+              // 没有线路可言：`lineName` 留空（用户决策 4）。
+              onToggleReversed: () =>
+                  setState(() => _episodesReversed = !_episodesReversed),
+              onToggleGridMode: _toggleEpisodeGridMode,
+            ),
+          ],
         ),
-        TmdbEpisodeStrip(
-          key: ValueKey('tmdb-episode-strip-$base'),
-          cards: ordered,
-          keyPrefix: 'tmdb-episode-card-$base',
-          actionLabel:
-              base.startsWith('nav-') &&
-                  widget.state.navigationPlaybackSettings.mode !=
-                      NavigationPlaybackMode.legacy
-              ? _navigationActionLabel
-              : '换源播放',
-          cardWidth: _episodeCardWidth(context, ordered.length),
-          gridMode: _episodeGridMode,
-          posterUrl: _ownedTmdb?.detailData?.posterUrl ?? widget.vod.vodPic,
-          ranges: ranges,
-          rangeIndex: rangeIndex,
-          onRangeChanged: (index) => setState(() {
-            _rangeIndex = index;
-            _manualRange = true;
-          }),
-          // 全部卡片都可点（用户决策 3）：这两条路径都没有可播地址，点击只是换源
-          // 的入口，因此不把任何一张置灰。
-          //
-          // 「最近播放」标记不传：历史存的是**线路集下标**，卡片是 TMDB 摊平序，
-          // 两者不同构，按位置标注会在多季剧上标错卡。
-          onTap: (_, card) => unawaited(onCardTap(card)),
-          onLongPress: (_, card) => _showEpisodeDetails(
-            card,
-            actionLabel:
-                base.startsWith('nav-') &&
-                    widget.state.navigationPlaybackSettings.mode !=
-                        NavigationPlaybackMode.legacy
-                ? _navigationActionLabel
-                : '换源播放',
-            onAction: () => unawaited(onCardTap(card)),
-          ),
+      ),
+      TmdbEpisodeStrip(
+        sliverMode: true,
+        key: ValueKey('tmdb-episode-strip-$base'),
+        cards: ordered,
+        keyPrefix: 'tmdb-episode-card-$base',
+        actionLabel: navigationActionLabel,
+        cardWidth: _episodeCardWidth(context, ordered.length),
+        gridMode: _episodeGridMode,
+        posterUrl: _dataOf(_ownedTmdb)?.posterUrl ?? widget.vod.vodPic,
+        ranges: ranges,
+        rangeIndex: rangeIndex,
+        onRangeChanged: (index) => setState(() {
+          _rangeIndex = index;
+          _manualRange = true;
+        }),
+        // 全部卡片都可点（用户决策 3）：这两条路径都没有可播地址，点击只是换源
+        // 的入口，因此不把任何一张置灰。
+        //
+        // 「最近播放」标记不传：历史存的是**线路集下标**，卡片是 TMDB 摊平序，
+        // 两者不同构，按位置标注会在多季剧上标错卡。
+        onTap: (_, card) => unawaited(onCardTap(card)),
+        onLongPress: (_, card) => _showEpisodeDetails(
+          card,
+          actionLabel: '换源播放',
+          onAction: () => unawaited(onCardTap(card)),
         ),
-      ],
-    );
+      ),
+    ];
   }
 
   /// 导航源卡片的区间标签：用卡片自身的 TMDB 集号修正（与 [_rangeLabels] 同一

@@ -645,9 +645,11 @@ class CspJarProbe {
     for (var i = 0; i < entries.length; i++) {
       final entry = entries[i];
       if (entry.outcome != CspProbeOutcome.unpackFailed) continue;
-      final record = JarIntake.probeRecord(binding.directoryFor(entry.siteKey));
-      final sha = record?['sha256'];
-      if (sha is! String || !_nonEmpty(_payloadFileFor(sha))) continue;
+      if (!_acceptIo(
+        await _repairableInBackground(root, binding, entry.siteKey),
+      )) {
+        continue;
+      }
       final site = sites.firstWhere((site) => site.key == entry.siteKey);
       try {
         final repaired = await _probeSite(site, config.spider);
@@ -705,14 +707,13 @@ class CspJarProbe {
     }
     final workerRoot = root;
     final workerBinding = binding;
-    final runtimeInstalled = shellRuntimeInstalled;
-    final installed = unidbgRuntime?.isInstalledSync;
+    final installed = await _shellRuntimeInstalledAsync();
     final result = await _discoverShellTargetsInBackground(
       workerRoot,
       workerBinding,
       config,
       refresh,
-      runtimeInstalled ?? (installed == null ? null : () => installed),
+      installed,
     );
     if (result.migrated) JarIntake.notifySiteFilesChanged();
     for (final warning in result.warnings) {
@@ -766,10 +767,24 @@ class CspJarProbe {
         log?.warning('跳过不在配置里的 jar：${redactUrl(url)}', scope: 'spider');
       }
     }
-    final index = _readJarIndex();
+    final selected = [
+      for (final group in known.values)
+        if (jarUrls.contains(group.spec.url)) group,
+    ];
+    if (selected.isEmpty) return const CspProbeReport();
+    final runtimeInstalled = await _shellRuntimeInstalledAsync();
+    final shells = _acceptIo(
+      await _selectedShellsInBackground(
+        root,
+        binding,
+        maxBytes,
+        selected,
+        runtimeInstalled,
+      ),
+    );
     for (final group in known.values) {
       if (!jarUrls.contains(group.spec.url)) continue;
-      if (_describeTarget(group, refresh: false, index: index) == null) {
+      if (!shells.contains(group.spec.url)) {
         log?.warning(
           '跳过非加固壳的选中 jar：${redactUrl(group.spec.url)}',
           scope: 'spider',
@@ -968,7 +983,10 @@ class CspJarProbe {
     final spec = group.spec;
     final url = spec.url;
 
-    final source = await _acquireJar(url, _groupRecordedSha(group));
+    final recordedSha = _acceptIo(
+      await _groupRecordedShaInBackground(root, binding, group),
+    );
+    final source = await _acquireJar(url, recordedSha);
     if (source == null) {
       // 与 materialize 同一条口径：取回失败写 `fetchFailed`，[retryAfter] 冷却后自动重试。
       return _rejectGroup(
@@ -982,7 +1000,7 @@ class CspJarProbe {
     try {
       return await _unpackStagedJar(group, source, emit);
     } finally {
-      _releaseJar(source.file);
+      await _releaseJar(source.file);
     }
   }
 
@@ -995,7 +1013,7 @@ class CspJarProbe {
     final url = spec.url;
     // 手上有壳 jar 了才开始「认配方」：没拿到字节的识别是假的。
     emit(ShellUnpackStages.identify);
-    final inspection = JarIntake.inspectPath(
+    final inspection = await JarIntake.inspectPathInBackground(
       source.file.path,
       expectedClass: JarIntake.classNameFor(group.sites.first.key),
     );
@@ -1016,13 +1034,13 @@ class CspJarProbe {
     final shellSha = source.sha;
     final payload = _payloadFileFor(shellSha);
     Map<String, Object?>? unpack;
-    if (_nonEmpty(payload)) {
+    if (await _nonEmptyInBackground(payload.path)) {
       log?.info(
         '复用加固壳解包缓存 url=${redactUrl(url)} sha=${_shortSha(shellSha)}',
         scope: 'spider',
       );
     } else {
-      if (!_shellRuntimeInstalled()) {
+      if (!await _shellRuntimeInstalledAsync()) {
         final summary =
             '该入口是加固壳（${_shellLabel(inspection)}）：需要 ARM 解包桥（unidbg，'
             '$shellRuntimeSizeLabel）先解出 payload 才能转译；解包运行时未安装，'
@@ -1082,7 +1100,7 @@ class CspJarProbe {
     }
 
     emit(ShellUnpackStages.verify);
-    if (!_nonEmpty(payload)) {
+    if (!await _nonEmptyInBackground(payload.path)) {
       return _rejectGroup(
         group,
         outcome: CspProbeOutcome.unpackFailed,
@@ -1097,11 +1115,12 @@ class CspJarProbe {
       );
     }
 
-    final payloadInfo = _payloadInfo(payload, unpack);
+    final payloadInfo = await _payloadInfoInBackground(payload.path, unpack);
     final entries = <CspProbeEntry>[];
     for (final site in group.sites) {
       await Future<void>.delayed(Duration.zero);
-      if (binding.entryFor(site.key) != null) {
+      final lookup = await binding.lookupInBackground(site.key);
+      if (lookup.entry != null) {
         // 已导入（含用户手工导入）的站点不被覆盖：多选解包不是「重装」。
         entries.add(
           CspProbeEntry(
@@ -1115,7 +1134,7 @@ class CspJarProbe {
       entries.add(
         await _installPayload(
           siteKey: site.key,
-          targetDir: binding.directoryFor(site.key),
+          targetDir: lookup.directory,
           spec: spec,
           shell: source.file,
           payload: payload,
@@ -1142,8 +1161,9 @@ class CspJarProbe {
     final entries = <CspProbeEntry>[];
     for (final site in group.sites) {
       final siteKey = site.key;
-      await _writeRecord(
-        binding.directoryFor(siteKey),
+      final lookup = await binding.lookupInBackground(siteKey);
+      final recorded = await _writeRecord(
+        lookup.directory,
         siteKey,
         group.spec,
         verdict: verdict,
@@ -1155,7 +1175,7 @@ class CspJarProbe {
       entries.add(
         CspProbeEntry(
           siteKey: siteKey,
-          outcome: outcome,
+          outcome: recorded ? outcome : CspProbeOutcome.skippedInstalled,
           jarUrl: group.spec.url,
           inspection: inspection,
           message: summary,
@@ -1198,6 +1218,25 @@ class CspJarProbe {
 
   static const _jarIndexLimit = 200;
   static final _activeJarFiles = <String, int>{};
+  static final _cacheTransactions = <String, Future<void>>{};
+
+  Future<T> _withCacheTransaction<T>(Future<T> Function() work) async {
+    final normalized = p.normalize(p.absolute(root));
+    final key = Platform.isWindows ? normalized.toLowerCase() : normalized;
+    final previous = _cacheTransactions[key] ?? Future<void>.value();
+    final done = Completer<void>();
+    _cacheTransactions[key] = done.future;
+    await previous;
+    try {
+      return await work();
+    } finally {
+      done.complete();
+      if (identical(_cacheTransactions[key], done.future)) {
+        _cacheTransactions.remove(key);
+      }
+    }
+  }
+
   static final _deferredJarDeletes = <String>{};
   static final _shaPattern = RegExp(r'^[0-9a-f]{64}$');
 
@@ -1315,72 +1354,88 @@ class CspJarProbe {
     bool requireCachedPayload = false,
     void Function(String)? onAssembly,
   }) async {
-    final recoverable =
-        !requireCachedPayload ||
-        (recordedSha != null && _nonEmpty(_payloadFileFor(recordedSha)));
-    final cached = recoverable
-        ? _findStagedJar(
-            url,
-            recordedSha,
-            requireRecordedSha: requireCachedPayload,
-          )
-        : null;
+    final cached = await _withCacheTransaction(() async {
+      final candidate = _acceptIo(
+        await _findStagedJarInBackground(
+          root,
+          maxBytes,
+          url,
+          recordedSha,
+          requireCachedPayload,
+        ),
+      );
+      if (candidate == null) return null;
+      _holdJar(candidate.file);
+      if (candidate.file.path == _jarBlob(candidate.sha).path) {
+        await _publishJarInOwner(url, candidate);
+        return candidate;
+      }
+      try {
+        return await _stageJarLocked(url, candidate.bytes, candidate.sha);
+      } catch (error) {
+        log?.warning('迁移 jar 暂存失败 $error', scope: 'spider');
+        // Keep the legacy hold until its consumer finishes.
+        _holdJar(candidate.file);
+        return candidate;
+      } finally {
+        await _releaseJarLocked(candidate.file);
+      }
+    });
     onAssembly?.call(
       cached != null || _downloadCache.containsKey(url) ? '复用站源缓存' : '下载站源',
     );
-    if (cached != null) {
-      final blob = _jarBlob(cached.sha);
-      if (cached.file.path == blob.path) {
-        _holdJar(cached.file);
-        _publishJar(_jarUrlKey(url), cached);
-        return cached;
-      }
-      try {
-        return await _stageJar(url, cached.bytes, cached.sha);
-      } catch (error) {
-        log?.warning('迁移 jar 暂存失败 $error', scope: 'spider');
-        _holdJar(cached.file);
-        return cached;
-      }
-    }
+    if (cached != null) return cached;
     final bytes = await _download(url);
     if (bytes == null) return null;
-    return _stageJar(url, bytes, sha256.convert(bytes).toString());
+    final sha = await _digestInBackground(bytes, false);
+    return _withCacheTransaction(() => _stageJarLocked(url, bytes, sha));
   }
 
-  Future<_StagedJar> _stageJar(String url, List<int> bytes, String sha) async {
+  Future<_StagedJar> _stageJarLocked(
+    String url,
+    List<int> bytes,
+    String sha,
+  ) async {
     final file = _jarBlob(sha);
     _holdJar(file);
     try {
-      if (_readStagedJar(file, size: bytes.length, sha: sha) == null) {
-        await file.parent.create(recursive: true);
-        final temp = await file.parent.createTemp('.write-');
-        try {
-          final pending = File(p.join(temp.path, 'pending.jar'));
-          await pending.writeAsBytes(bytes, flush: true);
-          await pending.rename(file.path);
-        } finally {
-          try {
-            await temp.delete(recursive: true);
-          } catch (error) {
-            log?.warning('清理 jar 暂存临时文件失败 $error', scope: 'spider');
-          }
-        }
-      }
-      final staged = (file: file, bytes: bytes, sha: sha);
-      _publishJar(_jarUrlKey(url), staged);
+      final staged = _acceptIo(
+        await _stageJarInBackground(root, maxBytes, bytes, sha),
+      );
+      await _publishJarInOwner(url, staged);
       return staged;
     } catch (_) {
-      _releaseJar(file);
+      await _releaseJarLocked(file);
       rethrow;
     }
+  }
+
+  Future<void> _publishJarInOwner(String url, _StagedJar staged) async {
+    final deferred = _acceptIo(
+      await _publishJarInBackground(
+        root,
+        maxBytes,
+        _jarUrlKey(url),
+        staged,
+        Map<String, int>.from(_activeJarFiles),
+        Set<String>.from(_deferredJarDeletes),
+      ),
+    );
+    // Only this root is locked. Other roots can change their holds/deletes.
+    _deferredJarDeletes.removeWhere((path) => p.isWithin(_jarCachePath, path));
+    _deferredJarDeletes.addAll(
+      deferred.where((path) => p.isWithin(_jarCachePath, path)),
+    );
   }
 
   void _holdJar(File file) {
     _activeJarFiles.update(file.path, (count) => count + 1, ifAbsent: () => 1);
   }
 
-  void _releaseJar(File file) {
+  Future<void> _releaseJar(File file) =>
+      _withCacheTransaction(() => _releaseJarLocked(file));
+
+  Future<void> _releaseJarLocked(File file) async {
     final count = _activeJarFiles[file.path]!;
     if (count > 1) {
       _activeJarFiles[file.path] = count - 1;
@@ -1388,7 +1443,7 @@ class CspJarProbe {
     }
     _activeJarFiles.remove(file.path);
     if (_deferredJarDeletes.remove(file.path)) {
-      _deleteCachedJar(file, '裁剪 jar 暂存失败');
+      _acceptIo(await _deleteJarInBackground(root, file.path));
     }
   }
 
@@ -1449,12 +1504,15 @@ class CspJarProbe {
       }
       final legacy = _legacyJarFile(key);
       final recorded = entries[key];
-      if (!_activeJarFiles.containsKey(legacy.path) &&
-          legacy.existsSync() &&
+      if (legacy.existsSync() &&
           recorded != null &&
           _readStagedJar(staged.file, size: recorded.size, sha: recorded.sha) !=
               null) {
-        _deleteCachedJar(legacy, '删除旧命名 jar 暂存失败');
+        if (_activeJarFiles.containsKey(legacy.path)) {
+          _deferredJarDeletes.add(legacy.path);
+        } else {
+          _deleteCachedJar(legacy, '删除旧命名 jar 暂存失败');
+        }
       }
     } catch (error) {
       log?.warning('写入 jar 暂存索引失败 $error', scope: 'spider');
@@ -1471,6 +1529,18 @@ class CspJarProbe {
     }
   }
 
+  T _acceptIo<T>(_ProbeIoResult<T> result) {
+    if (result.changed) JarIntake.notifySiteFilesChanged();
+    for (final entry in result.messages) {
+      if (entry.warning) {
+        log?.warning(entry.message, scope: 'spider');
+      } else {
+        log?.info(entry.message, scope: 'spider');
+      }
+    }
+    return result.value;
+  }
+
   /// payload 缓存路径：按**壳 jar 内容**命名，同一份壳 jar 只解包一次。
   File _payloadFileFor(String shellSha) => File(
     p.join(
@@ -1482,18 +1552,8 @@ class CspJarProbe {
     ),
   );
 
-  Future<CspProbeEntry?> _probeSite(
-    Site site,
-    String? globalSpider, {
-    void Function(int)? onStage,
-    void Function(String)? onAssembly,
-  }) async {
-    final siteKey = site.key;
+  _PreparedSite _prepareSiteSync(String siteKey, JarSourceSpec spec) {
     final targetDir = binding.directoryFor(siteKey);
-
-    final spec = JarSourceSpec.parse(site.effectiveJar(globalSpider));
-    if (spec == null) return null;
-
     // 已导入（含用户手工导入）的站点不参与：不去覆盖用户的选择。
     // 例外：**我们自己写下的、按旧判定口径装的壳站点**。旧口径把解包产物直接当入口，
     // 新口径要求壳 jar 作入口 + payload.jar 同目录；不重装的话这些站点会永远停在
@@ -1526,55 +1586,169 @@ class CspJarProbe {
         !deferredAssembly) {
       // 入口类名曾按站点 key 推导（旧产物），复用前就地改成 api 推导的类名：
       // 否则中文 key 的站点会一直 ClassNotFoundException。
-      JarIntake.alignLaunchClassName(
-        targetDir: targetDir,
-        siteKey: siteKey,
-        className: qualifyClassName(_entryClassOf(siteKey)),
-      );
-      return CspProbeEntry(
-        siteKey: siteKey,
-        outcome: CspProbeOutcome.skippedInstalled,
+      final align =
+          !manualOverride &&
+          _alignmentNeeded(
+            targetDir,
+            siteKey,
+            qualifyClassName(_entryClassOf(siteKey)),
+          );
+      return (
+        directory: targetDir,
+        record: record,
+        mutation: align ? _SiteMutation.align : null,
+        skipped: CspProbeEntry(
+          siteKey: siteKey,
+          outcome: CspProbeOutcome.skippedInstalled,
+        ),
       );
     }
 
     var current = record;
-    // 口径变了但入口已就位：就地改 manifest + 刷新版本，避免 99 个站点重装把界面卡死。
-    if (current != null &&
+    _SiteMutation? mutation;
+    if (!manualOverride &&
+        current != null &&
         current['sourceUrl'] == spec.url &&
         !_shouldSkip(current, spec.url) &&
-        await _upgradeInPlace(siteKey, targetDir, current)) {
-      current = JarIntake.probeRecord(targetDir);
+        _canUpgradeInPlace(siteKey, targetDir, current)) {
+      mutation = _SiteMutation.upgrade;
+      current = {...current, 'semanticsVersion': probeSemanticsVersion};
     }
     if (current != null &&
         current['sourceUrl'] == spec.url &&
         _shouldSkip(current, spec.url) &&
         !deferredAssembly &&
         current['installed'] != true) {
+      return (
+        directory: targetDir,
+        record: current,
+        mutation: mutation,
+        skipped: CspProbeEntry(
+          siteKey: siteKey,
+          outcome:
+              outcomeFromName('${current['outcome'] ?? ''}') ??
+              CspProbeOutcome.rejected,
+          jarUrl: spec.url,
+          message: '${current['summary'] ?? ''}',
+        ),
+      );
+    }
+
+    return (
+      directory: targetDir,
+      record: current,
+      mutation: mutation,
+      skipped: null,
+    );
+  }
+
+  static bool _alignmentNeeded(
+    String targetDir,
+    String siteKey,
+    String className,
+  ) {
+    try {
+      final manifest = File(p.join(targetDir, 'manifest.json'));
+      if (!manifest.existsSync()) return false;
+      final value = jsonDecode(manifest.readAsStringSync());
+      return value is Map &&
+          value['key'] == siteKey &&
+          value['config'] is Map &&
+          (value['config'] as Map)['className'] != className;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<_PreparedSite> _prepareSite(String siteKey, JarSourceSpec spec) async {
+    _ProbeIoResult<_PreparedSite> prepared;
+    int revision;
+    do {
+      revision = JarIntake.siteFilesRevision;
+      prepared = await _prepareSiteInBackground(
+        root,
+        binding,
+        maxBytes,
+        retryAfter,
+        siteKey,
+        spec,
+        _entryClassOf(siteKey),
+      );
+    } while (revision != JarIntake.siteFilesRevision);
+    final snapshot = _acceptIo(prepared);
+    if (snapshot.mutation == null) return snapshot;
+    final committed = await JarIntake.withAutomaticCommit<_PreparedSite>(
+      snapshot.directory,
+      stillCurrent: () => _stillAutomaticCurrent(siteKey, snapshot.directory),
+      commit: () async => _acceptIo(
+        await _applySiteMutationInBackground(
+          root,
+          binding,
+          maxBytes,
+          retryAfter,
+          siteKey,
+          spec,
+          _entryClassOf(siteKey),
+          snapshot.directory,
+        ),
+      ),
+    );
+    return committed ??
+        (
+          directory: snapshot.directory,
+          record: snapshot.record,
+          mutation: null,
+          skipped: _skippedInstalled(siteKey, spec.url),
+        );
+  }
+
+  Future<CspProbeEntry?> _probeSite(
+    Site site,
+    String? globalSpider, {
+    void Function(int)? onStage,
+    void Function(String)? onAssembly,
+  }) async {
+    final siteKey = site.key;
+    final spec = JarSourceSpec.parse(site.effectiveJar(globalSpider));
+    if (spec == null) return null;
+    final prepared = await _prepareSite(siteKey, spec);
+    var targetDir = prepared.directory;
+    final current = prepared.record;
+    final skipped = prepared.skipped;
+    if (skipped != null) {
       return CspProbeEntry(
         siteKey: siteKey,
-        outcome:
-            outcomeFromName('${current['outcome'] ?? ''}') ??
-            CspProbeOutcome.rejected,
-        jarUrl: spec.url,
-        message: '${current['summary'] ?? ''}',
+        outcome: skipped.outcome,
+        jarUrl: skipped.jarUrl,
+        message: skipped.message,
       );
     }
 
     onStage?.call(ShellUnpackStages.read);
+    final preparedRevision = JarIntake.siteFilesRevision;
     final source = await _acquireJar(
       spec.url,
       _recordedJarSha(current, spec.url),
       requireCachedPayload: true,
       onAssembly: onAssembly,
     );
+    if (JarIntake.siteFilesRevision != preparedRevision) {
+      final latest = await _prepareSite(siteKey, spec);
+      if (latest.skipped != null) {
+        if (source != null) await _releaseJar(source.file);
+        return latest.skipped;
+      }
+      targetDir = latest.directory;
+    }
     if (source == null) {
-      await _writeRecord(
+      final recorded = await _writeRecord(
         targetDir,
         siteKey,
         spec,
         verdict: 'fetchFailed',
         summary: '取回失败：${redactUrl(spec.url)}',
       );
+      if (!recorded) return _skippedInstalled(siteKey, spec.url);
       return CspProbeEntry(
         siteKey: siteKey,
         outcome: CspProbeOutcome.failed,
@@ -1584,7 +1758,7 @@ class CspJarProbe {
     }
 
     try {
-      return await _probeStagedSite(
+      final entry = await _probeStagedSite(
         siteKey,
         targetDir,
         spec,
@@ -1592,8 +1766,11 @@ class CspJarProbe {
         onStage: onStage,
         onAssembly: onAssembly,
       );
+      return await _stillAutomaticCurrent(siteKey, targetDir)
+          ? entry
+          : _skippedInstalled(siteKey, spec.url);
     } finally {
-      _releaseJar(source.file);
+      await _releaseJar(source.file);
     }
   }
 
@@ -1612,7 +1789,7 @@ class CspJarProbe {
     final declaredMd5 = spec.md5;
     final actualMd5 = declaredMd5 == null
         ? null
-        : md5.convert(source.bytes).toString();
+        : await _digestInBackground(source.bytes, true);
     final md5Note = (declaredMd5 != null && declaredMd5 != actualMd5)
         ? '配置声明的 md5 与实际内容不一致（期望 $declaredMd5，实际 $actualMd5），已忽略'
         : null;
@@ -1625,7 +1802,7 @@ class CspJarProbe {
 
     final staged = source.file;
     onAssembly?.call('检查站源');
-    final inspection = JarIntake.inspectPath(
+    final inspection = await JarIntake.inspectPathInBackground(
       staged.path,
       expectedClass: _entryClassOf(siteKey),
     );
@@ -1657,16 +1834,23 @@ class CspJarProbe {
             ? '转译 Android 站源'
             : '安装站点',
       );
+      var superseded = false;
       final result = await JarIntake.install(
         sourcePath: staged.path,
         targetDir: targetDir,
         siteKey: siteKey,
         className: qualifyClassName(_entryClassOf(siteKey)),
         log: log,
+        stillCurrent: () async {
+          final current = await _stillAutomaticCurrent(siteKey, targetDir);
+          superseded = !current;
+          return current;
+        },
         translateDex: inspection.verdict == JarVerdict.translatableDex
             ? _translateDex
             : null,
       );
+      if (superseded) return _skippedInstalled(siteKey, spec.url);
       // 分工：落盘成功与转译成败互不影响（`ok` 只表示落盘）。转译失败在这里
       // 记一条 warning 供诊断，落盘结果不回滚；面向用户的文案由 spider_router 决定。
       final translation = result.dexTranslation;
@@ -1746,7 +1930,7 @@ class CspJarProbe {
     // 解包只做一次（解包要起 ARM 模拟器，是整条链里最贵的一步）。
     final payload = _payloadFileFor(shellSha);
     Map<String, Object?>? unpack;
-    if (_nonEmpty(payload)) {
+    if (await _nonEmptyInBackground(payload.path)) {
       log?.info(
         '复用加固壳解包缓存 site=$siteKey sha=${_shortSha(shellSha)}',
         scope: 'spider',
@@ -1776,7 +1960,7 @@ class CspJarProbe {
           message: summary,
         );
       }
-      if (!_shellRuntimeInstalled()) {
+      if (!await _shellRuntimeInstalledAsync()) {
         final summary =
             '该入口是加固壳（${_shellLabel(inspection)}）：需要 ARM 解包桥（unidbg，'
             '$shellRuntimeSizeLabel）先解出 payload 才能转译；解包运行时未安装，'
@@ -1832,7 +2016,7 @@ class CspJarProbe {
           md5Note: md5Note,
         );
       }
-      if (!_nonEmpty(payload)) {
+      if (!await _nonEmptyInBackground(payload.path)) {
         return _shellFailure(
           siteKey: siteKey,
           targetDir: targetDir,
@@ -1857,7 +2041,7 @@ class CspJarProbe {
       spec: spec,
       shell: staged,
       payload: payload,
-      payloadInfo: _payloadInfo(payload, unpack),
+      payloadInfo: await _payloadInfoInBackground(payload.path, unpack),
       shellSha: shellSha,
       md5Note: md5Note,
       actualMd5: actualMd5,
@@ -1885,9 +2069,10 @@ class CspJarProbe {
     // 简单对应（实测 WexHanXiaoQuan 的真实现是 WexAiHanXiaoQuan），App 侧不再猜：
     // 猜错只会变成 code=3（站点点开是空的），而错因在 App 侧看不出来。
     final shellEntryClass = qualifyClassName(_entryClassOf(siteKey));
-    final payloadInspection = JarIntake.inspectUnpackedPayload(
+    final payloadInspection = await JarIntake.inspectPathInBackground(
       payload.path,
       expectedClass: shellEntryClass,
+      unpackedPayload: true,
     );
     if (!payloadInspection.installable) {
       // 解包成功但产物仍不可加载（仍带壳特征 / 结构损坏 / 没有可转译的 dex）：
@@ -1918,6 +2103,7 @@ class CspJarProbe {
     // 先借 JarIntake.install 的落盘纪律（暂存名 → 原子 rename、intake.json、manifest.json）：
     // 它不接受壳 jar 作源（壳 jar 会被静态检测判成 shellGuard 而拒绝），而这两份写盘格式
     // 只该有一处定义，不在这里复制第二份。转译留到入口与 payload 都就位之后再做。
+    var superseded = false;
     final result = await JarIntake.install(
       sourcePath: payload.path,
       targetDir: targetDir,
@@ -1925,8 +2111,14 @@ class CspJarProbe {
       className: shellEntryClass,
       log: log,
       unpackedPayload: true,
+      stillCurrent: () async {
+        final current = await _stillAutomaticCurrent(siteKey, targetDir);
+        superseded = !current;
+        return current;
+      },
       translateDex: null,
     );
+    if (superseded) return _skippedInstalled(siteKey, spec.url);
     if (!result.ok) {
       final summary = result.error ?? '导入失败';
       await _writeRecord(
@@ -1953,61 +2145,79 @@ class CspJarProbe {
     final payloadSha = '${payloadInfo['sha256'] ?? ''}'.trim();
     final sitePayload = File(p.join(targetDir, 'payload.jar'));
     final deferred = <String>[];
+    Directory? staging;
     try {
-      // 1) 站点入口换成**壳 jar**：install 刚把 payload 写成了 index.jar，那只是借用它的
-      //    落盘纪律，必须被壳顶掉——payload 里没有壳类，拿它当入口必然 ClassNotFound。
-      final entry = File(p.join(targetDir, 'index.jar'));
-      final entryStaging = File(p.join(targetDir, 'index.jar.staging'));
-      await shell.copy(entryStaging.path);
-      if (await entry.exists()) await entry.delete();
-      await entryStaging.rename(entry.path);
-
-      // 2) payload 落到同目录的 payload.jar。同一份 payload（按 SHA-256）已经就位就不再
-      //    复制：90+ 个站点共用同一份解包产物是常态，逐站点重写只是白占 IO。
-      final payloadPresent =
-          _nonEmpty(sitePayload) &&
-          (payloadSha.isEmpty || _sha256Of(sitePayload) == payloadSha);
-      if (!payloadPresent) {
-        final staging = File(p.join(targetDir, 'payload.jar.staging'));
-        await payload.copy(staging.path);
-        if (await sitePayload.exists()) await sitePayload.delete();
-        await staging.rename(sitePayload.path);
+      staging = await Directory(targetDir).createTemp('.assembly-');
+      final entryStaging = File(p.join(staging.path, 'index.jar'));
+      await File(shell.path).copy(entryStaging.path);
+      File? payloadStaging;
+      if (!await _payloadMatchesInBackground(sitePayload.path, payloadSha)) {
+        payloadStaging = File(p.join(staging.path, 'payload.jar'));
+        await File(payload.path).copy(payloadStaging.path);
       }
-
-      // 3) 壳与 payload **各转译各的**：两者都是 classes.dex，共用 dexBundles/ 会互相
-      //    顶掉（壳的入口类就没了）。payload 的产物目录必须与 DexNative 的约定一致。
-      final shellTranslation = await _translateStep(
-        siteKey,
-        siteDir: targetDir,
-        archive: entry.path,
-      );
-      if (shellTranslation['ok'] != true) {
-        deferred.add(
-          '壳：${shellTranslation['stage']} ${shellTranslation['message']}',
-        );
-      }
-      // payload 的预转译是**幂等**的：DexNative 在运行期就是「payload-dex/dexBundles/
-      // classes.jar 在就直接用」，装配期重跑（probe.json 被删、口径重判）没必要再起一次
-      // 5-9 s 的 dex2jar——99 个站点叠起来就是一次「界面未响应」。
-      final payloadDexDir = p.join(targetDir, payloadDexDirName);
-      if (!_dexBundlePresent(payloadDexDir)) {
-        final payloadTranslation = await _translateStep(
-          siteKey,
-          siteDir: payloadDexDir,
-          archive: sitePayload.path,
-        );
-        if (payloadTranslation['ok'] != true) {
-          deferred.add(
-            'payload：${payloadTranslation['stage']} ${payloadTranslation['message']}',
-          );
-        }
-      }
-      await _patchIntake(
+      final committed = await JarIntake.withAutomaticCommit<bool>(
         targetDir,
-        shell: shell,
-        shellSha: shellSha,
-        payloadSha: payloadSha,
+        stillCurrent: () => _stillAutomaticCurrent(siteKey, targetDir),
+        commit: () async {
+          var changed = false;
+          try {
+            final entry = File(p.join(targetDir, 'index.jar'));
+            changed = true;
+            if (await entry.exists()) await entry.delete();
+            await entryStaging.rename(entry.path);
+            if (!await _payloadMatchesInBackground(
+              sitePayload.path,
+              payloadSha,
+            )) {
+              final pending =
+                  payloadStaging ?? File(p.join(staging!.path, 'payload.jar'));
+              if (payloadStaging == null) {
+                await File(payload.path).copy(pending.path);
+              }
+              if (await sitePayload.exists()) await sitePayload.delete();
+              await pending.rename(sitePayload.path);
+            }
+            // 3) 壳与 payload **各转译各的**：两者都是 classes.dex，共用 dexBundles/ 会互相
+            //    顶掉（壳的入口类就没了）。payload 的产物目录必须与 DexNative 的约定一致。
+            final shellTranslation = await _translateStep(
+              siteKey,
+              siteDir: targetDir,
+              archive: entry.path,
+            );
+            if (shellTranslation['ok'] != true) {
+              deferred.add(
+                '壳：${shellTranslation['stage']} ${shellTranslation['message']}',
+              );
+            }
+            // payload 的预转译是**幂等**的：DexNative 在运行期就是「payload-dex/dexBundles/
+            // classes.jar 在就直接用」，装配期重跑（probe.json 被删、口径重判）没必要再起一次
+            // 5-9 s 的 dex2jar——99 个站点叠起来就是一次「界面未响应」。
+            final payloadDexDir = p.join(targetDir, payloadDexDirName);
+            if (!await _dexBundlePresentInBackground(payloadDexDir)) {
+              final payloadTranslation = await _translateStep(
+                siteKey,
+                siteDir: payloadDexDir,
+                archive: sitePayload.path,
+              );
+              if (payloadTranslation['ok'] != true) {
+                deferred.add(
+                  'payload：${payloadTranslation['stage']} ${payloadTranslation['message']}',
+                );
+              }
+            }
+            await _patchIntake(
+              targetDir,
+              shell: shell,
+              shellSha: shellSha,
+              payloadSha: payloadSha,
+            );
+            return true;
+          } finally {
+            if (changed) JarIntake.notifySiteFilesChanged();
+          }
+        },
       );
+      if (committed == null) return _skippedInstalled(siteKey, spec.url);
     } catch (error) {
       // 装配半途失败是**真的失败**：入口可能已经不是可加载的形态，如实记下来，
       // 不要留一个「看着装好、点开是 code=3」的站点目录。
@@ -2032,13 +2242,21 @@ class CspJarProbe {
         inspection: payloadInspection,
         message: summary,
       );
+    } finally {
+      if (staging != null) {
+        try {
+          await staging.delete(recursive: true);
+        } catch (error) {
+          log?.warning('清理壳入口装配暂存失败 site=$siteKey $error', scope: 'spider');
+        }
+      }
     }
 
     final payloadBytes = payloadInfo['bytes'];
     final payloadSummary =
         '已解包并导入（壳入口 $shellEntryClass，payload $payloadBytes 字节）'
         '${deferred.isEmpty ? '' : '；预转译未完成，加载时重试：${deferred.join('；')}'}';
-    await _writeRecord(
+    final recorded = await _writeRecord(
       targetDir,
       siteKey,
       spec,
@@ -2051,12 +2269,11 @@ class CspJarProbe {
       sha256: shellSha,
       entryCount: payloadInspection.entryCount,
       actualMd5: actualMd5,
+      afterCommit: () async {
+        _acceptIo(await _ensureManifestInBackground(root, targetDir, siteKey));
+      },
     );
-    JarIntake.ensureLaunchManifest(
-      targetDir: targetDir,
-      siteKey: siteKey,
-      log: log,
-    );
+    if (!recorded) return _skippedInstalled(siteKey, spec.url);
     return CspProbeEntry(
       siteKey: siteKey,
       outcome: CspProbeOutcome.unpacked,
@@ -2185,6 +2402,12 @@ class CspJarProbe {
     );
   }
 
+  Future<bool> _shellRuntimeInstalledAsync() async {
+    final injected = shellRuntimeInstalled;
+    if (injected != null) return injected();
+    return (await _runtime.status(refresh: true)).installed;
+  }
+
   /// 解包运行时是否已安装（**只读状态，不下载**）。
   bool _shellRuntimeInstalled() {
     final injected = shellRuntimeInstalled;
@@ -2235,7 +2458,7 @@ class CspJarProbe {
       'payload 未生成，站点仍未导入。下一步：核对解包运行时是否完整、'
       'JDK 是否为 17+，或先通过「安卓设备接入」交给安卓端运行。';
 
-  Map<String, Object?> _payloadInfo(
+  static Map<String, Object?> _payloadInfo(
     File payload,
     Map<String, Object?>? unpack,
   ) {
@@ -2292,30 +2515,19 @@ class CspJarProbe {
     required String siteDir,
     required String archive,
   }) async {
+    final shared = p.join(root, 'probe-cache', 'dex');
     final injected = dexTranslate;
     if (injected != null) {
-      final shared = p.join(root, 'probe-cache', 'dex');
-      final sha = _sha256Of(File(archive));
-      if (sha != null) {
-        final cached = DexTranslate.copySharedBundle(
-          sharedDir: shared,
-          sha: sha,
-          siteDir: siteDir,
-        );
-        if (cached != null) return cached;
-      }
+      final prepared = await _prepareDexInBackground(shared, siteDir, archive);
+      if (prepared.cached != null) return prepared.cached!;
       final result = await injected(siteDir: siteDir, archive: archive);
-      if (result['ok'] == true && sha != null) {
-        DexTranslate.storeSharedBundle(shared, sha, siteDir);
+      if (result['ok'] == true && prepared.sha != null) {
+        await _storeDexInBackground(shared, prepared.sha!, siteDir);
       }
       return result;
     }
-    return DexTranslate.run(
-      siteDir: siteDir,
-      archive: archive,
-      log: log,
-      // 共享产物：同一份 payload 被几十个站点共用时只跑一次 dex2jar。
-      sharedDir: p.join(root, 'probe-cache', 'dex'),
+    return _acceptIo(
+      await _translateDexInBackground(root, shared, siteDir, archive),
     );
   }
 
@@ -2327,11 +2539,11 @@ class CspJarProbe {
   /// 不需要碰 jar，也不需要起 JVM。
   ///
   /// 只处理「上次是装好了」的记录；其余（失败/未装/入口不存在）照旧走完整重探测。
-  Future<bool> _upgradeInPlace(
+  bool _canUpgradeInPlace(
     String siteKey,
     String targetDir,
     Map<String, Object?> record,
-  ) async {
+  ) {
     final outcome = '${record['outcome'] ?? ''}'.trim();
     final installed =
         outcome == CspProbeOutcome.installed.name ||
@@ -2345,7 +2557,15 @@ class CspJarProbe {
     // 壳站点不能就地修：旧装配的 index.jar 是 payload，新装配要求 index.jar 是壳 jar 且
     // payload.jar 同目录。只改一行 manifest 会把站点指向 payload 里不存在的壳类（code=3），
     // 所以一律重装（重装走 payload 缓存，不重新解包）。
-    if (_shellFeatures(record)) return false;
+    return !_shellFeatures(record);
+  }
+
+  bool _upgradeInPlace(
+    String siteKey,
+    String targetDir,
+    Map<String, Object?> record,
+  ) {
+    if (!_canUpgradeInPlace(siteKey, targetDir, record)) return false;
     final manifest = File(p.join(targetDir, 'manifest.json'));
     try {
       final resolved = _entryClassOf(siteKey);
@@ -2446,7 +2666,28 @@ class CspJarProbe {
     }
   }
 
-  Future<void> _writeRecord(
+  static CspProbeEntry _skippedInstalled(String siteKey, String url) =>
+      CspProbeEntry(
+        siteKey: siteKey,
+        outcome: CspProbeOutcome.skippedInstalled,
+        jarUrl: url,
+      );
+
+  Future<bool> _stillAutomaticCurrent(String siteKey, String targetDir) async {
+    bool current;
+    int revision;
+    do {
+      revision = JarIntake.siteFilesRevision;
+      current = await _automaticCurrentInBackground(
+        binding,
+        siteKey,
+        targetDir,
+      );
+    } while (revision != JarIntake.siteFilesRevision);
+    return current;
+  }
+
+  Future<bool> _writeRecord(
     String targetDir,
     String siteKey,
     JarSourceSpec spec, {
@@ -2462,31 +2703,42 @@ class CspJarProbe {
     Map<String, Object?>? shellPayload,
     String? shellStage,
     List<String>? pretranslationReasons,
+    Future<void> Function()? afterCommit,
   }) async {
+    var current = true;
     try {
-      await JarIntake.writeProbe(targetDir, {
-        'siteKey': siteKey,
-        'sourceUrl': spec.url,
-        'sourceApi': ?_sourceApiByKey[siteKey],
-        'semanticsVersion': probeSemanticsVersion,
-        'declaredMd5': spec.md5,
-        'actualMd5': actualMd5,
-        'fetchedAt': DateTime.now().toIso8601String(),
-        'sha256': sha256,
-        'verdict': verdict,
-        'outcome': ?outcome,
-        'entryCount': entryCount,
-        'summary': summary,
-        'installed': installed,
-        'shellPayload': ?shellPayload,
-        'shellStage': ?shellStage,
-        if (pretranslationReasons != null)
-          'pretranslationDeferred': pretranslationReasons.isNotEmpty,
-        'pretranslationReasons': ?pretranslationReasons,
-      });
+      await JarIntake.writeProbe(
+        targetDir,
+        {
+          'siteKey': siteKey,
+          'sourceUrl': spec.url,
+          'sourceApi': ?_sourceApiByKey[siteKey],
+          'semanticsVersion': probeSemanticsVersion,
+          'declaredMd5': spec.md5,
+          'actualMd5': actualMd5,
+          'fetchedAt': DateTime.now().toIso8601String(),
+          'sha256': sha256,
+          'verdict': verdict,
+          'outcome': ?outcome,
+          'entryCount': entryCount,
+          'summary': summary,
+          'installed': installed,
+          'shellPayload': ?shellPayload,
+          'shellStage': ?shellStage,
+          if (pretranslationReasons != null)
+            'pretranslationDeferred': pretranslationReasons.isNotEmpty,
+          'pretranslationReasons': ?pretranslationReasons,
+        },
+        stillCurrent: () async {
+          current = await _stillAutomaticCurrent(siteKey, targetDir);
+          return current;
+        },
+        afterCommit: afterCommit,
+      );
     } catch (error) {
       log?.warning('写入 CSP 探测结论失败 site=$siteKey $error', scope: 'spider');
     }
+    return current;
   }
 
   /// 把 `probe.json` 里记下的 `outcome` 复原成枚举（未知/缺省返回 null）。
@@ -2627,14 +2879,14 @@ _discoverShellTargetsInBackground(
   CspJvmBinding binding,
   AppConfig config,
   bool refresh,
-  bool Function()? runtimeInstalled,
+  bool runtimeInstalled,
 ) => Isolate.run(() {
   final log = LogService();
   final probe = CspJarProbe(
     root: root,
     binding: binding,
     log: log,
-    shellRuntimeInstalled: runtimeInstalled,
+    shellRuntimeInstalled: () => runtimeInstalled,
   );
   try {
     final migrated = JarIntake.ensureMinimumLimits(root: root) > 0;
@@ -2646,4 +2898,323 @@ _discoverShellTargetsInBackground(
   } finally {
     probe._client.close();
   }
+});
+
+enum _SiteMutation { align, upgrade }
+
+typedef _PreparedSite = ({
+  String directory,
+  Map<String, Object?>? record,
+  _SiteMutation? mutation,
+  CspProbeEntry? skipped,
+});
+typedef _ProbeIoResult<T> = ({
+  T value,
+  bool changed,
+  List<({bool warning, String message})> messages,
+});
+
+Future<_ProbeIoResult<T>> _probeIo<T>(
+  String root,
+  CspJvmBinding binding,
+  int maxBytes,
+  Duration retryAfter,
+  FutureOr<T> Function(CspJarProbe) work,
+) => Isolate.run(() async {
+  final log = LogService();
+  final probe = CspJarProbe(
+    root: root,
+    binding: binding,
+    maxBytes: maxBytes,
+    retryAfter: retryAfter,
+    log: log,
+  );
+  final revision = JarIntake.siteFilesRevision;
+  try {
+    final value = await work(probe);
+    return (
+      value: value,
+      changed: JarIntake.siteFilesRevision != revision,
+      messages: log.entries
+          .map(
+            (entry) =>
+                (warning: entry.level != LogLevel.info, message: entry.message),
+          )
+          .toList(),
+    );
+  } finally {
+    probe._client.close();
+  }
+});
+
+Future<_ProbeIoResult<_PreparedSite>> _prepareSiteInBackground(
+  String root,
+  CspJvmBinding binding,
+  int maxBytes,
+  Duration retryAfter,
+  String siteKey,
+  JarSourceSpec spec,
+  String entryClass,
+) => _probeIo(root, binding, maxBytes, retryAfter, (probe) {
+  probe._entryClassByKey[siteKey] = entryClass;
+  return probe._prepareSiteSync(siteKey, spec);
+});
+
+Future<_ProbeIoResult<_PreparedSite>> _applySiteMutationInBackground(
+  String root,
+  CspJvmBinding binding,
+  int maxBytes,
+  Duration retryAfter,
+  String siteKey,
+  JarSourceSpec spec,
+  String entryClass,
+  String targetDir,
+) => _probeIo(root, binding, maxBytes, retryAfter, (probe) {
+  probe._entryClassByKey[siteKey] = entryClass;
+  final current = probe._prepareSiteSync(siteKey, spec);
+  if (!p.equals(current.directory, targetDir) ||
+      JarIntake.intakeRecord(targetDir)?['manualOverride'] == true) {
+    return (
+      directory: current.directory,
+      record: current.record,
+      mutation: null,
+      skipped: CspJarProbe._skippedInstalled(siteKey, spec.url),
+    );
+  }
+  switch (current.mutation) {
+    case _SiteMutation.align:
+      JarIntake.alignLaunchClassName(
+        targetDir: targetDir,
+        siteKey: siteKey,
+        className: CspJarProbe.qualifyClassName(entryClass),
+      );
+    case _SiteMutation.upgrade:
+      final record = JarIntake.probeRecord(targetDir);
+      if (record != null) probe._upgradeInPlace(siteKey, targetDir, record);
+    case null:
+      break;
+  }
+  // Mutation helpers invalidate worker record caches before the final snapshot.
+  return probe._prepareSiteSync(siteKey, spec);
+});
+
+Future<String> _digestInBackground(List<int> bytes, bool useMd5) =>
+    Isolate.run(() => (useMd5 ? md5 : sha256).convert(bytes).toString());
+
+Future<_ProbeIoResult<_StagedJar?>> _findStagedJarInBackground(
+  String root,
+  int maxBytes,
+  String url,
+  String? recordedSha,
+  bool requirePayload,
+) => _probeIo(
+  root,
+  CspJvmBinding(root: p.join(root, 'csp')),
+  maxBytes,
+  Duration.zero,
+  (probe) {
+    if (requirePayload &&
+        (recordedSha == null ||
+            !CspJarProbe._nonEmpty(probe._payloadFileFor(recordedSha)))) {
+      return null;
+    }
+    return probe._findStagedJar(
+      url,
+      recordedSha,
+      requireRecordedSha: requirePayload,
+    );
+  },
+);
+
+Future<_ProbeIoResult<_StagedJar>> _stageJarInBackground(
+  String root,
+  int maxBytes,
+  List<int> bytes,
+  String sha,
+) => _probeIo(
+  root,
+  CspJvmBinding(root: p.join(root, 'csp')),
+  maxBytes,
+  Duration.zero,
+  (probe) async {
+    final file = probe._jarBlob(sha);
+    if (probe._readStagedJar(file, size: bytes.length, sha: sha) == null) {
+      await file.parent.create(recursive: true);
+      final temp = await file.parent.createTemp('.write-');
+      try {
+        final pending = File(p.join(temp.path, 'pending.jar'));
+        await pending.writeAsBytes(bytes, flush: true);
+        await pending.rename(file.path);
+      } finally {
+        try {
+          await temp.delete(recursive: true);
+        } catch (error) {
+          probe.log?.warning('清理 jar 暂存临时文件失败 $error', scope: 'spider');
+        }
+      }
+    }
+    return (file: file, bytes: bytes, sha: sha);
+  },
+);
+
+Future<_ProbeIoResult<Set<String>>> _publishJarInBackground(
+  String root,
+  int maxBytes,
+  String key,
+  _StagedJar staged,
+  Map<String, int> active,
+  Set<String> deferred,
+) => _probeIo(
+  root,
+  CspJvmBinding(root: p.join(root, 'csp')),
+  maxBytes,
+  Duration.zero,
+  (probe) {
+    CspJarProbe._activeJarFiles.addAll(active);
+    CspJarProbe._deferredJarDeletes.addAll(deferred);
+    probe._publishJar(key, staged);
+    return Set<String>.from(CspJarProbe._deferredJarDeletes);
+  },
+);
+
+Future<_ProbeIoResult<void>> _deleteJarInBackground(String root, String path) =>
+    _probeIo(
+      root,
+      CspJvmBinding(root: p.join(root, 'csp')),
+      0,
+      Duration.zero,
+      (probe) => probe._deleteCachedJar(File(path), '裁剪 jar 暂存失败'),
+    );
+
+Future<_ProbeIoResult<String?>> _groupRecordedShaInBackground(
+  String root,
+  CspJvmBinding binding,
+  _JarGroup group,
+) => _probeIo(
+  root,
+  binding,
+  0,
+  Duration.zero,
+  (probe) => probe._groupRecordedSha(group),
+);
+
+Future<_ProbeIoResult<bool>> _repairableInBackground(
+  String root,
+  CspJvmBinding binding,
+  String siteKey,
+) => _probeIo(root, binding, 0, Duration.zero, (probe) {
+  final sha = JarIntake.probeRecord(binding.directoryFor(siteKey))?['sha256'];
+  return sha is String && CspJarProbe._nonEmpty(probe._payloadFileFor(sha));
+});
+
+Future<bool> _nonEmptyInBackground(String path) =>
+    Isolate.run(() => CspJarProbe._nonEmpty(File(path)));
+
+Future<Map<String, Object?>> _payloadInfoInBackground(
+  String path,
+  Map<String, Object?>? unpack,
+) => Isolate.run(() => CspJarProbe._payloadInfo(File(path), unpack));
+
+Future<bool> _payloadMatchesInBackground(String path, String sha) =>
+    Isolate.run(
+      () =>
+          CspJarProbe._nonEmpty(File(path)) &&
+          (sha.isEmpty || CspJarProbe._sha256OfFile(path) == sha),
+    );
+
+Future<bool> _dexBundlePresentInBackground(String path) =>
+    Isolate.run(() => CspJarProbe._dexBundlePresent(path));
+
+Future<_ProbeIoResult<void>> _ensureManifestInBackground(
+  String root,
+  String targetDir,
+  String siteKey,
+) => _probeIo(
+  root,
+  CspJvmBinding(root: p.join(root, 'csp')),
+  0,
+  Duration.zero,
+  (probe) => JarIntake.ensureLaunchManifest(
+    targetDir: targetDir,
+    siteKey: siteKey,
+    log: probe.log,
+  ),
+);
+
+Future<_ProbeIoResult<Set<String>>> _selectedShellsInBackground(
+  String root,
+  CspJvmBinding binding,
+  int maxBytes,
+  List<_JarGroup> groups,
+  bool installed,
+) => _probeIo(root, binding, maxBytes, Duration.zero, (probe) {
+  final index = probe._readJarIndex();
+  // Describe only user-selected groups; do not eagerly inspect other sources.
+  final described = CspJarProbe(
+    root: root,
+    binding: binding,
+    maxBytes: maxBytes,
+    log: probe.log,
+    shellRuntimeInstalled: () => installed,
+  );
+  try {
+    return {
+      for (final group in groups)
+        if (described._describeTarget(group, refresh: false, index: index) !=
+            null)
+          group.spec.url,
+    };
+  } finally {
+    described._client.close();
+  }
+});
+
+Future<({String? sha, Map<String, Object?>? cached})> _prepareDexInBackground(
+  String shared,
+  String siteDir,
+  String archive,
+) => Isolate.run(() {
+  final sha = CspJarProbe._sha256OfFile(archive);
+  return (
+    sha: sha,
+    cached: sha == null
+        ? null
+        : DexTranslate.copySharedBundle(
+            sharedDir: shared,
+            sha: sha,
+            siteDir: siteDir,
+          ),
+  );
+});
+
+Future<void> _storeDexInBackground(String shared, String sha, String siteDir) =>
+    Isolate.run(() => DexTranslate.storeSharedBundle(shared, sha, siteDir));
+
+Future<_ProbeIoResult<Map<String, Object?>>> _translateDexInBackground(
+  String root,
+  String shared,
+  String siteDir,
+  String archive,
+) => _probeIo(
+  root,
+  CspJvmBinding(root: p.join(root, 'csp')),
+  0,
+  Duration.zero,
+  (probe) => DexTranslate.run(
+    siteDir: siteDir,
+    archive: archive,
+    log: probe.log,
+    sharedDir: shared,
+  ),
+);
+
+Future<bool> _automaticCurrentInBackground(
+  CspJvmBinding binding,
+  String siteKey,
+  String targetDir,
+) => Isolate.run(() {
+  final directory = binding.directoryFor(siteKey);
+  if (!p.equals(directory, targetDir)) return false;
+  return JarIntake.intakeRecord(targetDir)?['manualOverride'] != true ||
+      binding.entryFor(siteKey) == null;
 });

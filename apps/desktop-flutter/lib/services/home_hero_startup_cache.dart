@@ -41,6 +41,19 @@ class CachedHomeHero {
   final String key, sourceUrl, filePath, title, subtitle, overview;
   final int width, height;
   final List<String> tags;
+
+  bool matchesMetadata(HomeHeroStartupCandidate candidate) {
+    final expectedTags = candidate.tags.take(3)
+        .map((tag) => HomeHeroStartupCache._clip(tag, 64)).toList();
+    return key == candidate.key &&
+        sourceUrl == HomeHeroStartupCache._publicUrl(candidate.sourceUrl) &&
+        title == HomeHeroStartupCache._clip(candidate.title, 256) &&
+        subtitle == HomeHeroStartupCache._clip(candidate.subtitle, 128) &&
+        overview == HomeHeroStartupCache._clip(candidate.overview, 2000) &&
+        tags.length == expectedTags.length &&
+        List.generate(tags.length, (i) => tags[i] == expectedTags[i])
+            .every((equal) => equal);
+  }
 }
 
 /// Offline-only snapshots, isolated per namespace under `<directory>/<namespace>`.
@@ -152,8 +165,7 @@ class HomeHeroStartupCache {
     final generation = ++_writer.generation;
     return _enqueue(() async {
       if (generation != _writer.generation || !_validScope(scope)) return;
-      final scopeHash = _hash(utf8.encode(scope));
-      final prepared = <_Prepared>[];
+      final prepared = <_TransferredImage>[];
       final keys = <String>{};
       try {
         for (final candidate in entries) {
@@ -170,81 +182,112 @@ class HomeHeroStartupCache {
               candidate.bytes.length > _maxImageBytes) {
             continue;
           }
-          final bytes = Uint8List.fromList(candidate.bytes);
-          final format = _format(bytes);
-          if (format == null) continue;
-          final evidence = await _decode(bytes);
+          final item = await _prepareCacheImage(candidate, url);
+          if (generation != _writer.generation) return;
+          if (item == null) continue;
+          final evidence = await _decode(item.bytes);
+          if (generation != _writer.generation) return;
           if (evidence == null || !evidence.isEligible) continue;
-          final digest = _hash(bytes);
-          final file = _fileName(
-            scopeHash,
-            candidate.key,
-            url,
-            digest,
-            evidence.width,
-            evidence.height,
-            format,
-          );
-          prepared.add(
-            _Prepared(bytes, {
-              'key': candidate.key,
-              'sourceUrl': url,
-              'title': _clip(candidate.title, 256),
-              'subtitle': _clip(candidate.subtitle, 128),
-              'overview': _clip(candidate.overview, 2000),
-              'tags': candidate.tags
-                  .take(3)
-                  .map((tag) => _clip(tag, 64))
-                  .toList(),
-              'file': file,
-              'sha256': digest,
-              'size': bytes.length,
-              'width': evidence.width,
-              'height': evidence.height,
-            }),
-          );
+          item.record['width'] = evidence.width;
+          item.record['height'] = evidence.height;
+          prepared.add((item.transfer, item.record, item.format));
           keys.add(candidate.key);
         }
         if (prepared.isEmpty || generation != _writer.generation) return;
-        final index = utf8.encode(
-          jsonEncode({
-            'version': 1,
-            'scope': scopeHash,
-            'entries': prepared.map((item) => item.record).toList(),
-          }),
+        final serial = _writer.serial;
+        _writer.serial += _maxEntries + 1;
+        // A dispatched commit owns this queue slot through publication/prune.
+        await _commitCacheImages(
+          _directory.path,
+          _maxEntries,
+          _maxIndexBytes,
+          scope,
+          prepared,
+          serial,
         );
-        if (index.length > _maxIndexBytes || !_safeDirectory(create: true)) {
-          return;
-        }
-        // Synchronous commit prevents reads or clear from interleaving index publication
-        // and orphan cleanup within this isolate. The old index stays until rename.
-        for (final item in prepared) {
-          _replace(item.record['file']! as String, item.bytes);
-        }
-        _replace('index.json', index);
-        _prune(prepared.map((item) => item.record['file']! as String).toSet());
       } on Object {
-        // An empty/failed refresh retains the last published index.
-        _pruneFromIndex();
+        await _pruneCacheImages(
+          _directory.path,
+          _maxEntries,
+          _maxIndexBytes,
+        );
       }
     });
   }
 
+  void _commit(String scope, List<_TransferredImage> images) {
+    try {
+      final scopeHash = _hash(utf8.encode(scope));
+      final prepared = <(Uint8List, Map<String, Object>)>[];
+      for (final item in images) {
+        final bytes = item.$1.materialize().asUint8List();
+        final record = item.$2;
+        final digest = record['sha256']! as String;
+        final width = record['width']! as int;
+        final height = record['height']! as int;
+        final file = _fileName(
+          scopeHash,
+          record['key']! as String,
+          record['sourceUrl']! as String,
+          digest,
+          width,
+          height,
+          item.$3,
+        );
+        prepared.add((bytes, <String, Object>{
+          'key': record['key']!,
+          'sourceUrl': record['sourceUrl']!,
+          'title': record['title']!,
+          'subtitle': record['subtitle']!,
+          'overview': record['overview']!,
+          'tags': record['tags']!,
+          'file': file,
+          'sha256': digest,
+          'size': bytes.length,
+          'width': width,
+          'height': height,
+        }));
+      }
+      final index = utf8.encode(
+        jsonEncode({
+          'version': 1,
+          'scope': scopeHash,
+          'entries': prepared.map((item) => item.$2).toList(),
+        }),
+      );
+      if (index.length > _maxIndexBytes || !_safeDirectory(create: true)) {
+        return;
+      }
+      for (final item in prepared) {
+        _replace(item.$2['file']! as String, item.$1);
+      }
+      _replace('index.json', index);
+      _prune(prepared.map((item) => item.$2['file']! as String).toSet());
+    } on Object {
+      // The old index remains until rename; failed refreshes prune only orphans.
+      _pruneFromIndex();
+    }
+  }
+
   Future<void> clear() {
     ++_writer.generation;
-    return _enqueue(() async {
-      try {
-        if (!_safeDirectory(create: false)) return;
-        final index = File(p.join(_directory.path, 'index.json'));
-        if (FileSystemEntity.typeSync(index.path, followLinks: false) ==
-            FileSystemEntityType.file) {
-          index.deleteSync();
-        }
-        _prune({});
-      } on Object {
-        // Cache I/O is best effort, including clear.
+    return _enqueue(
+      () => _clearCacheImages(_directory.path, _maxEntries, _maxIndexBytes),
+    );
+  }
+
+  void _clear() {
+    try {
+      if (!_safeDirectory(create: false)) return;
+      final index = File(p.join(_directory.path, 'index.json'));
+      if (FileSystemEntity.typeSync(index.path, followLinks: false) ==
+          FileSystemEntityType.file) {
+        index.deleteSync();
       }
-    });
+      _prune({});
+    } on Object {
+      // Cache I/O is best effort, including clear.
+    }
   }
 
   Future<void> _enqueue(Future<void> Function() action) {
@@ -564,6 +607,65 @@ class HomeHeroStartupCache {
   }
 }
 
+Future<_Prepared?> _prepareCacheImage(
+  HomeHeroStartupCandidate candidate,
+  String url,
+) => Isolate.run(() {
+  final bytes = Uint8List.fromList(candidate.bytes);
+  final format = HomeHeroStartupCache._format(bytes);
+  if (format == null) return null;
+  return _Prepared(bytes.asUnmodifiableView(), {
+    'key': candidate.key,
+    'sourceUrl': url,
+    'sha256': HomeHeroStartupCache._hash(bytes),
+    'title': HomeHeroStartupCache._clip(candidate.title, 256),
+    'subtitle': HomeHeroStartupCache._clip(candidate.subtitle, 128),
+    'overview': HomeHeroStartupCache._clip(candidate.overview, 2000),
+    'tags': candidate.tags
+        .take(3)
+        .map((tag) => HomeHeroStartupCache._clip(tag, 64))
+        .toList(),
+  }, format, TransferableTypedData.fromList([bytes]));
+});
+
+HomeHeroStartupCache _cacheAtPath(
+  String path,
+  int maxEntries,
+  int maxIndexBytes,
+) => HomeHeroStartupCache._(
+  directory: Directory(p.dirname(path)),
+  namespace: p.basename(path),
+  maxEntries: maxEntries,
+  maxIndexBytes: maxIndexBytes,
+);
+
+Future<void> _commitCacheImages(
+  String path,
+  int maxEntries,
+  int maxIndexBytes,
+  String scope,
+  List<_TransferredImage> images,
+  int serial,
+) => Isolate.run(() {
+  final cache = _cacheAtPath(path, maxEntries, maxIndexBytes);
+  cache._writer.serial = serial;
+  cache._commit(scope, images);
+});
+
+Future<void> _clearCacheImages(
+  String path,
+  int maxEntries,
+  int maxIndexBytes,
+) => Isolate.run(() => _cacheAtPath(path, maxEntries, maxIndexBytes)._clear());
+
+Future<void> _pruneCacheImages(
+  String path,
+  int maxEntries,
+  int maxIndexBytes,
+) => Isolate.run(
+  () => _cacheAtPath(path, maxEntries, maxIndexBytes)._pruneFromIndex(),
+);
+
 Future<List<CachedHomeHero>> _readCacheInBackground(
   String path,
   int maxEntries,
@@ -585,7 +687,11 @@ class _Writer {
 }
 
 class _Prepared {
-  const _Prepared(this.bytes, this.record);
+  const _Prepared(this.bytes, this.record, this.format, this.transfer);
   final Uint8List bytes;
   final Map<String, Object> record;
+  final String format;
+  final TransferableTypedData transfer;
 }
+
+typedef _TransferredImage = (TransferableTypedData, Map<String, Object>, String);

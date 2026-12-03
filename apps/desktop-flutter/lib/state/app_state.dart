@@ -3076,9 +3076,9 @@ class AppState extends ChangeNotifier
       verified: status != null,
       catVodReady: status?.ready ?? false,
     );
-    _router.invalidateRuntimes();
+    _router.invalidatePythonRuntimes();
     for (final context in _playbackContexts.values) {
-      context.service.router.invalidateRuntimes();
+      context.service.router.invalidatePythonRuntimes();
     }
     if (status?.ready ?? false) {
       log.info('Python 运行时就绪：${status!.executable}', scope: 'spider');
@@ -3109,7 +3109,7 @@ class AppState extends ChangeNotifier
     _pythonRuntimeTried = true;
     if (pythonEnvironmentStatus == null) {
       LocalSpiderCommand.preferPythonExecutable(null, verified: true);
-      _router.invalidateRuntimes();
+      _router.invalidatePythonRuntimes();
     }
     final future = refreshPythonEnvironment().whenComplete(() {
       _pythonReady = null;
@@ -3120,32 +3120,45 @@ class AppState extends ChangeNotifier
 
   final Map<String, int> _preparingSites = {};
 
-  Future<void> _waitForPythonSite(Site site) async {
-    _preparingSites.update(site.key, (count) => count + 1, ifAbsent: () => 1);
-    _siteItemsCache = null;
-    _notifyIfAlive();
+  Future<void> _waitForPythonSite(Site site, {SiteService? service}) async {
+    final router = service?.router ?? _router;
+    final activeRouter = identical(router, _router);
+    if (activeRouter) {
+      _preparingSites.update(site.key, (count) => count + 1, ifAbsent: () => 1);
+      _siteItemsCache = null;
+      _notifyIfAlive();
+    }
     try {
       final kind = directSpiderKind(site);
-      final local = SpiderLocalBinding(registry: _spiderRegistry)
-          .resolve(site.api);
+      if (!activeRouter && kind != null && router.directSpiders[site.key] == null) {
+        final local = await _directRegistrarInstance.materializeSite(service!.appConfig, site);
+        if (_disposed) return;
+        if (local != null) {
+          router.setDirectSpiders({...router.directSpiders, site.key: local});
+        }
+      }
+      final registry = router.registry;
+      final local = registry == null ? null : SpiderLocalBinding(registry: registry).resolve(site.api);
       if (kind == DirectSpiderKind.py ||
           kind == DirectSpiderKind.catVod ||
           local?.manifest.runtime.toLowerCase().startsWith('python') == true) {
-        if (kind != null) await _waitForDirectRegistration(site);
+        if (activeRouter && kind != null) await _waitForDirectRegistration(site);
         await _preparePythonRuntimeQuietly(force: true);
         if (pythonEnvironmentBusy) await _pythonEnvironment.refresh();
       }
       if (_disposed) return;
-      await _router.prepareAvailability([site], foreground: true);
+      await router.prepareAvailability([site], foreground: true);
     } finally {
-      final count = (_preparingSites[site.key] ?? 1) - 1;
-      if (count == 0) {
-        _preparingSites.remove(site.key);
-      } else {
-        _preparingSites[site.key] = count;
+      if (activeRouter) {
+        final count = (_preparingSites[site.key] ?? 1) - 1;
+        if (count == 0) {
+          _preparingSites.remove(site.key);
+        } else {
+          _preparingSites[site.key] = count;
+        }
+        _siteItemsCache = null;
+        _notifyIfAlive();
       }
-      _siteItemsCache = null;
-      _notifyIfAlive();
     }
   }
 
@@ -7344,7 +7357,7 @@ class AppState extends ChangeNotifier
           _directHomeRetrySite = null;
         }
       }
-      await _waitForPythonSite(site);
+      await _waitForPythonSite(site, service: service);
       if (!current()) return;
       _contentPhase = LoadPhase.loading;
       _lastError = null;
@@ -7442,7 +7455,7 @@ class AppState extends ChangeNotifier
     final site = _selectedSite;
     if (service == null || site == null) return;
     final runId = ++_categoryRunId;
-    await _waitForPythonSite(site);
+    await _waitForPythonSite(site, service: service);
     if (_disposed || runId != _categoryRunId) return;
     final effective = filters ?? _categoryFilters;
     // 新一次加载：作废在途的“下一页”响应，避免把上一份列表追加到新列表后面。
@@ -7624,7 +7637,7 @@ class AppState extends ChangeNotifier
     final service = _siteService;
     if (service == null) return null;
     try {
-      await _waitForPythonSite(site);
+      await _waitForPythonSite(site, service: service);
       if (_disposed) return null;
       final outcome = await service.search(
         site,
@@ -7663,7 +7676,7 @@ class AppState extends ChangeNotifier
     if (service == null) {
       throw AppError(AppErrorKind.siteUnsupported, '站点服务不可用：$siteKey');
     }
-    await _waitForPythonSite(site);
+    await _waitForPythonSite(site, service: service);
     if (_disposed) return PlaybackLines.empty;
     final seed = listing ?? Vod(vodId: vodId, vodName: vodName);
     if (seed.isFolder) {
@@ -8318,7 +8331,12 @@ class AppState extends ChangeNotifier
     // 必须在这里推一次：等待运行时可能很长，不推的话监听方还停留在上一部剧的
     // 渲染上，「正在加载」根本显示不出来。
     notifyListeners();
-    if (site != null) await _waitForPythonSite(site);
+    trace.mark(
+      'site_prepare_start',
+      fields: 'routerScope=${identical(service?.router, _router) ? 'active' : 'source'} '
+          'preparedBefore=${site != null && service?.router.preparedAvailability(site) != null}',
+    );
+    if (site != null) await _waitForPythonSite(site, service: service);
     if (_disposed || runId != _detailRunId) return;
     trace.mark('runtime_ready');
     // TMDB 与站源详情**并行**启动：整条 TMDB 链（匹配→详情→季度→剧集→视频）以前排在
@@ -8397,7 +8415,12 @@ class AppState extends ChangeNotifier
               // 否则整条被丢弃、详情页报「列表条目缺少 vod_id/vod_name」。
               identity: VodIdentityHint(vodId: vod.vodId, vodName: vod.vodName),
               // 运行时解析不计入 callMs，站点调用计入；分开记录才能定位等待。
-              onStage: trace.mark,
+              onStage: (stage) => trace.mark(
+                stage,
+                fields: stage == 'runtime_preflight_start'
+                    ? 'preparedBefore=${service.router.preparedAvailability(site) != null}'
+                    : '',
+              ),
               isCurrent: () => !_disposed && runId == _detailRunId,
             );
       if (runId != _detailRunId) {
@@ -8568,7 +8591,7 @@ class AppState extends ChangeNotifier
           ? context?.siteByKey(siteKey)
           : siteByKey(siteKey);
       if (service == null || site == null) return null;
-      await _waitForPythonSite(site);
+      await _waitForPythonSite(site, service: service);
       if (_disposed || _isStale(isCurrent)) return null;
       if (isBridgeFolderVodId(vodId)) {
         // 目录条目自己不是影片：只用它当作「展开哪个目录」的入口，标题仅供
@@ -8659,7 +8682,7 @@ class AppState extends ChangeNotifier
               sourceRecord,
               requireAndroid: inspectPlaylistContent,
             ));
-    await _waitForPythonSite(site);
+    await _waitForPythonSite(site, service: service);
     if (!current()) return null;
     SpiderProxySession? owner;
     try {
@@ -8857,6 +8880,9 @@ class AppState extends ChangeNotifier
   ///
   /// 与 [effectiveConfig] 的合并链同一优先级：同 key 时既有站点优先，本地条目
   /// 被拒绝并记入 conflicts，因此不会把别的配置的站点 api 换掉（那是串源）。
+  AppConfig? _withLocalSourcesIfPresent(AppConfig? config) =>
+      config == null ? null : _withLocalSources(config);
+
   AppConfig _withLocalSources(AppConfig config) {
     final local = localSourceSites;
     if (local.isEmpty) return config;
@@ -8923,7 +8949,22 @@ class AppState extends ChangeNotifier
     final database = _database;
     if (database == null) return null;
     final ConfigRecord record;
+    final String signature;
     try {
+      final version = database.configVersionBySourceKey(key);
+      if (version == null) {
+        _playbackContexts.remove(key);
+        _playbackContextSignatures.remove(key);
+        return null;
+      }
+      signature = '$version\n$_mergedSourcesSignature\n${_androidExecutionEpochs[key] ?? 0}';
+      final cached = _playbackContexts[key];
+      if (cached != null && _playbackContextSignatures[key] == signature) {
+        if (_requiresAndroidExecution(cached.record) && _executionOverlay(cached.record) == null) {
+          return null;
+        }
+        return cached;
+      }
       final found = database.configBySourceKey(key);
       if (found == null) {
         _playbackContexts.remove(key);
@@ -8940,19 +8981,14 @@ class AppState extends ChangeNotifier
         _executionOverlay(record) == null) {
       return null;
     }
-    final signature =
-        '${record.id}\n${record.updatedAt}\n$_mergedSourcesSignature\n${_androidExecutionEpochs[key] ?? 0}';
-    final cached = _playbackContexts[key];
-    if (cached != null &&
-        cached.record.id == record.id &&
-        cached.record.updatedAt == record.updatedAt &&
-        _playbackContextSignatures[key] == signature) {
-      return cached;
-    }
     // 合并本地导入源：历史行可能是本地爬虫源播出来的，而记录所属配置里没有它。
     // 生效源拿 [effectiveConfig]，其它源在记录配置上追加本地源（见
     // [configForSourceKey]）。
-    final config = configForSourceKey(key) ?? record.config;
+    final config = key == activeSourceKey
+        ? effectiveConfig
+        : _withLocalSourcesIfPresent(
+            _requiresAndroidExecution(record) ? _executionOverlay(record) : record.config,
+          );
     if (config == null || config.sites.isEmpty) {
       _playbackContexts.remove(key);
       _playbackContextSignatures.remove(key);
@@ -10482,19 +10518,18 @@ class AppState extends ChangeNotifier
     String? failure;
     final entriesByKey = <String, CspProbeEntry>{};
     try {
-      // 扫描也有同步读盘：先让出调用栈，再处理配置与站点目录。
       await _yieldBackgroundWork();
       if (!current()) return;
       final binding = _cspBinding.forConfig(config);
-      final missing = config.sites
-          .where(
-            (site) =>
-                CspJvmBinding.matches(site.api) &&
-                directSpiderKind(site) == null &&
-                JarSourceSpec.parse(site.effectiveJar(config.spider)) != null &&
-                binding.entryFor(site.key) == null,
-          )
-          .toList();
+      final candidates = config.sites.where(
+        (site) => CspJvmBinding.matches(site.api) &&
+            directSpiderKind(site) == null &&
+            JarSourceSpec.parse(site.effectiveJar(config.spider)) != null,
+      ).toList();
+      final installedKeys = await binding.existingSiteKeysInBackground(
+        candidates.map((site) => site.key).toList(),
+      );
+      final missing = candidates.where((site) => !installedKeys.contains(site.key)).toList();
       if (!current() || missing.isEmpty) return;
       started = true;
       final urls = <String>{};
@@ -13043,7 +13078,7 @@ class AppState extends ChangeNotifier
         .where((candidate) => candidate.key == siteKey)
         .firstOrNull;
     if (site == null) return null;
-    await _waitForPythonSite(site);
+    await _waitForPythonSite(site, service: service);
     if (_disposed) return null;
     final result = expandFolder
         ? await service.folderDetail(site, Vod(vodId: vodId, vodName: vodName))

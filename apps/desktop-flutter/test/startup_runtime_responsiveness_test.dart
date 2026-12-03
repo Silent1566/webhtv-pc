@@ -332,7 +332,14 @@ void main() {
             .then<Object>((value) => value, onError: (Object error) => error);
         expect(outcome, isNotNull);
         await Future<void>.delayed(Duration.zero);
-        expect(stageNames, ['runtime_resolve_start', 'runtime_resolve_end']);
+        expect(stageNames, [
+          'runtime_resolve_start',
+          'runtime_preflight_start',
+          'runtime_preflight_end',
+          'runtime_materialize_start',
+          'runtime_materialize_end',
+          'runtime_resolve_end',
+        ]);
         expect(
           observed.where((value) => value == Isolate.current.hashCode),
           isEmpty,
@@ -979,11 +986,12 @@ void main() {
       }
       final caller = Isolate.current.hashCode;
       final port = messages.sendPort;
+      int? runtimeCheckedOn;
       final probe = CspJarProbe(
         root: temp.path,
-        binding: binding,
+        binding: _ObservedCspBinding(root: binding.root, port: port),
         shellRuntimeInstalled: () {
-          port.send(Isolate.current.hashCode);
+          runtimeCheckedOn = Isolate.current.hashCode;
           return false;
         },
       );
@@ -991,6 +999,7 @@ void main() {
         AppConfig(spider: 'https://example.test/shell.jar', sites: sites),
       );
       final scannedOn = await messages.first;
+      expect(runtimeCheckedOn, caller);
       expect(
         scannedOn,
         isNot(caller),

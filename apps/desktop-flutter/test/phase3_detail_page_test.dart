@@ -242,7 +242,11 @@ void main() {
       lessThan(40 * episodeCount),
       reason: '首个详情帧的原始剧集列表访问次数应随集数线性增长',
     );
-    await scrollPastHero(tester);
+    for (var step = 0; step < 8 &&
+        find.textContaining('长线路').evaluate().isEmpty; step++) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -400));
+      await tester.pump();
+    }
     expect(find.textContaining('长线路'), findsWidgets);
   });
 

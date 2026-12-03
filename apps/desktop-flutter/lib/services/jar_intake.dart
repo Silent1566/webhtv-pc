@@ -18,8 +18,10 @@
 /// （sidecars/spider-host-jvm/.../EntryLoader.java:84-99）。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -283,6 +285,37 @@ typedef ShellScan = ({bool guarded, String? failure});
 class JarIntake {
   const JarIntake._();
 
+  static final _siteCommits = <String, Future<void>>{};
+
+  /// Orders automatic assembly with installs and probe writes for this target.
+  /// Owner callbacks must not reenter a commit for the same target.
+  static Future<T?> withAutomaticCommit<T>(
+    String targetDir, {
+    required Future<bool> Function() stillCurrent,
+    required Future<T> Function() commit,
+  }) => _withSiteCommit<T?>(targetDir, () async {
+    if (!await stillCurrent()) return null;
+    return await commit();
+  });
+
+  static Future<T> _withSiteCommit<T>(
+    String targetDir,
+    Future<T> Function() work,
+  ) async {
+    final normalized = p.normalize(p.absolute(targetDir));
+    final key = Platform.isWindows ? normalized.toLowerCase() : normalized;
+    final previous = _siteCommits[key] ?? Future<void>.value();
+    final done = Completer<void>();
+    _siteCommits[key] = done.future;
+    await previous;
+    try {
+      return await work();
+    } finally {
+      done.complete();
+      if (identical(_siteCommits[key], done.future)) _siteCommits.remove(key);
+    }
+  }
+
   /// 检测时最多读取的条目数（防御超大 jar）。
   static const int maxEntries = 50000;
 
@@ -431,6 +464,18 @@ class JarIntake {
   /// 只缓存**文件**入口：目录入口的 mtime 不随内容变化，缓存会给出过期结论。
   static final Map<String, ({int size, int mtimeMs, JarInspection result})>
   _inspectCache = {};
+
+  static Future<JarInspection> inspectPathInBackground(
+    String sourcePath, {
+    String? expectedClass,
+    bool unpackedPayload = false,
+  }) => Isolate.run(
+    () => inspectPath(
+      sourcePath,
+      expectedClass: expectedClass,
+      unpackedPayload: unpackedPayload,
+    ),
+  );
 
   static JarInspection inspectPath(
     String sourcePath, {
@@ -1188,15 +1233,18 @@ class JarIntake {
     translateDex,
     bool unpackedPayload = false,
     bool manualOverride = false,
+    Future<bool> Function()? stillCurrent,
   }) async {
     final expected = className?.trim().isNotEmpty == true
         ? className!.trim()
         : classNameFor(siteKey);
     // 解包产物按**payload 口径**检测：它含 `assets/*.so` 也只是 payload 自己的
     // 原生依赖，要跑的仍是 classes.dex（见 inspectUnpackedPayload）。
-    final inspection = unpackedPayload
-        ? inspectUnpackedPayload(sourcePath, expectedClass: expected)
-        : inspectPath(sourcePath, expectedClass: expected);
+    final inspection = await inspectPathInBackground(
+      sourcePath,
+      expectedClass: expected,
+      unpackedPayload: unpackedPayload,
+    );
     if (!inspection.installable) {
       log?.warning(
         '拒绝导入 T3 桌面站源 site=$siteKey verdict=${inspection.verdict.name} '
@@ -1211,6 +1259,7 @@ class JarIntake {
       );
     }
 
+    Directory? staging;
     try {
       final source = File(sourcePath);
       final targetRoot = Directory(targetDir);
@@ -1218,10 +1267,8 @@ class JarIntake {
 
       final isJar = sourcePath.toLowerCase().endsWith('.jar');
       final entryName = isJar ? 'index.jar' : 'classes';
-      final stagedPath = p.join(
-        targetDir,
-        isJar ? 'index.jar.staging' : 'classes.staging',
-      );
+      staging = await targetRoot.createTemp('.install-');
+      final stagedPath = p.join(staging.path, entryName);
 
       // 先写暂存名，再原子替换，避免中途失败留下半个入口。
       if (isJar) {
@@ -1233,78 +1280,85 @@ class JarIntake {
         );
       }
 
-      final legacyJar = File(p.join(targetDir, 'index.jar'));
-      if (await legacyJar.exists()) await legacyJar.delete();
-      final legacyDir = Directory(p.join(targetDir, 'classes'));
-      if (await legacyDir.exists()) await legacyDir.delete(recursive: true);
+      final digest = await _sourceSha256InBackground(sourcePath, isJar);
+      return await _withSiteCommit(targetDir, () async {
+        if (stillCurrent != null && !await stillCurrent()) {
+          return JarInstallResult(
+            ok: false,
+            siteKey: siteKey,
+            error: '站源已变更，本次导入已取消',
+            inspection: inspection,
+          );
+        }
+        final legacyJar = File(p.join(targetDir, 'index.jar'));
+        if (await legacyJar.exists()) await legacyJar.delete();
+        final legacyDir = Directory(p.join(targetDir, 'classes'));
+        if (await legacyDir.exists()) await legacyDir.delete(recursive: true);
 
-      if (isJar) {
-        await File(stagedPath).rename(p.join(targetDir, 'index.jar'));
-      } else {
-        await Directory(stagedPath).rename(p.join(targetDir, 'classes'));
-      }
+        if (isJar) {
+          await File(stagedPath).rename(p.join(targetDir, 'index.jar'));
+        } else {
+          await Directory(stagedPath).rename(p.join(targetDir, 'classes'));
+        }
 
-      final digest = isJar
-          ? await _fileSha256(source)
-          : await _directorySha256(Directory(sourcePath));
+        // 落盘成功后才转译：转译读的就是刚就位的入口，且失败不回滚落盘结果。
+        Map<String, Object?>? dexTranslation;
+        if (inspection.verdict == JarVerdict.translatableDex &&
+            translateDex != null) {
+          dexTranslation = await _translateDex(
+            translate: translateDex,
+            siteKey: siteKey,
+            // 目录入口没有 jar，按入口路径传入，由 CLI 自行判定并如实报失败。
+            archive: p.join(targetDir, entryName),
+            siteDir: targetDir,
+            log: log,
+          );
+        }
 
-      // 落盘成功后才转译：转译读的就是刚就位的入口，且失败不回滚落盘结果。
-      Map<String, Object?>? dexTranslation;
-      if (inspection.verdict == JarVerdict.translatableDex &&
-          translateDex != null) {
-        dexTranslation = await _translateDex(
-          translate: translateDex,
-          siteKey: siteKey,
-          // 目录入口没有 jar，按入口路径传入，由 CLI 自行判定并如实报失败。
-          archive: p.join(targetDir, entryName),
-          siteDir: targetDir,
-          log: log,
+        final bool? unpackedMarker = unpackedPayload ? true : null;
+        await File(p.join(targetDir, 'intake.json')).writeAsString(
+          const JsonEncoder.withIndent('  ').convert({
+            'siteKey': siteKey,
+            'className': expected,
+            'entry': entryName,
+            'sourcePath': p.normalize(sourcePath),
+            'sourceSha256': digest,
+            'installedAt': DateTime.now().toIso8601String(),
+            'verdict': inspection.verdict.name,
+            'entryCount': inspection.entryCount,
+            'note': inspection.note,
+            'unpackedPayload': ?unpackedMarker,
+            if (manualOverride) 'manualOverride': true,
+            'dexTranslation': ?dexTranslation,
+          }),
+          flush: true,
         );
-      }
 
-      final bool? unpackedMarker = unpackedPayload ? true : null;
-      await File(p.join(targetDir, 'intake.json')).writeAsString(
-        const JsonEncoder.withIndent('  ').convert({
-          'siteKey': siteKey,
-          'className': expected,
-          'entry': entryName,
-          'sourcePath': p.normalize(sourcePath),
-          'sourceSha256': digest,
-          'installedAt': DateTime.now().toIso8601String(),
-          'verdict': inspection.verdict.name,
-          'entryCount': inspection.entryCount,
-          'note': inspection.note,
-          'unpackedPayload': ?unpackedMarker,
-          if (manualOverride) 'manualOverride': true,
-          'dexTranslation': ?dexTranslation,
-        }),
-        flush: true,
-      );
+        // `manifest.json` 是**启动 sidecar 的必需输入**（`Host.java` 在文件缺失时直接
+        // 以退出码 2 结束，宿主侧现在会读成「协议或 manifest 非法：…」并判定确定性失败）。此前这里
+        // 只写 intake.json，`spider_router.cspLocalSpider` 却按约定指向
+        // `<站点目录>/manifest.json`，两者对不上，dex 站点于是每次启动都崩在 2。
+        await _writeLaunchManifest(
+          targetDir: targetDir,
+          siteKey: siteKey,
+          entryName: entryName,
+          className: expected,
+        );
 
-      // `manifest.json` 是**启动 sidecar 的必需输入**（`Host.java` 在文件缺失时直接
-      // 以退出码 2 结束，宿主侧现在会读成「协议或 manifest 非法：…」并判定确定性失败）。此前这里
-      // 只写 intake.json，`spider_router.cspLocalSpider` 却按约定指向
-      // `<站点目录>/manifest.json`，两者对不上，dex 站点于是每次启动都崩在 2。
-      await _writeLaunchManifest(
-        targetDir: targetDir,
-        siteKey: siteKey,
-        entryName: entryName,
-        className: expected,
-      );
-
-      log?.info(
-        'T3 桌面站源已导入 site=$siteKey entry=$entryName '
-        'entries=${inspection.entryCount} sha256=${digest.substring(0, 12)}',
-        scope: 'spider',
-      );
-      notifySiteFilesChanged();
-      return JarInstallResult(
-        ok: true,
-        siteKey: siteKey,
-        targetPath: targetDir,
-        inspection: inspection,
-        dexTranslation: dexTranslation,
-      );
+        log?.info(
+          'T3 桌面站源已导入 site=$siteKey entry=$entryName '
+          'entries=${inspection.entryCount} sha256=${digest.substring(0, 12)}',
+          scope: 'spider',
+        );
+        notifySiteFilesChanged();
+        return JarInstallResult(
+          ok: true,
+          siteKey: siteKey,
+          targetPath: targetDir,
+          inspection: inspection,
+          dexTranslation: dexTranslation,
+        );
+      });
     } catch (error) {
       log?.error('导入 T3 桌面站源失败 site=$siteKey：$error', scope: 'spider');
       return JarInstallResult(
@@ -1313,6 +1367,14 @@ class JarIntake {
         error: '写入失败：$error',
         inspection: inspection,
       );
+    } finally {
+      if (staging != null) {
+        try {
+          await staging.delete(recursive: true);
+        } catch (error) {
+          log?.warning('清理导入暂存失败 site=$siteKey：$error', scope: 'spider');
+        }
+      }
     }
   }
 
@@ -1664,15 +1726,24 @@ class JarIntake {
   /// 写入自动探测结论（建目录 + flush 落盘）。
   static Future<void> writeProbe(
     String targetDir,
-    Map<String, Object?> record,
-  ) async {
-    final directory = Directory(targetDir);
-    await directory.create(recursive: true);
-    await File(p.join(directory.path, 'probe.json')).writeAsString(
-      const JsonEncoder.withIndent('  ').convert(record),
-      flush: true,
-    );
-    notifySiteFilesChanged();
+    Map<String, Object?> record, {
+    Future<bool> Function()? stillCurrent,
+    Future<void> Function()? afterCommit,
+  }) async {
+    await _withSiteCommit(targetDir, () async {
+      if (stillCurrent != null && !await stillCurrent()) return;
+      final directory = Directory(targetDir);
+      await directory.create(recursive: true);
+      await File(p.join(directory.path, 'probe.json')).writeAsString(
+        const JsonEncoder.withIndent('  ').convert(record),
+        flush: true,
+      );
+      try {
+        if (afterCommit != null) await afterCommit();
+      } finally {
+        notifySiteFilesChanged();
+      }
+    });
   }
 
   /// 读取 intake.json（不存在或损坏时返回 null）。
@@ -1715,3 +1786,10 @@ class JarIntake {
     return sha256.convert(buffer.takeBytes()).toString();
   }
 }
+
+Future<String> _sourceSha256InBackground(String sourcePath, bool isJar) =>
+    Isolate.run(
+      () => isJar
+          ? JarIntake._fileSha256(File(sourcePath))
+          : JarIntake._directorySha256(Directory(sourcePath)),
+    );

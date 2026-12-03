@@ -494,27 +494,53 @@ void main() {
     expect(sync.toString(), isNot(contains(testCredential)));
   });
   test('revoke during pairing cannot publish a late session', () async {
-    f.delay = const Duration(milliseconds: 30);
-    final pairing = pair();
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-    sync.revokePairing(testDeviceUuid);
-    await expectLater(pairing, throwsA(isA<AppError>()));
-    expect(
-      sync.isPaired(deviceBase: f.base, targetUuid: testDeviceUuid),
-      isFalse,
-    );
+    final pin = await f.fingerprint();
+    final releasePairResponse = Completer<void>();
+    f.pairResponseGate = releasePairResponse.future;
+    var pairingCompleted = false;
+    final pairing = pair(pin: pin).whenComplete(() => pairingCompleted = true);
+    final rejected = expectLater(pairing, throwsA(isA<AppError>()));
+    try {
+      final request = await f.pairRequest.timeout(const Duration(seconds: 2));
+      expect(f.requests.map((r) => r.uri.path), ['/lan/info', '/lan/pair']);
+      expect(request.method, 'POST');
+      expect(request.body, testCode);
+      expect(pairingCompleted, isFalse);
+      sync.revokePairing(testDeviceUuid);
+      releasePairResponse.complete();
+      await rejected;
+      expect(
+        sync.isPaired(deviceBase: f.base, targetUuid: testDeviceUuid),
+        isFalse,
+      );
+    } finally {
+      if (!releasePairResponse.isCompleted) releasePairResponse.complete();
+    }
   });
 
   test('close during pairing cannot publish a late session', () async {
-    f.delay = const Duration(milliseconds: 30);
-    final pairing = pair();
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-    sync.close();
-    await expectLater(pairing, throwsA(isA<AppError>()));
-    expect(
-      sync.isPaired(deviceBase: f.base, targetUuid: testDeviceUuid),
-      isFalse,
-    );
+    final pin = await f.fingerprint();
+    final releasePairResponse = Completer<void>();
+    f.pairResponseGate = releasePairResponse.future;
+    var pairingCompleted = false;
+    final pairing = pair(pin: pin).whenComplete(() => pairingCompleted = true);
+    final rejected = expectLater(pairing, throwsA(isA<AppError>()));
+    try {
+      final request = await f.pairRequest.timeout(const Duration(seconds: 2));
+      expect(f.requests.map((r) => r.uri.path), ['/lan/info', '/lan/pair']);
+      expect(request.method, 'POST');
+      expect(request.body, testCode);
+      expect(pairingCompleted, isFalse);
+      sync.close();
+      releasePairResponse.complete();
+      await rejected;
+      expect(
+        sync.isPaired(deviceBase: f.base, targetUuid: testDeviceUuid),
+        isFalse,
+      );
+    } finally {
+      if (!releasePairResponse.isCompleted) releasePairResponse.complete();
+    }
   });
 
   test('session close clears and new client starts unpaired', () async {

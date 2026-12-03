@@ -1563,21 +1563,37 @@ class AppDatabase {
   /// 所以这里在精确查询落空后，用 `local|<origin>` 反解 origin 再查一次。
   /// 只对**本机源**这样做：桥接源多个配置共用一个设备 origin，按 origin 兜底
   /// 会把它们混成一个（那正是 `saveConfig` 注释里记过的坑）。
+  static const _configVersionColumns =
+      'id, name, origin, updated_at, content_hash, '
+      'content_type, repository_index, site_count, live_count, source_key, '
+      'bridge_device, bridge_interface_key, bridge_config_url, bridge_transport';
+
+  /// Validates a cached context without loading or decoding its configuration JSON.
+  String? configVersionBySourceKey(String sourceKey) {
+    final row = _configRowBySourceKey(sourceKey, _configVersionColumns);
+    return row == null ? null : jsonEncode(row.values.toList());
+  }
+
   ConfigRecord? configBySourceKey(String sourceKey) {
+    final row = _configRowBySourceKey(sourceKey, '*');
+    return row == null ? null : ConfigRecord.fromRow(row);
+  }
+
+  Row? _configRowBySourceKey(String sourceKey, String columns) {
     final key = sourceKey.trim();
     if (key.isEmpty) return null;
     final rows = _db.select(
-      'SELECT * FROM configs WHERE source_key = ? LIMIT 1;',
+      'SELECT $columns FROM configs WHERE source_key = ? LIMIT 1;',
       [key],
     );
-    if (rows.isNotEmpty) return ConfigRecord.fromRow(rows.first);
+    if (rows.isNotEmpty) return rows.first;
     final parsed = parseSourceKey(key);
     if (!parsed.isLocal) return null;
     final byOrigin = _db.select(
-      'SELECT * FROM configs WHERE origin = ? LIMIT 1;',
+      'SELECT $columns FROM configs WHERE origin = ? LIMIT 1;',
       [parsed.origin],
     );
-    return byOrigin.isEmpty ? null : ConfigRecord.fromRow(byOrigin.first);
+    return byOrigin.firstOrNull;
   }
 
   /// 站点状态：只保存 header 键名，不保存值（§16.3 敏感 Header 不明文入库）。
