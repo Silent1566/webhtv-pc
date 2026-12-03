@@ -25,6 +25,9 @@ class LanSyncFixture {
   final requests = <CapturedLanRequest>[];
   final Completer<CapturedLanRequest> _firstRequest = Completer();
   Future<CapturedLanRequest> get firstRequest => _firstRequest.future;
+  final Completer<CapturedLanRequest> _pairRequest = Completer();
+  Future<CapturedLanRequest> get pairRequest => _pairRequest.future;
+  Future<void>? pairResponseGate;
   String uuid = testDeviceUuid;
   String credential = testCredential;
   int infoStatus = 200;
@@ -52,23 +55,30 @@ class LanSyncFixture {
       if (!fixture._firstRequest.isCompleted) {
         fixture._firstRequest.complete(capture);
       }
+      if (r.uri.path == '/lan/pair') {
+        if (!fixture._pairRequest.isCompleted) {
+          fixture._pairRequest.complete(capture);
+        }
+        final gate = fixture.pairResponseGate;
+        if (gate != null) await gate;
+      }
       if (fixture.delay > Duration.zero) {
         await Future<void>.delayed(fixture.delay);
       }
-      if (fixture.redirect != null) {
-        r.response.statusCode = 307;
-        r.response.headers.set('location', fixture.redirect!);
-      } else if (r.uri.path == '/lan/info') {
-        r.response.statusCode = fixture.infoStatus;
-        r.response.write(fixture.uuid);
-      } else if (r.uri.path == '/lan/pair') {
-        r.response.statusCode = fixture.pairStatus;
-        r.response.write(fixture.credential);
-      } else {
-        r.response.statusCode = fixture.actionStatus;
-        r.response.write('OK applied=1 skipped=0 failed=0 total=1');
-      }
       try {
+        if (fixture.redirect != null) {
+          r.response.statusCode = 307;
+          r.response.headers.set('location', fixture.redirect!);
+        } else if (r.uri.path == '/lan/info') {
+          r.response.statusCode = fixture.infoStatus;
+          r.response.write(fixture.uuid);
+        } else if (r.uri.path == '/lan/pair') {
+          r.response.statusCode = fixture.pairStatus;
+          r.response.write(fixture.credential);
+        } else {
+          r.response.statusCode = fixture.actionStatus;
+          r.response.write('OK applied=1 skipped=0 failed=0 total=1');
+        }
         await r.response.close();
       } catch (_) {}
     });

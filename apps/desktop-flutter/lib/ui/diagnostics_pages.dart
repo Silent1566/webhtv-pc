@@ -213,12 +213,9 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
 
   @override
   Widget build(BuildContext context) {
-    final tmdb = state.tmdbConfig;
-    final sync = state.syncState;
-
     // 每个类别的正文都直接从字段/行开始：类别名已经在左栏（或顶部分类条）
     // 写过一次，正文再套一层同名 SettingsSection 只是把标题读两遍。
-    final preferences = Column(
+    Widget preferences() => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsNavRow(
@@ -320,7 +317,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
 
     // 「播放」= 看片时的行为。整类都是「一行入口」：原本就地摊在这里的
     // 屏显（7 个开关）已经进独立页，同屏不再有第二种行形态。
-    final playback = SettingsRowList(
+    Widget playback() => SettingsRowList(
       children: [
         SettingsNavRow(
           key: const ValueKey('settings-navigation-playback-open'),
@@ -406,7 +403,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
 
     // 「弹幕」= 显示参数 + 弹幕库，合并成一页（`DanmakuSettingsPage`）。
     // 这一类只有一行入口：设置项全部在明细页里，分类页不该再摊第二层。
-    final danmaku = SettingsRowList(
+    Widget danmaku() => SettingsRowList(
       children: [
         SettingsNavRow(
           key: const ValueKey('settings-danmaku-open'),
@@ -423,7 +420,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
 
     // 「站点与内容」= 站源、搜索顺序与站点请求链。成组开关进明细页，
     // 单个开关就地生效：一个开关再套一层页面只是多一次点击。
-    final sites = SettingsRowList(
+    Widget sites() => SettingsRowList(
       children: [
         SettingsNavRow(
           key: const ValueKey('settings-config-management-open'),
@@ -528,103 +525,108 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
 
     // 「连接与服务」= 需要外部账号或外部系统的部分；出站代理与 DoH 也在这一类：
     // 它们改的都是本站**发出**的请求，与站源无关。
-    final connections = SettingsRowList(
-      children: [
-        SettingsNavRow(
-          key: const ValueKey('settings-ai-open'),
-          icon: Icons.auto_awesome,
-          title: 'AI 助手',
-          subtitle: state.aiReady
-              ? '已启用（协议 ${state.aiConfig.protocol}）· 端点、密钥与提示词'
-              : '未配置：先填端点/密钥/模型；内容智能与阅读器共用这套配置',
-          subtitleKey: const ValueKey('settings-ai-summary'),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => AiSettingsPage(state: state),
+    Widget connections() {
+      final tmdb = state.tmdbConfig;
+      final sync = state.syncState;
+
+      return SettingsRowList(
+        children: [
+          SettingsNavRow(
+            key: const ValueKey('settings-ai-open'),
+            icon: Icons.auto_awesome,
+            title: 'AI 助手',
+            subtitle: state.aiReady
+                ? '已启用（协议 ${state.aiConfig.protocol}）· 端点、密钥与提示词'
+                : '未配置：先填端点/密钥/模型；内容智能与阅读器共用这套配置',
+            subtitleKey: const ValueKey('settings-ai-summary'),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AiSettingsPage(state: state),
+              ),
             ),
           ),
-        ),
-        // AI 迁移新增：内容智能 / 推荐 / 阅读器 / 唱声评分都在这一个页面里。
-        SettingsNavRow(
-          key: const ValueKey('settings-ai-business-open'),
-          icon: Icons.auto_awesome_outlined,
-          title: 'AI 业务与阅读器',
-          subtitle: '内容智能、推荐、阅读器与唱声评分（用「AI 助手」那套配置）',
-          onTap: () => openAiBusiness(context, state),
-        ),
-        SettingsNavRow(
-          key: const ValueKey('settings-tmdb-open'),
-          icon: Icons.movie_filter_outlined,
-          title: 'TMDB 凭据与站点规则',
-          subtitle: tmdb.isReady
-              ? '已启用（站点规则 ${tmdb.disabledSites.length} 条禁用'
-                    '${tmdb.enabledSites.isEmpty ? '' : '、${tmdb.enabledSites.length} 条启用'}）'
-              : '未配置：填写 API Key 或 Access Token 后启用',
-          subtitleKey: const ValueKey('settings-tmdb-summary'),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => TmdbSettingsPage(state: state),
+          // AI 迁移新增：内容智能 / 推荐 / 阅读器 / 唱声评分都在这一个页面里。
+          SettingsNavRow(
+            key: const ValueKey('settings-ai-business-open'),
+            icon: Icons.auto_awesome_outlined,
+            title: 'AI 业务与阅读器',
+            subtitle: '内容智能、推荐、阅读器与唱声评分（用「AI 助手」那套配置）',
+            onTap: () => openAiBusiness(context, state),
+          ),
+          SettingsNavRow(
+            key: const ValueKey('settings-tmdb-open'),
+            icon: Icons.movie_filter_outlined,
+            title: 'TMDB 凭据与站点规则',
+            subtitle: tmdb.isReady
+                ? '已启用（站点规则 ${tmdb.disabledSites.length} 条禁用'
+                      '${tmdb.enabledSites.isEmpty ? '' : '、${tmdb.enabledSites.length} 条启用'}）'
+                : '未配置：填写 API Key 或 Access Token 后启用',
+            subtitleKey: const ValueKey('settings-tmdb-summary'),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => TmdbSettingsPage(state: state),
+              ),
             ),
           ),
-        ),
-        // 元数据来源与 TMDB 凭据是两件事：前者管「用哪家、谁优先、聚合什么」，
-        // 后者只管 TMDB 自己的 Key 与站点规则。合并成一个条目会让用户找不到
-        // 「数据来源」这项设置（用户反馈 2026-11-18）。
-        SettingsNavRow(
-          key: const ValueKey('settings-meta-sources-open'),
-          icon: Icons.hub_outlined,
-          title: '元数据来源与优先级',
-          subtitle: state.externalMetaEnabled
-              ? 'TMDB / 豆瓣 / Bangumi / Wikidata / 爬虫源，逐字段设优先或聚合'
-              : '外部请求已关闭：仍按规则使用 TMDB 与爬虫源',
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => MetaSourcesPage(state: state),
+          // 元数据来源与 TMDB 凭据是两件事：前者管「用哪家、谁优先、聚合什么」，
+          // 后者只管 TMDB 自己的 Key 与站点规则。合并成一个条目会让用户找不到
+          // 「数据来源」这项设置（用户反馈 2026-11-18）。
+          SettingsNavRow(
+            key: const ValueKey('settings-meta-sources-open'),
+            icon: Icons.hub_outlined,
+            title: '元数据来源与优先级',
+            subtitle: state.externalMetaEnabled
+                ? 'TMDB / 豆瓣 / Bangumi / Wikidata / 爬虫源，逐字段设优先或聚合'
+                : '外部请求已关闭：仍按规则使用 TMDB 与爬虫源',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => MetaSourcesPage(state: state),
+              ),
             ),
           ),
-        ),
-        // 摘要必须基于**持久化**证据，不能只看 `sync.devices`。
-        //
-        // `sync.devices` 是**内存态**（本次会话探测到的设备），`load()` 只恢复
-        // `deviceHistory`/`peers`，从不恢复它。所以只看 `devices` 时，用户明明
-        // 接入过、重启后也自动恢复到了桥接配置，设置页却永远写「未接入」
-        // （用户反馈 2026-10-09：「重新打开后是自动接入了但是设置页面的状态
-        // 没有及时更新」——实测其 `settings.json` 里 `peers` 已有 1 台，
-        // 但 `devices` 为空）。
-        // 因此取三者地址的**并集**：本次探测 + 历史接入 + 已授权对端。
-        SettingsNavRow(
-          key: const ValueKey('settings-android-open'),
-          icon: Icons.android_outlined,
-          title: '安卓接入',
-          subtitle: _androidSummary(sync),
-          subtitleKey: const ValueKey('settings-android-summary'),
-          onTap: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(
-              builder: (_) => AndroidSettingsPage(state: state),
+          // 摘要必须基于**持久化**证据，不能只看 `sync.devices`。
+          //
+          // `sync.devices` 是**内存态**（本次会话探测到的设备），`load()` 只恢复
+          // `deviceHistory`/`peers`，从不恢复它。所以只看 `devices` 时，用户明明
+          // 接入过、重启后也自动恢复到了桥接配置，设置页却永远写「未接入」
+          // （用户反馈 2026-10-09：「重新打开后是自动接入了但是设置页面的状态
+          // 没有及时更新」——实测其 `settings.json` 里 `peers` 已有 1 台，
+          // 但 `devices` 为空）。
+          // 因此取三者地址的**并集**：本次探测 + 历史接入 + 已授权对端。
+          SettingsNavRow(
+            key: const ValueKey('settings-android-open'),
+            icon: Icons.android_outlined,
+            title: '安卓接入',
+            subtitle: _androidSummary(sync),
+            subtitleKey: const ValueKey('settings-android-summary'),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AndroidSettingsPage(state: state),
+              ),
             ),
           ),
-        ),
-        // 出站代理与 DoH 改的是本站**发出**的请求，与站源无关：原来埋在
-        // 「高级设置 → 网络」，与账号类入口分在两处，现在和它们同屏。
-        SettingsNavRow(
-          key: const ValueKey('settings-outbound-proxy-open'),
-          icon: Icons.hub_outlined,
-          title: '出站代理',
-          subtitle: _outboundProxySummary(),
-          onTap: () => _push(context, OutboundProxyPage(state: state)),
-        ),
-        SettingsNavRow(
-          key: const ValueKey('settings-doh-open'),
-          icon: Icons.dns_outlined,
-          title: '加密 DNS（DoH）',
-          subtitle: dohStatusText(state),
-          onTap: () => _push(context, DohSettingsPage(state: state)),
-        ),
-      ],
-    );
+          // 出站代理与 DoH 改的是本站**发出**的请求，与站源无关：原来埋在
+          // 「高级设置 → 网络」，与账号类入口分在两处，现在和它们同屏。
+          SettingsNavRow(
+            key: const ValueKey('settings-outbound-proxy-open'),
+            icon: Icons.hub_outlined,
+            title: '出站代理',
+            subtitle: _outboundProxySummary(),
+            onTap: () => _push(context, OutboundProxyPage(state: state)),
+          ),
+          SettingsNavRow(
+            key: const ValueKey('settings-doh-open'),
+            icon: Icons.dns_outlined,
+            title: '加密 DNS（DoH）',
+            subtitle: dohStatusText(state),
+            onTap: () => _push(context, DohSettingsPage(state: state)),
+          ),
+        ],
+      );
+    }
 
     // 「维护」= 本机运行、排查与一次性动作。长文本都进了「关于与数据」。
-    final maintenance = SettingsRowList(
+    Widget maintenance() => SettingsRowList(
       children: [
         SettingsNavRow(
           key: const ValueKey('settings-python-environment-open'),
@@ -710,7 +712,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
       ],
     );
 
-    final contents = <String, Widget>{
+    final contents = <String, Widget Function()>{
       SettingsCategory.preferences: preferences,
       SettingsCategory.playback: playback,
       SettingsCategory.danmaku: danmaku,
@@ -749,7 +751,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
                   // 只把**当前类别**放进树里：其余类别的内容不渲染，
                   // 于是「两列内容同时展开」这个旧形态在结构上不可能出现。
                   final body = _categoryContent(
-                    contents[_category]!,
+                    contents[_category]!(),
                     viewportBottom: widget.shellUnderlap
                         ? constraints.maxHeight - AppSpace.lg
                         : null,

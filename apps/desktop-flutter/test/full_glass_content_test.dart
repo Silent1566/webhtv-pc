@@ -583,7 +583,10 @@ void main() {
     expect(tester.getSize(hero).height, 800);
     _expectUnframed(find.byKey(const ValueKey('tmdb-detail-title')));
     await _capture(tester, root, 'detail');
-    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.drag(
+      find.descendant(of: find.byType(DetailPage), matching: find.byType(Scrollable)).first,
+      const Offset(0, -600),
+    );
     await tester.pumpAndSettle();
     await _capture(tester, root, 'detail-body');
     await tester.tap(find.byTooltip('返回').first);

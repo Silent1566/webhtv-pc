@@ -258,6 +258,9 @@ void main() {
       strip.onTap!(0, strip.cards.first);
       await pump(tester);
       expect(state.played, isEmpty);
+      tester.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
+      await tester.pump();
+      await reveal(tester, selectorFinder);
       final pendingSelector = tester.widget<TmdbLineSelector>(selectorFinder);
       expect(pendingSelector.selectedFlag, '自动匹配');
       expect(

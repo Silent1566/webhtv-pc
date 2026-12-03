@@ -734,12 +734,11 @@ void _shellTests() {
           }
           final homes = shell.homes;
           unpackRelease.complete();
-          for (var i = 0; i < 35 && !installed; i++) {
-            await tester.runAsync(() async {
-              await Future<void>.delayed(const Duration(milliseconds: 80));
-            });
-            await tester.pump();
-          }
+          await tester.runAsync(
+            () =>
+                shell.unpackSettled.future.timeout(const Duration(seconds: 30)),
+          );
+          await tester.pump();
           expect(installed, isTrue);
           expect(
             shell.homes,

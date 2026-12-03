@@ -107,14 +107,16 @@ class EpgService {
     if (!forceRefresh) {
       final cached = await _readCache(cacheFile);
       if (cached != null) {
-        final guide = _parse(cached, liveChannels, target, sourceName);
-        return EpgLoadResult(
-          guide: guide,
-          url: target,
-          fromCache: true,
-          latency: stopwatch.elapsed,
-          bytes: cached.length,
-        );
+        final guide = _parseCached(cached, liveChannels, target, sourceName);
+        if (guide != null) {
+          return EpgLoadResult(
+            guide: guide,
+            url: target,
+            fromCache: true,
+            latency: stopwatch.elapsed,
+            bytes: cached.length,
+          );
+        }
       }
     }
 
@@ -127,9 +129,17 @@ class EpgService {
         detail: redactUrl(target),
       );
     }
+    final EpgGuide guide;
+    try {
+      guide = _parse(raw, liveChannels, target, sourceName);
+    } on AppError catch (error) {
+      if (error.kind != AppErrorKind.epgEmpty || liveChannels.isEmpty) rethrow;
+      // 调用方无匹配频道时仍缓存有效原始节目，再保留本次映射错误。
+      _parse(raw, const [], target, sourceName);
+      await _writeCache(cacheFile, raw);
+      rethrow;
+    }
     await _writeCache(cacheFile, raw);
-    final decompressed = _decompressIfGzip(raw, target);
-    final guide = _parse(decompressed, liveChannels, target, sourceName);
     return EpgLoadResult(
       guide: guide,
       url: target,
@@ -158,13 +168,39 @@ class EpgService {
 
   // ------------------------------------------------------------------ 内部
 
+  EpgGuide? _parseCached(
+    Uint8List bytes,
+    List<LiveChannel> liveChannels,
+    String url,
+    String sourceName,
+  ) {
+    try {
+      return _parse(bytes, liveChannels, url, sourceName);
+    } on AppError catch (error) {
+      if (error.kind == AppErrorKind.epgDecode ||
+          error.kind == AppErrorKind.epgInvalid) {
+        return null;
+      }
+      if (error.kind != AppErrorKind.epgEmpty) rethrow;
+      if (liveChannels.isEmpty) return null;
+      // 频道未匹配不等于缓存损坏；空结果仅补验不带映射的原始节目。
+      try {
+        _parse(bytes, const [], url, sourceName);
+      } on AppError catch (rawError) {
+        if (rawError.kind == AppErrorKind.epgEmpty) return null;
+        rethrow;
+      }
+      rethrow;
+    }
+  }
+
   EpgGuide _parse(
     Uint8List bytes,
     List<LiveChannel> liveChannels,
     String url,
     String sourceName,
   ) {
-    final text = _decode(bytes, url);
+    final text = _decode(_decompressIfGzip(bytes, url), url);
     final guide = parseXmlTv(
       text,
       liveChannels: liveChannels,

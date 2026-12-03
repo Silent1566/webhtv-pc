@@ -928,10 +928,9 @@ void main() {
     await tmdb.ensureAllSeasonEpisodes(generation: tmdb.generation);
     await pumpDetail(tester, listState, _navVod());
 
-    final listStrip = find.byKey(
-      const ValueKey('tmdb-episode-strip-nav-nav-1'),
-    );
-    await _revealInViewport(tester, listStrip);
+    final listStrip = find.byKey(const ValueKey('$_navCardPrefix-strip'));
+    final firstCard = find.byKey(const ValueKey('$_navCardPrefix-0'));
+    await _revealInViewport(tester, firstCard);
     expect(listStrip, findsOneWidget, reason: '偏好为 list → 导航源卡片渲染列表条');
     expect(find.byKey(const ValueKey('$_navCardPrefix-grid')), findsNothing);
 

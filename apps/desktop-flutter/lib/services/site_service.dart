@@ -223,11 +223,15 @@ class SiteService {
     onStage?.call('runtime_resolve_start');
     // Registration/runtime changes may invalidate the earlier AppState preflight.
     // Recheck before synchronous materialization, without redoing JVM discovery.
+    onStage?.call('runtime_preflight_start');
     if (site.type == SiteType.spider) {
       await router.prepareAvailability([site], foreground: true);
     }
+    onStage?.call('runtime_preflight_end');
     checkCurrent();
+    onStage?.call('runtime_materialize_start');
     final runtime = router.runtimeFor(site);
+    onStage?.call('runtime_materialize_end');
     onStage?.call('runtime_resolve_end');
     return _call(site.key, HealthAction.detail, () {
       checkCurrent();

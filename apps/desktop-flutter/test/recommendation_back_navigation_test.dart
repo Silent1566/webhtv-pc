@@ -56,6 +56,9 @@ final _originVod = Vod(vodId: 'origin', vodName: '原作品');
 
 // Only the external site response is replaced; loadDetail/clearDetail stay real.
 class _DetailFixture implements SiteService {
+  _DetailFixture(this.router);
+  @override
+  final SpiderRouter router;
   Future<void>? delay;
 
   @override
@@ -203,7 +206,7 @@ class _BackState extends fixtures.SourceState {
         overrideDetail: false,
       );
 
-  final _service = _DetailFixture();
+  late final _service = _DetailFixture(fixtureRouter);
   int detailClears = 0;
 
   @override

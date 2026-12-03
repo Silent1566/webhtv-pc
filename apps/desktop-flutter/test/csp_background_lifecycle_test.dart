@@ -225,10 +225,13 @@ void main() {
       );
       state.probeConfig = oldConfig;
       final result = Completer<CspProbeReport>();
-      state.debugCspProvisionOverride = (config, {onProgress, onEntry}) =>
-          result.future;
+      final started = Completer<void>();
+      state.debugCspProvisionOverride = (config, {onProgress, onEntry}) {
+        started.complete();
+        return result.future;
+      };
       final pending = state.provisionCspJarsQuietly(oldConfig);
-      await Future<void>.delayed(Duration.zero);
+      await started.future;
       expect(state.debugProvisioningSiteKeys, {'old'});
       state.probeConfig = null;
       expect(

@@ -34,6 +34,7 @@ import '../core/resume_matching.dart';
 import '../core/resume_migration.dart';
 import '../services/proxy_server.dart';
 import '../services/site_service.dart';
+import '../services/detail_entry_trace.dart';
 import '../services/storage.dart';
 import '../state/app_state.dart';
 import '../state/playback_source_context.dart';
@@ -57,48 +58,69 @@ Future<void> openHistoryFromOtherSource(
   /// `null` = 依用户设置（历史页的整卡点击就是这个语义）。首页的「查看详情」
   /// 按钮必须传 `false`：按钮上写着详情，点下去却起播，是标签在骗人。
   bool? wantsPlayOverride,
+  DetailEntryTrace? entryTrace,
 }) async {
   // 用户设定：点历史是进详情还是直接播。原来源与当前源**同一套语义**。
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
   final wantsPlay =
       wantsPlayOverride ??
       (state.historyClickAction == UiHistoryClickAction.play);
-  final needsPreparation =
-      wantsPlay ||
-      state.playbackContextFor(item.sourceKey)?.siteByKey(item.siteKey) == null;
-  final feedback = needsPreparation
-      ? AsyncActionFeedback.begin(context, '正在准备续播：${item.vodName}')
-      : null;
-  if (needsPreparation && feedback == null) return;
+  final trace = wantsPlay
+      ? null
+      : entryTrace ?? DetailEntryTrace.start(state.log);
   try {
-    // ── 第一步：原配置优先 ──
-    final fallbackReason = await _tryOriginalSource(
-      context,
-      state,
-      item,
-      wantsPlay: wantsPlay,
-      feedback: feedback,
-    );
-    if (!context.mounted || (feedback != null && !feedback.isCurrent)) return;
-    if (fallbackReason == null) return;
+    final detailContext = wantsPlay
+        ? null
+        : trace!.lookup(
+            () => state.playbackContextFor(item.sourceKey),
+            crossSource: true,
+          );
+    final detailSite = detailContext?.siteByKey(item.siteKey);
+    trace?.sourceReady(found: detailSite != null);
+    final needsPreparation = wantsPlay || detailSite == null;
+    final feedback = needsPreparation
+        ? AsyncActionFeedback.begin(context, '正在准备续播：${item.vodName}')
+        : null;
+    if (needsPreparation && feedback == null) return;
+    try {
+      // ── 第一步：原配置优先 ──
+      final fallbackReason = await _tryOriginalSource(
+        context,
+        state,
+        item,
+        wantsPlay: wantsPlay,
+        feedback: feedback,
+        detailContext: detailContext,
+        entryTrace: trace,
+      );
+      if (!context.mounted ||
+          (feedback != null && !feedback.isCurrent) ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      if (fallbackReason == null) return;
 
-    // ── 第二步：原配置不可用 → 提示原因，再走既有的当前源匹配 ──
-    // 连当前配置都没有时没有可匹配的站点；「看详情」仍按导航详情打开，
-    // 与当前站点缺失时的兜底一致（起播仍只能提示，不能伪造播放源）。
-    if (!wantsPlay && (state.effectiveConfig?.sites.isEmpty ?? true)) {
-      await _openMissingSiteDetail(context, state, item);
-      return;
-    }
-    _toast(context, '$fallbackReason，改为在当前播放源中匹配');
-    await _matchInCurrentSource(context, state, item, feedback!);
-  } catch (error) {
-    if (context.mounted && feedback?.isCurrent == true) {
-      feedback!.dismiss();
-      final message = error is AppError ? error.userMessage : '$error';
-      _toast(context, '自动匹配失败：$message', kind: ToastKind.error);
+      // ── 第二步：原配置不可用 → 提示原因，再走既有的当前源匹配 ──
+      // 连当前配置都没有时没有可匹配的站点；「看详情」仍按导航详情打开，
+      // 与当前站点缺失时的兜底一致（起播仍只能提示，不能伪造播放源）。
+      if (!wantsPlay && (state.effectiveConfig?.sites.isEmpty ?? true)) {
+        await _openMissingSiteDetail(context, state, item, entryTrace: trace);
+        return;
+      }
+      trace?.finish('fallback');
+      _toast(context, '$fallbackReason，改为在当前播放源中匹配');
+      await _matchInCurrentSource(context, state, item, feedback!);
+    } catch (error) {
+      if (context.mounted && feedback?.isCurrent == true) {
+        feedback!.dismiss();
+        final message = error is AppError ? error.userMessage : '$error';
+        _toast(context, '自动匹配失败：$message', kind: ToastKind.error);
+      }
+    } finally {
+      feedback?.close();
     }
   } finally {
-    feedback?.close();
+    trace?.finish('action_end');
   }
 }
 
@@ -112,8 +134,12 @@ Future<String?> _tryOriginalSource(
   PlaybackHistory item, {
   required bool wantsPlay,
   required AsyncActionFeedback? feedback,
+  required PlaybackSourceContext? detailContext,
+  DetailEntryTrace? entryTrace,
 }) async {
-  final sourceContext = state.playbackContextFor(item.sourceKey);
+  final sourceContext = wantsPlay
+      ? state.playbackContextFor(item.sourceKey)
+      : detailContext;
   if (sourceContext == null) {
     return '原播放源「${_sourceNameOf(state, item)}」已删除或无法读取';
   }
@@ -123,7 +149,17 @@ Future<String?> _tryOriginalSource(
   }
 
   if (!wantsPlay) {
-    await _openDetailFromSource(context, state, item, sourceContext, site);
+    if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
+      return null;
+    }
+    await _openDetailFromSource(
+      context,
+      state,
+      item,
+      sourceContext,
+      site,
+      entryTrace: entryTrace,
+    );
     return null;
   }
 
@@ -205,8 +241,10 @@ Future<void> _openDetailFromSource(
   AppState state,
   PlaybackHistory item,
   PlaybackSourceContext sourceContext,
-  Site site,
-) async {
+  Site site, {
+  DetailEntryTrace? entryTrace,
+}) async {
+  entryTrace?.routePushed();
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
@@ -217,6 +255,7 @@ Future<void> _openDetailFromSource(
         resumeSeed: resumeSeedOf(item),
         sourceContext: sourceContext,
         sourceSiteKey: site.key,
+        entryTrace: entryTrace,
       ),
     ),
   );
@@ -229,12 +268,15 @@ Future<void> _openDetailFromSource(
 Future<void> _openMissingSiteDetail(
   BuildContext context,
   AppState state,
-  PlaybackHistory item,
-) async {
+  PlaybackHistory item, {
+  DetailEntryTrace? entryTrace,
+}) async {
+  entryTrace?.routePushed();
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
         state: state,
+        entryTrace: entryTrace,
         vod: Vod(
           vodId: '',
           vodName: item.vodName,
