@@ -20,6 +20,10 @@ library;
 
 import 'dart:async';
 
+import '../core/navigation_playback_target.dart';
+import '../core/resume_matching.dart';
+import '../core/site_group.dart';
+
 import 'package:flutter/material.dart';
 
 import '../core/history_view.dart';
@@ -57,11 +61,15 @@ class SearchPage extends StatefulWidget {
     this.resumeSeed,
     this.useExistingResults = false,
     this.shellUnderlap = false,
+    this.navigationSearchSnapshot,
+    this.navigationTarget,
   });
 
   final AppState state;
   final bool useExistingResults;
   final bool shellUnderlap;
+  final NavigationPlaybackSearchSnapshot? navigationSearchSnapshot;
+  final NavigationPlaybackTarget? navigationTarget;
 
   /// 预填关键词（纯 TMDB 详情页「搜索站源」入口带入标题，`04` §6.2）。
   final String? initialKeyword;
@@ -178,7 +186,70 @@ class _SearchPageState extends State<SearchPage> {
 
   AppState get _state => widget.state;
 
-  MultiSiteSearchOutcome? get _outcome => _state.activeSearch;
+  bool _submittedInitialSearch = false;
+
+  MultiSiteSearchOutcome? get _outcome {
+    final active = _state.activeSearch;
+    final snapshot = widget.navigationSearchSnapshot;
+    final text = _controller.text.trim();
+    if (snapshot == null ||
+        _scopeScoped ||
+        !_state.acceptsNavigationSearchSnapshot(text, snapshot)) {
+      return widget.navigationTarget == null || active?.keyword == text
+          ? active
+          : null;
+    }
+    final current = active?.keyword == text && active?.scoped == false
+        ? active
+        : null;
+    final entries = <SiteSearchEntry>[
+      for (final item in current?.results ?? const <SiteSearchEntry>[])
+        _mergeSeed(item, snapshot.results[item.siteKey]),
+    ];
+    final present = {for (final item in entries) item.siteKey};
+    for (final item in _state.searchSiteItems) {
+      final site = item.site;
+      final seed = snapshot.results[site.key];
+      if (seed == null ||
+          seed.list.isEmpty ||
+          present.contains(site.key) ||
+          !item.canSearch) {
+        continue;
+      }
+      entries.add(
+        SiteSearchEntry(
+          siteKey: site.key,
+          siteName: site.name,
+          groups: siteGroupsOf(
+            site.name,
+            rules: _state.siteGroupSettings.enabledRules,
+          ),
+          result: seed,
+        ),
+      );
+    }
+    return MultiSiteSearchOutcome(
+        runId: current?.runId ?? 0,
+        keyword: text,
+        results: entries,
+        totalSites: current?.totalSites ?? entries.length,
+        skippedUnsupported: current?.skippedUnsupported ?? 0,
+        skippedNotSearchable: current?.skippedNotSearchable ?? 0,
+      )
+      ..finished = current?.finished ?? false
+      ..cancelled = current?.cancelled ?? false
+      ..totalElapsed = current?.totalElapsed ?? Duration.zero;
+  }
+
+  SiteSearchEntry _mergeSeed(SiteSearchEntry entry, SiteResult? seed) {
+    if (seed == null || seed.list.isEmpty) return entry;
+    final result = entry.result ?? seed;
+    final byId = <String, Vod>{
+      for (final vod in seed.list) vod.vodId: vod,
+      for (final vod in result.list) vod.vodId: vod,
+    };
+    return entry.copyWith(result: result.copyWith(list: byId.values.toList()));
+  }
 
   // ---------------------------------------------------------------------------
   // 输入、联想、提交
@@ -248,7 +319,18 @@ class _SearchPageState extends State<SearchPage> {
       _suggestions = null;
       _filterGroup = '';
     });
-    await _state.searchAll(text, siteKey: _scopeSiteKey, group: _scopeGroup);
+    final snapshot = widget.navigationSearchSnapshot;
+    final reuse =
+        !_submittedInitialSearch &&
+        !_scopeScoped &&
+        snapshot != null &&
+        _state.acceptsNavigationSearchSnapshot(text, snapshot);
+    _submittedInitialSearch = true;
+    if (reuse) {
+      await _state.searchNavigationFallback(text, snapshot);
+    } else {
+      await _state.searchAll(text, siteKey: _scopeSiteKey, group: _scopeGroup);
+    }
   }
 
   /// 搜索页回到「未搜索」状态：清空输入 → 收起联想 → 丢掉结果。
@@ -390,15 +472,28 @@ class _SearchPageState extends State<SearchPage> {
         .map((item) => item.site)
         .firstOrNull;
     if (site == null) return;
-    // 先切站点：详情与播放解析都依赖「当前站点」，否则会串到别的站点去取详情。
-    await _state.selectSite(site);
+    final target = widget.navigationTarget;
+    final matchingTarget =
+        target != null &&
+            navigationTitleConfidence(target, vod) !=
+                MatchConfidence.rejected &&
+            TmdbCacheKey.normalizeSourceTitle(target.vod.vodName) ==
+                TmdbCacheKey.normalizeSourceTitle(vod.vodName)
+        ? target
+        : null;
+    if (target == null) await _state.selectSite(site);
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         // 续播上下文原样带下去：没有它，从「未找到可可靠续播的播放源」
         // 走全局搜索选中的结果会从头播（`design/05` §7.4）。
-        builder: (_) =>
-            DetailPage(state: _state, vod: vod, resumeSeed: widget.resumeSeed),
+        builder: (_) => DetailPage(
+          state: _state,
+          vod: vod,
+          resumeSeed: target == null ? widget.resumeSeed : null,
+          navigationTarget: matchingTarget,
+          siteOverride: target == null ? null : site,
+        ),
       ),
     );
   }

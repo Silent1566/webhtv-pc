@@ -1,4 +1,4 @@
-/// `settings.json` 的**共享原子写盘**（修复两个写盘者互相破坏的缺陷）。
+/// `settings.json` 的**共享同步替换写盘**（保留替换失败前的旧文件）。
 ///
 /// ## 为什么需要这个文件
 ///
@@ -10,9 +10,10 @@
 /// | `SyncState`（`lib/state/sync_state.dart`） | `sync` |
 /// | `AiConfigStore` | `ai` |
 /// | `TmdbConfigStore` | `tmdb` |
+/// | 应用更新偏好 | `update` |
 ///
-/// 两者原先都用 `'$path.tmp'` 这**同一个**临时文件名，流程都是
-/// 「写 tmp → 删旧 → rename」。并发时会出三类破坏（前两类已实测复现）：
+/// `UiPreferencesStore` 与 `SyncState` 原先都用 `'$path.tmp'` 这**同一个**临时文件名，
+/// 流程都是「写 tmp → 删旧 → rename」。并发时会出三类破坏（前两类已实测复现）：
 ///
 /// 1. **整个文件消失 / 写盘抛错**：A 删旧 + rename 出文件后，B 的 `delete()`
 ///    把 A 刚 rename 出来的文件删掉；或 B 的 `rename` 撞上已被 A rename 走的
@@ -24,10 +25,11 @@
 ///
 /// ## 修法：把临界区做成**同步**的
 ///
-/// 关键洞察：Dart 是单线程的，**没有 `await` 的代码段不会被打断**。
-/// 所以只要「读 → 改 → 写 tmp → rename」之间**一个 `await` 都没有**，
-/// 两个写盘者就不可能交错——第 1/2/3 类问题同时消失，不需要锁、不需要
-/// 跨写盘者协调。
+/// 同一 isolate 内，**没有 `await` 的代码段不会被其他事件回调打断**。
+/// 所以「读 → 改 → 写 tmp → rename」之间**一个 `await` 都没有**，且
+/// `mutate` 只改自己的段、不重入写盘时，各写盘者的事件回调就不会交错。
+/// tmp 与目标位于同一目录；直接用 `File.renameSync` 替换现有文件，
+/// 不预先删除目标。替换失败时保留旧文件，下一次尝试重新读取当前 root。
 ///
 /// 这比「引入全局异步锁」更可靠：
 /// - 异步锁（`Future` 链 / `Completer`）会把回调调度到**创建该 Future 的
@@ -36,13 +38,13 @@
 /// - 同步临界区没有 zone 问题，且**确定性**：不存在「时序刚好才复现」。
 ///
 /// 代价是临界区内阻塞事件循环。这里可以接受：`settings.json` 只有几 KB，
-/// 同步读写是微秒级；而丢用户设置是不可接受的。
+/// 不需要为此打开异步临界区；而丢用户设置是不可接受的。
 ///
 /// ## 为什么保留独占临时名
 ///
-/// 同步临界区已经保证了同进程内不交错，但**别的进程**（例如用户同时开了
-/// 两个实例）仍可能碰同一个 tmp。独占名让这种跨进程碰撞的概率降到极低，
-/// 且不会让两个写盘者互相覆盖。
+/// 临时名按写盘者区分，避免不同写盘者共用 tmp；它不是每次调用唯一的名字。
+/// 同步临界区只协调同一 isolate，不保证跨 isolate / 跨进程的读改写互斥；
+/// 同一写盘者的多个进程仍可能碰同一个 tmp。
 library;
 
 import 'dart:convert';
@@ -106,8 +108,8 @@ Map<String, Object?> readSettingsRootSync(String path) {
   return <String, Object?>{};
 }
 
-/// 原子写盘（**同步临界区**）：读回 → 交给 [mutate] 改**自己那一段** →
-/// 写独占 tmp → rename。
+/// 替换写盘（**同步临界区**）：读回 → 交给 [mutate] 改**自己那一段** →
+/// 写独占 tmp → rename 替换；替换失败不删除旧目标。
 ///
 /// [mutate] 收到完整 `root`，只应修改自己负责的键；返回 `false` 表示
 /// 「本次无需写盘」（例如值没变），此时不触碰文件。
@@ -116,8 +118,7 @@ Map<String, Object?> readSettingsRootSync(String path) {
 /// 临界区就被打开，丢更新会回来。这是本函数存在的全部意义。
 ///
 /// 失败（含重试耗尽）返回 [SettingsWriteResult.ok] 为 false，**不抛异常**：
-/// 两个调用点都在 fire-and-forget 路径上（`unawaited(_persist())`），
-/// 抛出去只会变成未捕获异常。
+/// 调用方可按自己的口径记日志；fire-and-forget 路径不应收到未捕获异常。
 SettingsWriteResult writeSettingsSectionSync({
   required String path,
   required SettingsWriter writer,
@@ -142,12 +143,11 @@ SettingsWriteResult writeSettingsSectionSync({
         const JsonEncoder.withIndent('  ').convert(root),
         flush: true,
       );
-      if (file.existsSync()) file.deleteSync();
       temporary.renameSync(path);
       return const SettingsWriteResult(ok: true);
     } on FileSystemException catch (error) {
       lastError = error;
-      // Windows 上 delete/rename 可能被**别的进程**短暂占用（errno 32）。
+      // Windows 上 rename 可能被**别的进程**短暂占用（errno 32）。
       // 同步阻塞几毫秒再试：占用通常是毫秒级的，而失败会让用户丢掉这次设置。
       sleep(Duration(milliseconds: 10 * (attempt + 1)));
     } on Object catch (error) {
@@ -156,7 +156,7 @@ SettingsWriteResult writeSettingsSectionSync({
     }
   }
 
-  // 兜底清理：留下 tmp 会让下次写盘读到半成品。
+  // 只清理本写盘者的 tmp；不删除目标文件或其他写盘者的临时文件。
   try {
     if (temporary.existsSync()) temporary.deleteSync();
   } on Object {

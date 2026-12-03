@@ -14,6 +14,7 @@ import 'support/test_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/search_site_scope.dart';
@@ -404,6 +405,13 @@ void main() {
     addTearDown(() => deleteTempDirBestEffortSync(dir));
     addTearDown(state.dispose);
     await tester.runAsync(state.bootstrap);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
+      ),
+    );
     final key = GlobalKey();
     final base = buildAppTheme(Brightness.dark);
     await tester.pumpWidget(

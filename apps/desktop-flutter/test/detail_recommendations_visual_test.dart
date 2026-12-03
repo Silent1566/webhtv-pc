@@ -20,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/temp_dirs.dart';
 import 'support/test_fonts.dart';
+
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/protocol.dart';
@@ -182,11 +183,11 @@ Finder _fallbackCards() => find.byWidgetPredicate(
 );
 
 void main() {
-
   setUpAll(() async {
     // 跨平台：字体路径按平台探测，缺失则跳过（见 test/support/test_fonts.dart）。
     await loadFixtureFonts();
-  });  const pagingPhase = String.fromEnvironment('PAGING_CAPTURE_PHASE');
+  });
+  const pagingPhase = String.fromEnvironment('PAGING_CAPTURE_PHASE');
   for (final width in [1280.0, 420.0]) {
     testWidgets('horizontal paging capture $width', (tester) async {
       tester.view.physicalSize = Size(width, 1100);
@@ -477,6 +478,7 @@ void main() {
     );
     addTearDown(state.dispose);
     await tester.runAsync(state.bootstrap);
+    await tester.runAsync(() => loadFixtureFonts(cjkFamily: 'Roboto'));
     final capture = GlobalKey();
     final base = buildAppTheme(Brightness.dark);
     await tester.pumpWidget(
@@ -520,15 +522,41 @@ void main() {
     final cardRect = tester.getRect(cards.first);
     expect(cardRect.top, greaterThanOrEqualTo(0));
     expect(cardRect.bottom, lessThanOrEqualTo(800));
-    // 动作名只出现在卡片的 Tooltip 上（不是可见文本）：截图上的「换源播放」
-    // 属于悬停提示，这里按 widget 断言它确实接的是换源而不是播放。
+    // 默认卡片是显式点播入口，进入详情本身不触发播放。
     expect(
       find.byWidgetPredicate(
         (widget) =>
-            widget is Tooltip && (widget.message ?? '').startsWith('换源播放'),
+            widget is Tooltip && (widget.message ?? '').startsWith('播放（自动换源）'),
       ),
       findsNWidgets(2),
-      reason: '卡片是换源入口，不是播放入口',
+      reason: '默认卡片动作按当前自动匹配规则点播',
     );
+    final selector = tester.widget<TmdbLineSelector>(
+      find.byType(TmdbLineSelector),
+    );
+    expect(selector.lines.map((line) => line.flag), ['自动匹配']);
+    expect(selector.selectedFlag, '自动匹配');
+    expect(selector.lines.single.episodes, isEmpty);
+    const captureAfter = bool.fromEnvironment(
+      'NAVIGATION_FALLBACK_CAPTURE_AFTER',
+    );
+    if (captureAfter) {
+      await tester.pumpAndSettle();
+      final boundary =
+          capture.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: 1);
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          final file = File(
+            '../../.tools/navigation-fallback-default-line-after.png',
+          );
+          await file.parent.create(recursive: true);
+          await file.writeAsBytes(bytes!.buffer.asUint8List());
+        } finally {
+          image.dispose();
+        }
+      });
+    }
   });
 }

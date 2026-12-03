@@ -41,6 +41,7 @@ import 'source_field.dart';
 import 'spider_page.dart';
 import 'subtitle_settings_page.dart';
 import 'settings_detail_pages.dart';
+import 'navigation_playback_settings_page.dart';
 import 'settings_layout.dart';
 import 'site_self_check_panel.dart';
 import '../services/site_self_check_store.dart';
@@ -321,6 +322,14 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
     // 屏显（7 个开关）已经进独立页，同屏不再有第二种行形态。
     final playback = SettingsRowList(
       children: [
+        SettingsNavRow(
+          key: const ValueKey('settings-navigation-playback-open'),
+          icon: Icons.swap_horiz,
+          title: '导航站播放与自动换源',
+          subtitle: navigationPlaybackSummary(state),
+          onTap: () =>
+              _push(context, NavigationPlaybackSettingsPage(state: state)),
+        ),
         SettingsNavRow(
           key: const ValueKey('settings-player-buttons'),
           icon: Icons.view_week_outlined,
