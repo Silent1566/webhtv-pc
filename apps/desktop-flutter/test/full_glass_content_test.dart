@@ -23,7 +23,6 @@ import 'package:webhtv_pc/services/external_meta_service.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/ui/ai_content/ai_recommendation_section.dart';
-import 'package:webhtv_pc/ui/tmdb_detail_page.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/push_parser.dart';
 import 'package:webhtv_pc/core/home_feed.dart';
@@ -627,6 +626,12 @@ void main() {
     final vod = rich.vod;
     await tester.runAsync(() async {
       await rich.bootstrap();
+      expect(
+        await rich.saveTmdbConfig(
+          const TmdbConfig(apiKey: 'fixture', apiBase: 'https://fixture.test'),
+        ),
+        isTrue,
+      );
       rich.seedDetailForTest(vod: vod);
       await rich.tmdb.loadForVod(vod, siteKey: '');
     });
@@ -710,6 +715,8 @@ void main() {
       await settleArt(tester);
       await reveal('tmdb-line-selector');
       expect(key('tmdb-line-高清线路'), findsOneWidget);
+      expect(rich.tmdb.hasMatch, isTrue);
+      expect(rich.tmdb.phase.name, 'ready', reason: '${rich.tmdb.error}');
       await reveal('tmdb-status-matched', .15);
       await _capture(tester, root, 'detail-sections-status-lines');
       await reveal('tmdb-section-videos');
@@ -743,7 +750,7 @@ void main() {
       await _capture(tester, root, 'recommendation-insets-source');
       expectRecommendationInsets();
 
-      // Cast -> person work opens the production pure TMDB route.
+      // Cast -> person work opens the production navigation-detail route.
       await reveal('tmdb-person-8', .45);
       await tester.tap(key('tmdb-person-8'));
       await tester.pumpAndSettle();
@@ -762,9 +769,13 @@ void main() {
       await reveal('tmdb-person-work-movie:94', .45);
       await tester.tap(key('tmdb-person-work-movie:94'));
       await tester.pumpAndSettle();
+      final workPage = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(workPage.vod.vodId, isEmpty);
+      expect(workPage.vod.extra['tmdb_id'], 94);
+      expect(rich.tmdb.identity?.tmdbId, 94);
       await reveal('tmdb-section-videos');
       await finishAiRow();
-      final fallbackPanes = bodyPaneCount(find.byType(TmdbDetailPage));
+      final fallbackPanes = bodyPaneCount(find.byType(DetailPage));
       await reveal('recommendation-heading-ai', .1);
       await _capture(tester, root, 'detail-sections-tmdb');
       await reveal('recommendation-heading-douban', .02);
@@ -793,7 +804,7 @@ void main() {
       expect(
         [sourcePanes, personPanes, fallbackPanes],
         [0, 0, 0],
-        reason: 'Source, person and pure TMDB bodies must not have GlassPane with overlays closed',
+        reason: 'Source, person and navigation-detail bodies must not have GlassPane with overlays closed',
       );
     } finally {
       debugNetworkImageHttpClientProvider = null;
@@ -1508,6 +1519,8 @@ class _RichDetailState extends AppState {
                   ],
                 },
               },
+              '/3/movie/42' => _detail(42, '远岸之光', art),
+              '/3/movie/42/videos' => _videos,
               '/3/movie/94' => _detail(94, '回到海边', art),
               '/3/movie/94/videos' => _videos,
               _ => {'results': []},
