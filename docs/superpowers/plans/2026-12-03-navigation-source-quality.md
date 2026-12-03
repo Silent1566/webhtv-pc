@@ -77,8 +77,9 @@ Files: lib/ui/navigation_playback_settings_page.dart, lib/services/ui_preference
 - [x] Executed the complete formal Flutter inventory (749 files): main partition 747 files reported 10733 passed / 53 configured skips / 10 failures; two complete detail files independently passed 45. All ten main failures were obsolete default-mode assertions in three files: preserved the manual-navigation suite by explicitly selecting legacy mode (12 passed), and verified click-only default-line/background-search semantics in the other two files (27 passed). No formal tests omitted; ignored local audit files remain untouched.
 - [x] Lead accepted final detail diff and 1280×800 dark After screenshot for the additive default line (no reliable Before), independently ran both full detail files (45 passed) and strict lib/test analysis (No issues found). Test-generated changes to 19 preexisting tracked screenshot fixtures restored without committing them.
 - [x] Final Lead rerun of every modified test file: 317 passed, exit0 (.tools/navigation-delivery-scoped-tests.log); strict lib/test analysis No issues found and all 11 path-isolation tests passed.
-- [ ] Commit and integrate current origin/beta; verify the merged tree before pushing.
-- [ ] Verify merged result, push Chinese PR, and accept related Windows/Linux CI results.
+- [x] Feature commit 9c98f57; merged latest origin/beta (35bdfba) without conflicts into b1f2813. Existing beta long-review/backdrop changes preserved; no workflow changes or generated artifacts in the PR delta.
+- [x] Merged-tree Lead acceptance: 418 regression tests passed / 1 configured skip; strict lib/test analysis No issues found; all 199 contract tests passed with 33 configured skips, exit0. Logs: .tools/navigation-merged-tests.log, .tools/navigation-merged-analyze.log, .tools/navigation-merged-contract-tests.log.
+- [ ] Push Chinese PR targeting beta and accept related Windows/Linux CI results; no direct PR merge or release.
 
 ## Verification commands
 
