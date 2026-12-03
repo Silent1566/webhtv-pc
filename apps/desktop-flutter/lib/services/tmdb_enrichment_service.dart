@@ -14,6 +14,7 @@
 /// 因此本服务返回新对象而不是就地修改。
 library;
 
+import '../core/episode_aggregation.dart' show metadataEpisodeNumber;
 import '../core/protocol.dart';
 import '../core/tmdb_config.dart';
 import '../core/tmdb_identity.dart';
@@ -328,10 +329,6 @@ class TmdbEnrichmentService {
     }
 
     // 4. 集号对齐（`02` §9.3）
-    final usePosition = shouldUseEpisodePosition(
-      line.episodes.map((e) => e.name).toList(),
-      request.tmdbEpisodes,
-    );
     final byNumber = <int, TmdbEpisode>{
       for (final episode in request.tmdbEpisodes) episode.number: episode,
     };
@@ -339,14 +336,9 @@ class TmdbEnrichmentService {
     var changed = false;
     var applied = 0;
     final episodes = <VodEpisode>[];
-    for (var index = 0; index < line.episodes.length; index++) {
-      final source = line.episodes[index];
-      final number = resolveEpisodeNumber(
-        episodeName: source.name,
-        position: index,
-        usePosition: usePosition,
-      );
-      final metadata = byNumber[number];
+    for (final source in line.episodes) {
+      final number = metadataEpisodeNumber(source.name);
+      final metadata = number > 0 ? byNumber[number] : null;
       if (metadata == null) {
         episodes.add(source);
         continue;
@@ -404,7 +396,8 @@ class TmdbEnrichmentService {
       };
       for (var index = start; index <= end; index++) {
         final source = episodes[index];
-        // 段内按相对位置映射到 TMDB 集号
+        if (metadataEpisodeNumber(source.name) <= 0) continue;
+        // 已验证的分段内映射到 TMDB 集号
         final relative = index - start;
         final tmdbNumber = segment.tmdbEpisodeStartNumber + relative;
         final meta = byNumber[tmdbNumber];
@@ -465,48 +458,6 @@ class TmdbEnrichmentService {
 String sourceAwareTitle(String sourceTitle, TmdbItem item, String tmdbTitle) {
   if (item.isTv && sourceSeasonNumber(sourceTitle) >= 0) return sourceTitle;
   return tmdbTitle;
-}
-
-/// `shouldUseEpisodePosition`（`02` §9.3）：
-/// 来源集号存在重复、缺失或越界时按原始顺序对齐；否则按集号对齐。
-bool shouldUseEpisodePosition(
-  List<String> sourceEpisodeNames,
-  List<TmdbEpisode> tmdbEpisodes,
-) {
-  if (sourceEpisodeNames.isEmpty || tmdbEpisodes.isEmpty) return true;
-  final numbers = <int>[];
-  for (final name in sourceEpisodeNames) {
-    numbers.add(episodeNumberFromName(name));
-  }
-  // 任一集号缺失 → 按位
-  if (numbers.any((n) => n <= 0)) return true;
-  // 有重复 → 按位
-  if (numbers.toSet().length != numbers.length) return true;
-  // 越界 → 按位
-  final maxTmdb = tmdbEpisodes
-      .map((e) => e.number)
-      .fold<int>(0, (a, b) => a > b ? a : b);
-  if (numbers.any((n) => n > maxTmdb)) return true;
-  return false;
-}
-
-/// `resolveEpisodeNumber`（`02` §9.3）：取 TMDB 集号。
-///
-/// 对齐上游 `EpisodeSeasonPolicy.linearEpisodeNumber`：**源集名能解析出集号就
-/// 保留它**，只有解析不出时才回退到列表位置（`position + 1`）。反过来做会让
-/// 文件名里的明确集号被列表顺序覆盖——例如 `第13集` 排在 11 位就成了 E13→E11，
-/// 元数据整体错位。
-///
-/// `usePosition` 只决定「源集号缺失时是否允许按位置回退」，不再覆盖源集号。
-int resolveEpisodeNumber({
-  required String episodeName,
-  required int position,
-  required bool usePosition,
-}) {
-  final sourceNumber = episodeNumberFromName(episodeName);
-  if (sourceNumber > 0) return sourceNumber;
-  if (!usePosition) return -1;
-  return position >= 0 ? position + 1 : -1;
 }
 
 /// 从剧集名解析集号（`01` §3.5 的集数形态）。无法解析返回 `-1`。

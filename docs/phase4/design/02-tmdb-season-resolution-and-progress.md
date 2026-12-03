@@ -652,12 +652,13 @@ sourceSeason <  0 → []          // PC 端不返回 [1, 0] 兜底
 
 ### 9.3 集号对齐
 
-```text
-shouldUseEpisodePosition(sourceEpisodes, tmdbEpisodes)
-  = 来源集号存在重复、缺失或越界时按原始顺序对齐；否则按集号对齐
-```
+自动分集刮削仅使用来源名称中明确的单集号（包含数字文件名），不得用线路位置补号。
 
-`resolveEpisodeNumber(episode, position, usePosition)`：按位或按号取 TMDB 集号。
+- 无集号、集号越界或没有对应 TMDB 集时，保留来源名称与播放项；不附加别集标题、剧照、日期或时长。
+- 重复集号仍按各自的源集号查表，不因列表顺序重排。
+- 已确认的手动/AI 绑定另行应用；已验证的跨季分段映射仍须先确认源条目有集号。
+
+与安卓版选集卡片的 `TmdbEpisodeMatcher` 校验一致；播放位置不是分集身份。
 
 ### 9.4 多线路处理
 

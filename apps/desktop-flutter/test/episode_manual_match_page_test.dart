@@ -223,9 +223,64 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('长按→手动匹配第 1 张卡到 S2E3→从此集起顺延，后续卡逐集 +1', (
-    tester,
-  ) async {
+  testWidgets('混排线路的无号条目在两种名称模式下都只显示来源信息', (tester) async {
+    final vod = Vod(
+      vodId: 'owned',
+      vodName: '本页剧',
+      vodPlayFrom: '原线路',
+      vodPlayUrl: r'拜年礼$bonus#第01集$first#上$part#第02集$second',
+    );
+    final state = (await tester.runAsync(() => stateFor(vod)))!;
+    await pumpPage(tester, DetailPage(state: state, vod: vod));
+    await reveal(tester, card(0));
+    Finder onCard(int i, Finder matching) =>
+        find.descendant(of: card(i), matching: matching);
+    void checkBonus() {
+      expect(onCard(0, find.text('拜年礼')), findsOneWidget);
+      expect(onCard(0, find.textContaining(RegExp(r'E-?\d+'))), findsNothing);
+      expect(onCard(0, find.textContaining('42 分钟')), findsNothing);
+      expect(onCard(1, find.text('S2E1')), findsOneWidget);
+      expect(onCard(2, find.text('上')), findsOneWidget);
+      expect(onCard(2, find.textContaining(RegExp(r'E-?\d+'))), findsNothing);
+      expect(onCard(2, find.textContaining('42 分钟')), findsNothing);
+    }
+
+    checkBonus();
+    expect(onCard(1, find.text('E1 元数据1')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tmdb-episode-name-mode')));
+    await tester.pumpAndSettle();
+    checkBonus();
+    expect(onCard(1, find.text('第01集')), findsOneWidget);
+  });
+
+  testWidgets('拜年礼手动绑定后，卡片与展开的剧集详情都采用目标集号', (tester) async {
+    final vod = Vod(
+      vodId: 'owned',
+      vodName: '本页剧',
+      vodPlayFrom: '原线路',
+      vodPlayUrl: r'拜年礼$bonus#第01集$first',
+    );
+    final state = (await tester.runAsync(() => stateFor(vod)))!;
+    await pumpPage(tester, DetailPage(state: state, vod: vod));
+    await openMenu(tester, 0);
+    await tester.tap(find.text('手动匹配…'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('episode-match-row-3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('仅此一集'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: card(0), matching: find.text('S2E3')),
+      findsOneWidget,
+    );
+    await openMenu(tester, 0);
+    await tester.tap(find.text('剧集详情'));
+    await tester.pumpAndSettle();
+    expect(find.text('原始名称：拜年礼'), findsOneWidget);
+    expect(find.textContaining('S2E3 ·'), findsOneWidget);
+  });
+
+  testWidgets('长按→手动匹配第 1 张卡到 S2E3→从此集起顺延，后续卡逐集 +1', (tester) async {
     final vod = _vod();
     // 真实 IO（建库/读盘）必须走 runAsync：testWidgets 默认是 fake async。
     final state = (await tester.runAsync(() => stateFor(vod)))!;

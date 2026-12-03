@@ -1,7 +1,20 @@
 import 'dart:collection';
 
 import 'protocol.dart';
-import 'tmdb_title.dart' show parseChineseNumber;
+import 'tmdb_title.dart'
+    show isAncillaryEpisode, parseChineseNumber, sourceEpisodeNumber;
+
+/// 自动刮削只使用源名中可确证的单集号，不使用播放列表位置。
+int metadataEpisodeNumber(String name) {
+  final text = _episodeSourceText(name);
+  if (isAncillaryEpisode(text) ||
+      _parts(text).length > 1 ||
+      _episodeRange.hasMatch(text)) {
+    return -1;
+  }
+  return _identity(VodEpisode(name: name, url: ''))?.episode ??
+      sourceEpisodeNumber(text);
+}
 
 /// Maps rendered episodes to the first unused source index, preferring object
 /// identity, then URL and name, then URL alone. Missing episodes map to -1.
@@ -296,17 +309,19 @@ abstract final class EpisodeAggregation {
   }
 }
 
+String _episodeSourceText(String name) => EpisodeFileSize.strip(name)
+    .replaceFirst(
+      RegExp(
+        r'\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|m4v)$',
+        caseSensitive: false,
+      ),
+      '',
+    )
+    .trim();
+
 ({int season, int episode})? _identity(VodEpisode episode) {
-  final text = EpisodeFileSize.strip(episode.name)
-      .replaceFirst(
-        RegExp(
-          r'\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|m4v)$',
-          caseSensitive: false,
-        ),
-        '',
-      )
-      .trim();
-  if (_ancillary.hasMatch(text) || _parts(text).length > 1) return null;
+  final text = _episodeSourceText(episode.name);
+  if (isAncillaryEpisode(text) || _parts(text).length > 1) return null;
   final numbers = <int>{};
   final seasons = <int>{};
   for (final match in _seasonEpisode.allMatches(text)) {
@@ -381,10 +396,6 @@ final _season = RegExp(
 );
 final _episodeRange = RegExp(
   r'(?:第\s*\d+\s*[-~至到/]\s*\d+\s*[集话話]|(?:(?:episode|ep|e)\s*\d+|第\d+集)\s*[-~至到&+/]\s*(?:(?:episode|ep|e)?\s*\d+|第\d+集))',
-  caseSensitive: false,
-);
-final _ancillary = RegExp(
-  r'预告|預告|花絮|特典|番外|彩蛋|采访|採訪|制作特辑|製作特輯|(?<![a-z0-9])(?:trailer|preview|extra|featurette|teaser|behind[ ._-]the[ ._-]scenes|op|ed|opening|ending)(?![a-z0-9])',
   caseSensitive: false,
 );
 

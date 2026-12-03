@@ -3175,7 +3175,6 @@ class _DetailPageState extends State<DetailPage> {
           [episode],
           seasonNumber: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
           includeMetadata: metadataSafe,
-          sourceIndices: [target.episodeIndex],
         )
         .single;
   }
@@ -5140,7 +5139,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 构造规则必须与 [_buildEpisodes] 里的 `cards` **逐条一致**，否则卡片与集对不上：
   /// - 当前线路取 `_renderEpisodes(rawLine, active: true)`（当前季度过滤后的渲染集）；
   /// - 尊重页面的倒序开关（用户看到的第 0 张必须就是播放器里的第 0 张）；
-  /// - 缺号集的集号按**原始线路**下标推断（`sourceIndices`），不能用渲染下标。
+  /// - 自动刮削只认来源集名中明确的单集号，无号条目保留源名。
   ///
   /// 为什么每条线路都算：卡片原先只给「当前选中的线路」，播放器切到别的线路后
   /// `PlaybackRequest.copyWith` 会把旧卡片原样带过——两条线路集数恰好相等时，
@@ -5170,9 +5169,6 @@ class _DetailPageState extends State<DetailPage> {
     final cards = <String, List<TmdbEpisodeCard>>{};
     for (final rawLine in lines) {
       final isActive = rawLine.flag == activeFlag;
-      // `_buildEpisodes` 的 `sourceIndices` 取自 TMDB 应用元数据**之后**的线路集，
-      // 这里必须用同一个来源，否则同一个缺号集会被算出两个集号。
-      final enriched = tmdb.applyEpisodesToLine(rawLine).line;
       final episodes = _renderEpisodes(rawLine, active: isActive);
       final ordered = _episodesReversed ? episodes.reversed.toList() : episodes;
       // 季归属门：非当前线路也可能被播放器面板预览，那一屏同样要集标题/剧照；
@@ -5189,10 +5185,6 @@ class _DetailPageState extends State<DetailPage> {
         ordered,
         seasonNumber: seasonNumber,
         includeMetadata: metadataSafe,
-        sourceIndices: sourceEpisodeIndices(
-          isActive ? enriched.episodes : rawLine.episodes,
-          ordered,
-        ),
       );
       cards[rawLine.flag] = widget.state.hasEpisodeBindings(vod, rawLine)
           ? _boundAwareCards(ordered, autoCards)
@@ -5286,24 +5278,15 @@ class _DetailPageState extends State<DetailPage> {
     final ordered = groups
         .map((group) => group.versions.first.episode)
         .toList();
-    // 已确认的组号用于卡片/元数据查表；未知条目仍按原始位置退化。
-    final cardSourceIndices = [
-      for (final group in groups)
-        group.episodeNumber > 0
-            ? group.episodeNumber - 1
-            : group.versions.first.sourceIndex,
-    ];
     final autoCards = tmdb == null
         ? TmdbEpisodeCards.build(
             sourceNames: ordered.map((episode) => episode.name).toList(),
             metadataByNumber: const <int, TmdbEpisode>{},
-            sourceIndices: cardSourceIndices,
           )
         : tmdb.episodeCardsForEpisodes(
             ordered,
             seasonNumber: tmdb.selectedSeason >= 0 ? tmdb.selectedSeason : null,
             includeMetadata: true,
-            sourceIndices: cardSourceIndices,
           );
     final rawCards = widget.state.hasEpisodeBindings(vod, rawLine)
         ? _boundAwareCards(ordered, autoCards)
@@ -5537,7 +5520,7 @@ class _DetailPageState extends State<DetailPage> {
 
   TmdbEpisodeCard _groupCard(TmdbEpisodeCard card, EpisodeGroup group) =>
       TmdbEpisodeCard(
-        number: group.episodeNumber > 0 ? group.episodeNumber : card.number,
+        number: card.number,
         title: group.isMultiple && card.title == card.sourceName
             ? group.label
             : EpisodeFileSize.strip(card.title),
@@ -5570,7 +5553,11 @@ class _DetailPageState extends State<DetailPage> {
     TmdbEpisodeCard card,
     VodEpisode episode,
   ) {
-    if (sourceEpisodeNumber(episode.name) > 0) return card;
+    if (card.number > 0 &&
+        (episode.extra['episode_identity_confirmed'] == true ||
+            sourceEpisodeNumber(episode.name) > 0)) {
+      return card;
+    }
     // 富集 extra 也可能由位置猜号生成，不能作为单集身份的证明。
     return TmdbEpisodeCard(
       number: 0,
