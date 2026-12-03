@@ -742,4 +742,54 @@ void main() {
     expect(await future,isNull);
     expect(calls,1);
   });
+  test('reviewsByTitle parses long reviews and logs the source', () async {
+    final dir = Directory.systemTemp.createTempSync('reviews');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final logs = <String>[];
+    final paths = <String>[];
+    final service = ExternalMetaService(
+      log: logs.add,
+      douban: DoubanRecommendationService(cacheDirectory: dir, delay: (_) async {}, client: MockClient((r) async {
+        paths.add(r.url.path);
+        if (r.url.path == '/j/subject_suggest') return response(suggestion);
+        if (r.url.path.endsWith('/reviews')) {
+          return response({'total': 5052, 'reviews': [
+            {'id': '15141694', 'title': '圆满又理想化的结局', 'abstract': '摘要正文',
+             'create_time': '2023-05-01 21:01:04', 'useful_count': 7211,
+             'comments_count': 68, 'user': {'name': '小玄儿'},
+             'rating': {'value': 5, 'max': 5}},
+          ]});
+        }
+        return response(subject);
+      })),
+    );
+    addTearDown(service.close);
+    final page = await service.reviewsByTitle(const MetaQuery(title: '漫长的季节', year: 2023));
+    expect(page.reviews, hasLength(1));
+    expect(page.reviews.single.title, '圆满又理想化的结局');
+    expect(page.reviews.single.replies, 68);
+    expect(page.total, 5052);
+    // 还有 5051 条没读：不能因为「返回条数 < 页长」就收起加载更多。
+    expect(page.hasMore, isTrue);
+    expect(paths, contains('/rexxar/api/v2/tv/35588177/reviews'));
+    expect(logs, contains('外部元数据: 影评 1/5052 来源=豆瓣'));
+  });
+
+  test('reviews stay silent when the source is disabled', () async {
+    var calls = 0;
+    final dir = Directory.systemTemp.createTempSync('reviews-off');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final service = ExternalMetaService(
+      enabled: () => false,
+      douban: DoubanRecommendationService(cacheDirectory: dir, delay: (_) async {}, client: MockClient((r) async {
+        calls++;
+        return response(suggestion);
+      })),
+    );
+    addTearDown(service.close);
+    expect((await service.reviewsByTitle(const MetaQuery(title: '漫长的季节'))).isEmpty, isTrue);
+    expect(await service.reviewParagraphs('15141694'), isEmpty);
+    // 开关关掉就不该再打豆瓣：额度、限流冷却都是真代价。
+    expect(calls, 0);
+  });
 }

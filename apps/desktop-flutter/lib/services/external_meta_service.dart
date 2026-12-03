@@ -955,6 +955,102 @@ class ExternalMetaService {
     }
   }
 
+  /// 详情页影评（长评）：按标题直取，**不依赖 TMDB 是否匹配**。
+  ///
+  /// 与短评同一条理由：TMDB 没有影评，豆瓣有。开关沿用 [MetaField.comments]
+  /// （它的标签本来就是「评论」，短评与影评是同一部作品的同一类信息，
+  /// 关掉「评论」就该两者都不再请求）。
+  Future<ExternalReviewPage> reviewsByTitle(
+    MetaQuery query, {
+    int offset = 0,
+    int limit = doubanReviewsPageLimit,
+  }) async {
+    final generation = _commentsEpoch;
+    final order = pipeline.orderOf(MetaField.comments);
+    if (!order.contains(MetaSourceKind.douban)) {
+      return const ExternalReviewPage();
+    }
+    final douban = _douban;
+    if (douban == null || !isEnabled) return const ExternalReviewPage();
+    try {
+      final candidates = await douban.searchMeta(query);
+      if (!_commentsCurrent(generation)) return const ExternalReviewPage();
+      final chosen = MetaMatchRules.choose(candidates, query: query);
+      if (chosen == null) {
+        _note('影评：豆瓣未命中，跳过');
+        return const ExternalReviewPage();
+      }
+      return await reviews(chosen.identity, offset: offset, limit: limit);
+    } catch (_) {
+      _note('影评检索失败', warn: true);
+      return const ExternalReviewPage();
+    }
+  }
+
+  /// 一部作品的影评分页。现阶段只有豆瓣有公开端点。
+  Future<ExternalReviewPage> reviews(
+    MetaIdentity identity, {
+    int offset = 0,
+    int limit = doubanReviewsPageLimit,
+  }) async {
+    if (!isEnabled || identity.kind != MetaSourceKind.douban) {
+      return const ExternalReviewPage();
+    }
+    final douban = _douban;
+    if (douban == null) return const ExternalReviewPage();
+    final generation = _commentsEpoch;
+    try {
+      final page = await douban.metaReviews(
+        identity.id,
+        isTv: identity.isTv,
+        start: offset,
+        count: limit,
+      );
+      if (!_commentsCurrent(generation)) return const ExternalReviewPage();
+      // 页长超上限时豆瓣给的是「空数组 + total=0」，不是报错。页长常量已避开上限，
+      // 这里再挡一次：将来有人把 limit 调大时会留下一条能看懂的日志，而不是静默空页。
+      if (page.items.isEmpty && page.total == 0) {
+        // 空 + total=0 有两种来源：页长超上限，或本轮被降级/限流（日志里没有可再分辨的
+        // 信息）。措辞两种都写上，别让排障的人照着一条错线索去调页长。
+        _note('影评：本轮无数据（可能被降级，或页长超过接口上限）', warn: true);
+      }
+      final parsed = externalReviews(
+        page.items,
+        source: MetaSourceKind.douban,
+        offset: offset,
+        total: page.total,
+      );
+      if (parsed.reviews.isNotEmpty) {
+        _note('影评 ${parsed.reviews.length}/${parsed.total} 来源=豆瓣');
+      }
+      return parsed;
+    } catch (_) {
+      _note('影评获取失败', warn: true);
+      return const ExternalReviewPage();
+    }
+  }
+
+  /// 一篇影评的正文段落：按需取全文，读一篇才花一次请求。
+  ///
+  /// 失败返回空列表而不是抛错——正文是增强信息，取不到只该让弹窗显示「加载失败」，
+  /// 不该把整个详情页带崩。
+  Future<List<String>> reviewParagraphs(String reviewId) async {
+    final id = int.tryParse(reviewId);
+    final douban = _douban;
+    if (id == null || id <= 0 || douban == null || !isEnabled) return const [];
+    final generation = _commentsEpoch;
+    try {
+      final html = await douban.metaReviewContent(id);
+      if (!_commentsCurrent(generation)) return const [];
+      final paragraphs = externalReviewParagraphs(html);
+      _note('影评正文 ${paragraphs.length} 段');
+      return paragraphs;
+    } catch (_) {
+      _note('影评正文获取失败', warn: true);
+      return const [];
+    }
+  }
+
   Future<List<String>> _optionalStrings(Future<List<String>> Function() load) async {
     try { return await load(); } catch (_) { return const []; }
   }

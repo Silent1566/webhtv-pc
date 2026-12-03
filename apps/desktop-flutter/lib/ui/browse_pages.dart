@@ -71,6 +71,7 @@ import 'player_page.dart';
 import 'search_page.dart';
 import 'detail_ratings_section.dart';
 import 'detail_comments_section.dart';
+import 'detail_reviews_section.dart';
 import 'detail_recommendations.dart';
 import 'layout_scale.dart';
 import 'tmdb_detail_page.dart';
@@ -2190,6 +2191,20 @@ class _DetailPageState extends State<DetailPage> {
   int _ratingsGeneration = 0;
   bool _externalCommentsLoading = false;
   MetaQuery? _commentsQuery;
+
+  /// 影评（长评）与短评是两条端点、两个游标，因此各存一份状态。
+  ExternalReviewPage _externalReviews = const ExternalReviewPage();
+
+  /// 「影评」标签**首次被切到才请求**：详情页的主要动作是播放，
+  /// 不该为了一个用户可能不看的区块多花一次豆瓣额度。
+  bool _reviewsRequested = false;
+  bool _externalReviewsLoading = false;
+  bool _externalReviewsLoadingMore = false;
+  bool _externalReviewsFailed = false;
+  int _reviewsGeneration = 0;
+
+  /// 评论区当前标签：0 = 短评，1 = 影评。
+  int _commentsTab = 0;
   String? _externalMetaKey;
   int _externalMetaGeneration = 0;
 
@@ -2404,6 +2419,12 @@ class _DetailPageState extends State<DetailPage> {
       _commentsQuery = null;
       _externalComments = const ExternalCommentPage();
       _externalCommentsLoading = false;
+      _externalReviews = const ExternalReviewPage();
+      _externalReviewsLoading = false;
+      _externalReviewsFailed = false;
+      _reviewsRequested = false;
+      _commentsTab = 0;
+      _reviewsGeneration++;
       return;
     }
     final title = vod.vodName.trim();
@@ -2419,6 +2440,14 @@ class _DetailPageState extends State<DetailPage> {
     _commentsQuery = query;
     _externalCommentsLoading = false;
     _externalComments = const ExternalCommentPage();
+    // 换片/换源后影评必须跟着失效，否则会把上一部片的影评挂在新片下面。
+    _externalReviews = const ExternalReviewPage();
+    _externalReviewsLoading = false;
+    _externalReviewsLoadingMore = false;
+    _externalReviewsFailed = false;
+    _reviewsRequested = false;
+    _commentsTab = 0;
+    _reviewsGeneration++;
     final generation = ++_commentsGeneration;
     unawaited(() async {
       final page = await widget.state.externalMetaService.commentsByTitle(
@@ -2529,6 +2558,13 @@ class _DetailPageState extends State<DetailPage> {
     _externalCommentsLoading = false;
     _ratingsKey = null;
     _externalComments = const ExternalCommentPage();
+    _externalReviews = const ExternalReviewPage();
+    _externalReviewsLoading = false;
+    _externalReviewsLoadingMore = false;
+    _externalReviewsFailed = false;
+    _reviewsRequested = false;
+    _commentsTab = 0;
+    _reviewsGeneration++;
     _extraRatings = const {};
     widget.state.externalMetaService.clearCache();
   }
@@ -2591,6 +2627,7 @@ class _DetailPageState extends State<DetailPage> {
     // 评分查询随页面一起收走：控制器会取消还在等限速间隔的请求。
     _externalMetaGeneration++;
     _commentsGeneration++;
+    _reviewsGeneration++;
     _ratingsGeneration++;
     _ratingsController?.dispose();
     _ratingsController = null;
@@ -5065,21 +5102,159 @@ class _DetailPageState extends State<DetailPage> {
     });
   }
 
-  /// 外部短评：多来源 + 分页。
+  /// 外部评论区：短评 / 影评两个标签。
   ///
   /// 设计取舍（用户要求「支持多来源、尽可能多、可分页」）：
   /// - 每条带来源徽标，来源由模型决定，UI 不认具体站点；
   /// - 只显示文字/作者/评分/有用数，**不参与任何评分统计**；
-  /// - 默认一页 12 条，「加载更多」按来源继续翻页，翻到没有就收起按钮。
+  /// - 短评与影评都是 **5 条一页**（同一套节奏），「加载更多」按来源继续翻页。
   ///
-  /// 渲染搬到 [ExternalCommentsSection]（用户在 2026-11-22 要求评分改成豆瓣式
-  /// 五角星、并重排单条版式）：页面这里只剩「把四个字段递过去」。
+  /// 为什么分成两个标签而不是混排：短评是「一眼扫口碑」，影评是「主动读长文」。
+  /// 两类内容放在一条流里，短的会淹没长的，长的会打断扫读节奏。
+  ///
+  /// 渲染搬到 [ExternalCommentsSection] / [ExternalReviewsSection]：页面这里
+  /// 只负责状态与切换。
   Widget _buildExternalComments(BuildContext context) {
-    return ExternalCommentsSection(
-      page: _externalComments,
-      mixedSources: _mixedCommentSources,
-      loadingMore: _externalCommentsLoading,
-      onLoadMore: _loadMoreComments,
+    final hasComments = !_externalComments.isEmpty;
+    final hasReviews = !_externalReviews.isEmpty || _externalReviewsFailed;
+    // 两边都空且影评没在加载：整块不渲染，不留空白带（沿用短评原有取舍）。
+    if (!hasComments && !hasReviews && !_externalReviewsLoading) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      key: const ValueKey('detail-comments-area'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(
+            left: AppSpace.md,
+            right: AppSpace.md,
+            top: AppSpace.md,
+          ),
+          child: SegmentedButton<int>(
+            key: const ValueKey('detail-comments-tabs'),
+            segments: [
+              // 标签只写类名，不重复条数：区块标题里已经写着「短评（2/413365）」，
+              // 同一信息说两遍会让两处数字看起来像在互相矛盾。
+              const ButtonSegment(value: 0, label: Text('短评')),
+              const ButtonSegment(value: 1, label: Text('影评')),
+            ],
+            selected: {_commentsTab},
+            showSelectedIcon: false,
+            onSelectionChanged: (value) {
+              final next = value.first;
+              if (next == _commentsTab) return;
+              setState(() => _commentsTab = next);
+              // 首次切到影评才请求（_ensureReviews 自带去重）。
+              if (next == 1) _ensureReviews();
+            },
+          ),
+        ),
+        if (_commentsTab == 0)
+          ExternalCommentsSection(
+            page: _externalComments,
+            mixedSources: _mixedCommentSources,
+            loadingMore: _externalCommentsLoading,
+            onLoadMore: _loadMoreComments,
+          )
+        else
+          _buildReviews(context),
+      ],
+    );
+  }
+
+  Widget _buildReviews(BuildContext context) {
+    if (_externalReviewsLoading && _externalReviews.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(AppSpace.md),
+        child: Row(
+          key: const ValueKey('detail-reviews-loading'),
+          children: [
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: AppSpace.sm),
+            Text('正在加载影评…', style: Theme.of(context).textTheme.bodyMedium),
+          ],
+        ),
+      );
+    }
+    return ExternalReviewsSection(
+      page: _externalReviews,
+      loadingMore: _externalReviewsLoadingMore,
+      onLoadMore: _loadMoreReviews,
+      onOpen: _openReview,
+      onOpenUrl: (url) => unawaited(widget.state.openExternalUrl(url)),
+      failed: _externalReviewsFailed,
+      onRetry: () => _ensureReviews(force: true),
+    );
+  }
+
+  /// 影评按需加载：切到标签或点「重试」时才发请求。
+  void _ensureReviews({bool force = false}) {
+    if (_reviewsRequested && !force) return;
+    final rule = widget.state.metaPipeline.ruleOf(MetaField.comments);
+    final query = _commentsQuery;
+    if (!widget.state.externalMetaEnabled ||
+        !rule.order.contains(MetaSourceKind.douban) ||
+        query == null) {
+      return;
+    }
+    _reviewsRequested = true;
+    final generation = ++_reviewsGeneration;
+    setState(() {
+      _externalReviewsLoading = true;
+      _externalReviewsFailed = false;
+    });
+    unawaited(() async {
+      final page = await widget.state.externalMetaService.reviewsByTitle(query);
+      if (!mounted || generation != _reviewsGeneration) return;
+      setState(() {
+        _externalReviewsLoading = false;
+        _externalReviews = page;
+        // 空结果 + total=0 分不清「这部片没有影评」和「接口降级/限流」（豆瓣超限时
+        // 正是这么返回）。按失败处理：给用户重试，而不是把一次故障写成作品事实。
+        _externalReviewsFailed = page.isEmpty && page.total == 0;
+      });
+    }());
+  }
+
+  Future<void> _loadMoreReviews() async {
+    final query = _commentsQuery;
+    if (query == null ||
+        _externalReviewsLoadingMore ||
+        !_externalReviews.hasMore) {
+      return;
+    }
+    final generation = _reviewsGeneration;
+    setState(() => _externalReviewsLoadingMore = true);
+    final page = await widget.state.externalMetaService.reviewsByTitle(
+      query,
+      offset: _externalReviews.nextOffset,
+    );
+    if (!mounted || generation != _reviewsGeneration) return;
+    setState(() {
+      _externalReviewsLoadingMore = false;
+      _externalReviews = ExternalReviewPage(
+        reviews: [..._externalReviews.reviews, ...page.reviews],
+        total: page.total > 0 ? page.total : _externalReviews.total,
+        hasMore: page.hasMore,
+        nextOffset: page.nextOffset,
+      );
+    });
+  }
+
+  /// 打开一篇影评的全文。正文是另一次请求，失败只影响这个弹窗。
+  void _openReview(ExternalReview review) {
+    showDialog<void>(
+      context: context,
+      builder: (context) => ExternalReviewReader(
+        review: review,
+        load: () => widget.state.externalMetaService.reviewParagraphs(review.id),
+        onOpenUrl: (url) => unawaited(widget.state.openExternalUrl(url)),
+      ),
     );
   }
 

@@ -49,6 +49,26 @@ void main() {
                 'type': 'tv', 'year': '2023', 'rating': {'value': 9.4}}},
             ]});
           }
+          if (request.url.path.endsWith('/reviews')) {
+            return json({
+              'total': 5052,
+              'reviews': [
+                {'id': '15141694', 'title': '圆满又理想化的结局',
+                 'abstract': '摘要正文', 'create_time': '2023-05-01 21:01:04',
+                 'useful_count': 7211, 'comments_count': 68,
+                 'sharing_url': 'https://m.douban.com/movie/review/15141694/',
+                 'user': {'name': '小玄儿'}, 'rating': {'value': 5, 'max': 5}},
+                {'id': '2', 'title': '', 'abstract': '  '},
+              ],
+            });
+          }
+          if (request.url.path.contains('/review/')) {
+            return json({
+              'id': '15141694',
+              'abstract': '摘要',
+              'content': '<div id="content"><p>第一段</p><p>第二段</p></div>',
+            });
+          }
           return json({'title': '范伟'});
         }),
       );
@@ -114,5 +134,44 @@ void main() {
     await douban.metaInterests(42, isTv: true);
     expect(calls.whereType<String>().toList(),
       ['/rexxar/api/v2/movie/42/interests', '/rexxar/api/v2/tv/42/interests']);
+  });
+  test('long reviews use their own endpoint and keep title and abstract', () async {
+    final calls = <Object>[];
+    final raw = await service(calls).metaReviews(35588177, isTv: true);
+    expect(calls.single, contains('/tv/35588177/reviews'));
+    expect(raw.total, 5052);
+    final reviews = externalReviews(raw.items,
+      source: MetaSourceKind.douban, total: raw.total).reviews;
+    expect(reviews, hasLength(1));
+    expect(reviews.single.title, '圆满又理想化的结局');
+    expect(reviews.single.votes, 7211);
+    expect(reviews.single.replies, 68);
+    expect(reviews.single.ratingHalfStars, 10);
+  });
+
+  test('review endpoint pages but never sends a sort parameter', () async {
+    // 豆瓣忽略 order_by / sort_by / sort（实测三种返回完全一致）——
+    // 发出去只会让人以为可以按热度或时间排序。
+    late Uri seen;
+    final douban = DoubanRecommendationService(
+      cacheDirectory: temp,
+      delay: (_) async {},
+      client: MockClient((request) async {
+        seen = request.url;
+        return json({'total': 1, 'reviews': const []});
+      }),
+    );
+    await douban.metaReviews(1292052, isTv: false, start: 5);
+    expect(seen.queryParameters['start'], '5');
+    // 默认页长必须和短评的 5 条一致：两块内容在同一个评论区切换。
+    expect(seen.queryParameters['count'], '$doubanReviewsPageLimit');
+    expect(doubanReviewsPageLimit, 5);
+    expect(seen.queryParameters.containsKey('order_by'), isFalse);
+    expect(seen.queryParameters.containsKey('sort_by'), isFalse);
+  });
+
+  test('full review content comes back as HTML', () async {
+    final html = await service(<Object>[]).metaReviewContent(15141694);
+    expect(html, contains('<p>第一段</p>'));
   });
 }
