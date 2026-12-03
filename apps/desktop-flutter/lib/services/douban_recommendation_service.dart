@@ -13,6 +13,17 @@ import '../core/tmdb_identity.dart';
 import 'app_paths.dart';
 import 'tmdb_service.dart';
 
+/// 影评（长评）单页条数。
+///
+/// 实测（2026-12-03，movie 1292052 / tv 35588177）这个端点的 `count` 没有「要多少
+/// 给多少」的保证：返回条数常少于请求值；**超过约 40 会返回空数组并把 `total` 归 0**
+/// ——不是报错，调用方极易把它读成「这部片没有影评」。
+///
+/// 取 5 而不是更大的值，是为了和短评同一个节奏（`commentsByTitle` 默认也是 5）：
+/// 两块内容在同一个评论区里切换，一页条数不同会让人误以为影评「被截断得更晚」；
+/// 影评卡片本身还更高（标题 + 星级 + 摘要 + 元信息 + 两个动作）。
+const int doubanReviewsPageLimit = 5;
+
 /// Credential-free Douban recommendations. Failures retain any usable stale
 /// response; all network requests share one serialized rate-limited queue.
 class DoubanRecommendationService {
@@ -736,6 +747,54 @@ class DoubanRecommendationService {
           : const <Map<String, Object?>>[],
       total: int.tryParse('${root['total'] ?? ''}') ?? 0,
     );
+  }
+
+  /// 作品影评（长评）列表 `/{tv|movie}/{id}/reviews`，豆瓣固定顺序。
+  ///
+  /// 三个与短评不同的实测事实（2026-12-03）：
+  /// - **返回条数可能少于 [count]**（count=20 → 17，count=10 → 8/9）：豆瓣会过滤条目。
+  ///   因此「返回条数 == 请求条数」不能用来判断还有没有下一页，只能看 `start + 返回 < total`。
+  /// - **count 超上限（约 40）返回空数组 + total=0**，静默降级，调用方必须自己区分
+  ///   「接口不给」与「确实没有影评」（本文件用 [doubanReviewsPageLimit] 避开）。
+  /// - `order_by` / `sort_by` / `sort` **全部被忽略**（实测三种参数返回完全相同的条目），
+  ///   所以这里不发送排序参数：发了只会让人以为可选。
+  Future<({List<Map<String, Object?>> items, int total})> metaReviews(
+    int id, {
+    required bool isTv,
+    int start = 0,
+    int count = doubanReviewsPageLimit,
+  }) async {
+    final kind = isTv ? 'tv' : 'movie';
+    final body = await _request(
+      Uri.https('m.douban.com', '/rexxar/api/v2/$kind/$id/reviews', {
+        'start': '$start',
+        'count': '$count',
+      }),
+      referer: 'https://m.douban.com/movie/subject/$id/',
+    );
+    final root = _map(body);
+    final items = root['reviews'];
+    return (
+      items: items is List
+          ? [
+              for (final item in items)
+                if (item is Map) item.cast<String, Object?>(),
+            ]
+          : const <Map<String, Object?>>[],
+      total: int.tryParse('${root['total'] ?? ''}') ?? 0,
+    );
+  }
+
+  /// 单篇影评全文（`/review/{id}`），返回 `content` 的 HTML 原串。
+  ///
+  /// 为什么单独一次请求：列表只给 `abstract`（实测约 470 字，明显是截断的摘要），
+  /// 全文只在详情端点里。按需取，读一篇才花一次请求额度。
+  Future<String> metaReviewContent(int reviewId) async {
+    final body = await _request(
+      Uri.https('m.douban.com', '/rexxar/api/v2/review/$reviewId'),
+      referer: 'https://m.douban.com/',
+    );
+    return _text(_map(body), const ['content']);
   }
 
   /// 人物作品（`/celebrity/{id}/works`），按时间倒序取前 [count] 条。
