@@ -3156,8 +3156,7 @@ class AppState extends ChangeNotifier
         } else {
           _preparingSites[site.key] = count;
         }
-        _siteItemsCache = null;
-        _notifyIfAlive();
+        _onSiteAvailabilityChanged();
       }
     }
   }
