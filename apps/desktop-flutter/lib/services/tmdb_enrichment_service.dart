@@ -14,6 +14,7 @@
 /// 因此本服务返回新对象而不是就地修改。
 library;
 
+import '../core/episode_aggregation.dart' show metadataEpisodeNumber;
 import '../core/protocol.dart';
 import '../core/tmdb_config.dart';
 import '../core/tmdb_identity.dart';
@@ -335,10 +336,9 @@ class TmdbEnrichmentService {
     var changed = false;
     var applied = 0;
     final episodes = <VodEpisode>[];
-    for (var index = 0; index < line.episodes.length; index++) {
-      final source = line.episodes[index];
-      final number = episodeNumberFromName(source.name);
-      final metadata = byNumber[number];
+    for (final source in line.episodes) {
+      final number = metadataEpisodeNumber(source.name);
+      final metadata = number > 0 ? byNumber[number] : null;
       if (metadata == null) {
         episodes.add(source);
         continue;
@@ -396,7 +396,8 @@ class TmdbEnrichmentService {
       };
       for (var index = start; index <= end; index++) {
         final source = episodes[index];
-        // 段内按相对位置映射到 TMDB 集号
+        if (metadataEpisodeNumber(source.name) <= 0) continue;
+        // 已验证的分段内映射到 TMDB 集号
         final relative = index - start;
         final tmdbNumber = segment.tmdbEpisodeStartNumber + relative;
         final meta = byNumber[tmdbNumber];

@@ -15,6 +15,7 @@
 library;
 
 import 'detail_ratings.dart';
+import 'episode_aggregation.dart' show metadataEpisodeNumber;
 import 'playback_platform.dart';
 import 'protocol.dart';
 import 'tmdb_identity.dart';
@@ -731,7 +732,7 @@ class TmdbEpisodeCard {
     this.seasonNumber = 0,
   });
 
-  /// 季内集号；无法从源文件名或确证映射确定时为 -1。
+  /// 季内集号，非正数表示没有匹配的集号。
   final int number;
   final String title;
   final String sourceName;
@@ -752,7 +753,7 @@ class TmdbEpisodeCard {
     final year = firstYear(date);
     final parts = <String>[
       if (number > 0)
-        if (seasonNumber > 0) 'S${seasonNumber}E$number' else 'E$number',
+        (seasonNumber > 0 ? 'S${seasonNumber}E$number' : 'E$number'),
       if (year > 0 && date.isNotEmpty) date,
     ];
     return parts.join(' · ');
@@ -777,19 +778,16 @@ abstract final class TmdbEpisodeCards {
   /// 把线路剧集映射为卡片列表。
   ///
   /// - `metadataByNumber`：TMDB 集号 → 集元数据（当前季度的 `episodes[]`）；
-  /// - `usePosition` / `sourceIndices`：兼容旧调用点，不参与身份与图片匹配；
   /// - 未匹配到元数据的集仍产出卡片并保留源文件名，不补集、不丢集。
   static List<TmdbEpisodeCard> build({
     required List<String> sourceNames,
     required Map<int, TmdbEpisode> metadataByNumber,
-    bool usePosition = false,
     int seasonNumber = 0,
-    List<int>? sourceIndices,
   }) {
     final cards = <TmdbEpisodeCard>[];
     for (var index = 0; index < sourceNames.length; index++) {
       final name = sourceNames[index];
-      final number = sourceEpisodeNumber(name);
+      final number = metadataEpisodeNumber(name);
       final metadata = number > 0 ? metadataByNumber[number] : null;
       final still = metadata?.stillUrl;
       cards.add(
@@ -844,7 +842,6 @@ abstract final class TmdbEpisodeCards {
     }
     return true;
   }
-
 }
 
 // ---------------------------------------------------------------------------

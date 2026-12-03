@@ -377,13 +377,20 @@ int sourceEpisodeNumber(String? input) {
     final number = parseChineseNumber(match.group(1)!);
     if (number != null && number > 0) return number;
   }
-  final plain = RegExp(r'^0*(\d{1,3})(?=$|[._\s-])').firstMatch(text);
+  final plain = RegExp(r'^0*(\d{1,4})(?=$|[._\s-])').firstMatch(text);
   if (plain != null) {
     final number = int.tryParse(plain.group(1)!);
     if (number != null && number > 0) return number;
   }
   return -1;
 }
+
+final _ancillaryEpisode = RegExp(
+  r'拜年[礼禮]|预告|預告|花絮|特典|番外|彩蛋|采访|採訪|制作特辑|製作特輯|(?<![a-z0-9])(?:trailer|preview|extra|featurette|teaser|behind[ ._-]the[ ._-]scenes|op|ed|opening|ending)(?![a-z0-9])',
+  caseSensitive: false,
+);
+
+bool isAncillaryEpisode(String name) => _ancillaryEpisode.hasMatch(name);
 
 /// 标题是否提到「分季」（`01` §5.4）。
 bool mentionsSplitSeason(String? input) => normalizeTitle(input ?? '').contains('分季');

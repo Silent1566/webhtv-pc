@@ -6,6 +6,7 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:webhtv_pc/core/episode_aggregation.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
@@ -452,7 +453,59 @@ void main() {
       );
     });
 
-    test('中文集号明确时按源集号对齐', () {
+    test('混排线路的无号条目保留原播放项，第一集只富集到正片', () {
+      final line = _line(['拜年礼', '第01集', '第02集']);
+      final result = _service().applyEpisodeMetadata(
+        line: line,
+        request: const TmdbEpisodeEnrichment(
+          seasonNumber: 1,
+          tmdbEpisodes: [
+            TmdbEpisode(number: 1, title: '开端'),
+            TmdbEpisode(number: 2, title: '发展'),
+          ],
+          generation: 1,
+          metadataGeneration: 1,
+        ),
+        currentGeneration: 1,
+        currentMetadataGeneration: 1,
+      );
+      expect(result.line.episodes.map((e) => e.extra['tmdb_episode_number']), [
+        null,
+        1,
+        2,
+      ]);
+      expect(result.line.episodes.first, same(line.episodes.first));
+      expect(result.appliedCount, 2);
+    });
+
+    test('无号条目即使前后有编号或有位置候选也保留源数据', () {
+      final line = _line(['第01集', '下', '正片', '第03集']);
+      final result = _service().applyEpisodeMetadata(
+        line: line,
+        request: const TmdbEpisodeEnrichment(
+          seasonNumber: 1,
+          tmdbEpisodes: [
+            TmdbEpisode(number: 1, title: 'A'),
+            TmdbEpisode(number: 2, title: 'B'),
+            TmdbEpisode(number: 3, title: 'C'),
+          ],
+          generation: 1,
+          metadataGeneration: 1,
+        ),
+        currentGeneration: 1,
+        currentMetadataGeneration: 1,
+      );
+      expect(result.line.episodes.map((e) => e.extra['tmdb_episode_number']), [
+        1,
+        null,
+        null,
+        3,
+      ]);
+      expect(result.line.episodes[1], same(line.episodes[1]));
+      expect(result.line.episodes[2], same(line.episodes[2]));
+    });
+
+    test('中文数字的集号同样按号对齐', () {
       final result = _service().applyEpisodeMetadata(
         line: _line(['第一集', '第二集']),
         request: const TmdbEpisodeEnrichment(
@@ -550,6 +603,15 @@ void main() {
       expect(result.appliedCount, 1);
     });
 
+    test('自动富集需要明确单集号，重复和列表位置不改变身份', () {
+      expect(metadataEpisodeNumber('第1集'), 1);
+      expect(metadataEpisodeNumber('第1集'), 1);
+      expect(metadataEpisodeNumber('第99集'), 99);
+      for (final name in ['上', '中', '下', '正片', '']) {
+        expect(metadataEpisodeNumber(name), -1);
+      }
+    });
+
     test('episodeNumberFromName 解析各种形态', () {
       expect(episodeNumberFromName('第1集'), 1);
       expect(episodeNumberFromName('第 12 集'), 12);
@@ -567,6 +629,11 @@ void main() {
       expect(episodeNumberFromName(''), -1);
     });
 
+    test('明确集号不被线路位置替代', () {
+      expect(metadataEpisodeNumber('第5集'), 5);
+      expect(metadataEpisodeNumber('第13集'), 13);
+      expect(metadataEpisodeNumber('下'), -1);
+    });
   });
 
   group('多线路隔离与分段应用（§9.4）', () {
@@ -612,7 +679,7 @@ void main() {
         ),
       ]);
       final result = _service().applySegmentedEpisodeMetadata(
-        line: _line(['a1', 'a2', 'a3', 'b1', 'b2']),
+        line: _line(['第1集', '正片', '第3集', '第4集', '第5集']),
         scope: scope,
         episodesBySeason: const {
           1: [
@@ -631,9 +698,10 @@ void main() {
         currentMetadataGeneration: 1,
       );
       expect(result.changed, isTrue);
-      expect(result.appliedCount, 5);
-      // 前 3 集属于 S1
-      for (var i = 0; i < 3; i++) {
+      expect(result.appliedCount, 4);
+      expect(result.line.episodes[1].name, '正片');
+      expect(result.line.episodes[1].extra, isEmpty);
+      for (final i in [0, 2]) {
         expect(result.line.episodes[i].extra['tmdb_season_number'], 1);
         expect(result.line.episodes[i].extra['tmdb_episode_number'], i + 1);
       }
@@ -673,7 +741,7 @@ void main() {
 
     test('分段应用：段越界时跳过该段', () {
       final result = _service().applySegmentedEpisodeMetadata(
-        line: _line(['a1']),
+        line: _line(['第1集']),
         scope: const MultiSeason([
           SeasonSegment(
             seasonNumber: 1,

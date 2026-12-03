@@ -16,6 +16,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/app_error.dart';
+import '../core/navigation_playback_target.dart';
+import '../services/navigation_playback_session.dart';
+import 'navigation_playback_candidates.dart';
+import 'browse_pages.dart';
 import '../core/danmaku.dart';
 import '../core/danmaku_style.dart';
 import '../core/danmaku_match.dart';
@@ -52,6 +56,7 @@ import '../core/subtitle_provider.dart';
 import '../core/subtitle_style.dart';
 import '../core/tmdb_playback.dart';
 import '../core/tmdb_season.dart';
+import '../core/tmdb_title.dart';
 import '../services/intro_skip/provider.dart';
 import '../services/intro_skip/registry.dart';
 import '../services/danmaku_auto_pick.dart';
@@ -278,11 +283,17 @@ class PlayerPage extends StatefulWidget {
     this.liveSession,
     this.externalPlayerStarter,
     this.clock,
+    this.navigationSession,
+    this.navigationAttemptId,
+    this.onNavigationInitialFailure,
   });
 
   final AppState state;
   final PlaybackRequest request;
   final DateTime Function()? clock;
+  final NavigationPlaybackSession? navigationSession;
+  final int? navigationAttemptId;
+  final VoidCallback? onNavigationInitialFailure;
   final PlaybackQueue? queue;
   final String? queueItemKey;
   final LivePlaybackSession? liveSession;
@@ -311,6 +322,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   String? _queueItemKey;
   String? _pendingQueueItemKey;
   int? _pendingQueueStep;
+  bool _navigationInitialReported = false;
+  bool _navigationInitialFailurePending = false;
+  bool _navigationOpenRevoked = false;
+  Timer? _navigationPlayingDeadline;
   bool _pendingQueueAutomatic = false;
   Duration? _queueRestorePosition;
   bool? _queueRestorePlaying;
@@ -877,6 +892,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   void initState() {
     super.initState();
     _request = widget.request;
+    widget.navigationSession?.addListener(_onNavigationMatchesChanged);
     _queueItemKey = widget.queueItemKey;
     widget.queue?.addListener(_onQueueChanged);
     _sessionRevision = widget.liveSession?.playbackRevision ?? 0;
@@ -933,6 +949,16 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   @override
   void didUpdateWidget(covariant PlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.navigationSession != widget.navigationSession ||
+        oldWidget.navigationAttemptId != widget.navigationAttemptId) {
+      oldWidget.navigationSession?.removeListener(_onNavigationMatchesChanged);
+      widget.navigationSession?.addListener(_onNavigationMatchesChanged);
+      _navigationPlayingDeadline?.cancel();
+      _navigationPlayingDeadline = null;
+      _navigationInitialReported = false;
+      _navigationInitialFailurePending = false;
+      _navigationOpenRevoked = false;
+    }
     if (oldWidget.liveSession != widget.liveSession) {
       oldWidget.liveSession?.removeListener(_onPlaybackSessionChanged);
       widget.liveSession?.addListener(_onPlaybackSessionChanged);
@@ -1274,8 +1300,194 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _settleSeekRecovery();
   }
 
+  bool get _navigationOpenCurrent {
+    final session = widget.navigationSession;
+    final id = widget.navigationAttemptId;
+    return session == null ||
+        !_navigationOpenRevoked &&
+            !_navigationInitialFailurePending &&
+            (session.hasStartedPlayback ||
+                id != null && session.ownsAttempt(id));
+  }
+
+  void _onNavigationMatchesChanged() {
+    if (!mounted) return;
+    if (!_navigationOpenRevoked &&
+        !_navigationOpenCurrent &&
+        !_navigationInitialFailurePending) {
+      _navigationOpenRevoked = true;
+      _navigationPlayingDeadline?.cancel();
+      _mediaGeneration++;
+      unawaited(_controller.cancelPendingOpen());
+    }
+    setState(() {});
+  }
+
+  void _watchNavigationPlaying() {
+    if (_navigationInitialReported ||
+        _navigationInitialFailurePending ||
+        widget.navigationSession == null ||
+        !_navigationOpenCurrent ||
+        _navigationPlayingDeadline != null) {
+      return;
+    }
+    _navigationPlayingDeadline = Timer(playerLoadTimeout, () {
+      _navigationPlayingDeadline = null;
+      if (!mounted || _navigationInitialReported || !_navigationOpenCurrent) {
+        return;
+      }
+      _reportNavigationInitialFailure();
+      unawaited(_controller.cancelPendingOpen());
+    });
+  }
+
+  void _reportNavigationPlaying() {
+    final session = widget.navigationSession;
+    final attempt = widget.navigationAttemptId;
+    if (_navigationInitialReported ||
+        _navigationInitialFailurePending ||
+        session == null ||
+        attempt == null ||
+        !_controller.isPlaying ||
+        _controller.isLoading ||
+        !_navigationOpenCurrent) {
+      return;
+    }
+    _navigationInitialReported = true;
+    _navigationPlayingDeadline?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_navigationInitialFailurePending) {
+        session.markPlaying(attempt);
+      }
+    });
+  }
+
+  void _reportNavigationInitialFailure() {
+    if (_navigationInitialReported ||
+        _navigationInitialFailurePending ||
+        widget.onNavigationInitialFailure == null) {
+      return;
+    }
+    _navigationInitialFailurePending = true;
+    _navigationPlayingDeadline?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onNavigationInitialFailure?.call();
+    });
+  }
+
+  Future<void> _showNavigationSources() async {
+    final session = widget.navigationSession;
+    if (session == null) return;
+    NavigationPlaybackMatch? selected;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: SingleChildScrollView(
+          child: NavigationPlaybackCandidates(
+            session: session,
+            currentSiteKey: _request.siteKey,
+            onSelected: (match) {
+              selected = match;
+              Navigator.of(sheet).pop();
+            },
+          ),
+        ),
+      ),
+    );
+    if (!mounted ||
+        selected == null ||
+        widget.state.activeSourceKey != _request.sourceKey) {
+      return;
+    }
+    final chosen = selected!;
+    final current = _request;
+    final currentEpisode =
+        current.episodeIndex >= 0 && current.episodeIndex < _episodes.length
+        ? _episodes[current.episodeIndex]
+        : VodEpisode(name: current.episodeName, url: current.episodeTarget);
+    final identity = current.tmdb?.identity ?? session.target.identity;
+    final seasons = navigationSeasonSignals([
+      currentEpisode.name,
+      current.playbackFlag,
+    ]);
+    final episodeSeason = currentEpisode.extra['tmdb_season_number'];
+    if (episodeSeason is int && episodeSeason >= 0) seasons.add(episodeSeason);
+    if (current.tmdb?.hasSeason == true) {
+      seasons.add(current.tmdb!.seasonNumber);
+    }
+    final season = seasons.length == 1 ? seasons.single : null;
+    final number = current.tmdb?.hasEpisodeNumber == true
+        ? current.tmdb!.episodeNumber
+        : sourceEpisodeNumber(currentEpisode.name) > 0
+        ? sourceEpisodeNumber(currentEpisode.name)
+        : null;
+    final target = NavigationPlaybackTarget(
+      vod: session.target.vod,
+      identity: identity,
+      seasonNumber: season,
+      episodeNumber: number,
+      isMovie: identity?.isMovie ?? session.target.isMovie,
+      resumeSeasonNumber: season,
+      resumeSeed: ResumeSeed(
+        flag: current.playbackFlag,
+        episodeId: current.episodeTarget,
+        episodeName: current.episodeName,
+        positionMs: _controller.position.inMilliseconds,
+        durationMs: _controller.duration.inMilliseconds,
+      ),
+    );
+    final mapped = matchNavigationPlayback(
+      target: target,
+      site: chosen.site,
+      vod: chosen.vod,
+      lines: chosen.lines,
+    );
+    if (mapped == null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => DetailPage(
+            state: widget.state,
+            vod: chosen.vod,
+            navigationTarget: target,
+            siteOverride: chosen.site,
+          ),
+        ),
+      );
+      return;
+    }
+    final match = NavigationPlaybackMatch(
+      site: mapped.site,
+      vod: mapped.vod,
+      lines: mapped.lines,
+      line: mapped.line,
+      episodeIndex: mapped.episodeIndex,
+      confidence: mapped.confidence,
+      seasonNumber: mapped.seasonNumber,
+      episodeNumber: mapped.episodeNumber,
+      routes: chosen.routes,
+    );
+    final revision = _mediaGeneration;
+    final request = await widget.state.resolveNavigationPlaybackMatch(
+      match,
+      target,
+      isCurrent: () => mounted && revision == _mediaGeneration,
+    );
+    if (!mounted || revision != _mediaGeneration) return;
+    if (request == null) {
+      showToast('该来源暂时无法播放，原线路已保留', kind: ToastKind.error);
+      return;
+    }
+    setState(() {
+      _request = request;
+      _episodesCache = const [];
+    });
+    await _load();
+  }
+
   void _onControllerChanged() {
     if (!mounted) return;
+    _reportNavigationPlaying();
     _settleDragSeekTarget();
     _audioAi?.update(
       position: _controller.position,
@@ -2270,6 +2482,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     final controller = _controller;
     if (widget.liveSession != null) _liveOpenInFlight = true;
     final policy = widget.state.playerOptions.openPolicy;
+    _watchNavigationPlaying();
     late PlayerLoadOutcome outcome;
     try {
       outcome = await controller.openWithRetry(
@@ -2278,7 +2491,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         siteKey: intent.siteKey,
         flag: intent.playbackFlag,
         episodeName: intent.episodeName,
-        isCurrent: () => mounted && generation == _mediaGeneration,
+        isCurrent: () =>
+            mounted && generation == _mediaGeneration && _navigationOpenCurrent,
         // 起播定位跟着 open 一起下发（见 [PlayerController.open] 的 startAt）：
         // 打开后再 seek 会新建第二条连接，服务端只允许 1 条活动流。
         startAt: _startPositionForOpen(intent.startPosition ?? preloadedStart),
@@ -2289,7 +2503,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     } finally {
       if (identical(controller, _controller)) _liveOpenInFlight = false;
     }
-    if (!mounted || generation != _mediaGeneration) return;
+    if (!mounted || generation != _mediaGeneration || !_navigationOpenCurrent) {
+      return;
+    }
     if (_episodeSwitchFrame case final frame?) {
       if (!outcome.succeeded) {
         setState(_clearEpisodeSwitchFrame);
@@ -2426,8 +2642,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
             : describePlayerFailure(outcome.failureKind!);
       });
       _controller.clearCompleted();
+      _reportNavigationInitialFailure();
       return;
     }
+    _reportNavigationPlaying();
     if (restoreRate != null) {
       await controller.setRate(restoreRate);
       if (!mounted || generation != _mediaGeneration) return;
@@ -4145,6 +4363,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     // 正常的返回路径已由 PopScope 处理，这里是最后兜底（幂等）。
     unawaited(_restoreWindowedModeIfOwned());
     widget.liveSession?.removeListener(_onPlaybackSessionChanged);
+    _navigationPlayingDeadline?.cancel();
+    widget.navigationSession?.removeListener(_onNavigationMatchesChanged);
     widget.queue?.removeListener(_onQueueChanged);
     _playerFocus.dispose();
     _controlsFocus.dispose();
@@ -6205,6 +6425,13 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         overflow: TextOverflow.ellipsis,
       ),
       actions: [
+        if (widget.navigationSession != null)
+          IconButton(
+            key: const ValueKey('player-navigation-sources'),
+            tooltip: '其他来源',
+            icon: const Icon(Icons.swap_horiz),
+            onPressed: _showNavigationSources,
+          ),
         // 播放中真正会**反复碰**的两个留在外面：字幕轨、弹幕开关。
         // 「全屏」不在这里——它归底部控制条（一个动作只有一个家）。
         IconButton(

@@ -14,6 +14,11 @@ import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
 import '../core/detail_recommendation.dart';
 import '../core/detail_source_merge.dart';
+import '../core/navigation_playback.dart';
+import '../core/navigation_playback_target.dart';
+import '../core/resume_migration.dart';
+import '../core/resume_matching.dart';
+import '../services/navigation_playback_session.dart';
 import '../core/episode_aggregation.dart';
 import '../core/episode_manual_match.dart';
 import 'detail_recommendation_state.dart';
@@ -84,6 +89,7 @@ import '../core/history_aggregation.dart';
 import '../core/history_grouping.dart';
 import '../core/history_scope.dart';
 import '../core/history_view.dart';
+import '../core/history_cross_site.dart';
 import '../core/live_settings.dart';
 import '../core/live_site_keywords.dart';
 import '../core/http_api.dart';
@@ -197,6 +203,8 @@ import 'playback_source_context.dart';
 import 'search_state.dart';
 import 'sync_state.dart';
 import 'tmdb_state.dart';
+
+part 'navigation_playback_state.dart';
 
 /// 版本号：CI 用 `--dart-define=APP_VERSION=<pubspec version>` 注入，
 /// 使 exe 文件版本、启动日志、备份/恢复清单与发布 tag 同一口径（§20.1）；
@@ -945,6 +953,8 @@ class AppState extends ChangeNotifier
   ConfigRecord? _activeRecord;
   AppConfig? _config;
   SiteService? _siteService;
+  NavigationPlaybackSession? _navigationPlaybackSession;
+  final Map<String, SiteResult> _navigationSearchResults = {};
 
   /// 安卓接入与同步状态（`docs/phase5/design/02`）。
   ///
@@ -3779,7 +3789,13 @@ class AppState extends ChangeNotifier
       siteListScopeKey,
       current.copyWith(blocked: next),
     );
-    if (ok) _notifyIfAlive();
+    if (ok) {
+      if (blocked) {
+        _navigationSearchResults.remove(key);
+        _navigationPlaybackSession?.excludeSite(key);
+      }
+      _notifyIfAlive();
+    }
     return ok;
   }
 
@@ -4842,6 +4858,7 @@ class AppState extends ChangeNotifier
 
   /// 数据交换前清空所有引用旧库/旧配置的内存状态。
   Future<void> _prepareForDataSwap() async {
+    cancelNavigationPlayback(null, 'data_swap');
     _cancelSearchWork();
     _tmdbSubscription.clear();
     _configMutationEpoch++;
@@ -5555,6 +5572,7 @@ class AppState extends ChangeNotifier
   }
 
   void _attachSiteService() {
+    cancelNavigationPlayback(null, 'site_service_rebuilt');
     _cancelSearchWork();
     revokeProxySession();
     // 配置/注入变化后重新合并（缓存只在同一次装配内有效）。
@@ -7103,6 +7121,7 @@ class AppState extends ChangeNotifier
         _detailResult = null;
         _detailError = null;
       } else {
+        cancelNavigationPlayback(null, 'active_config_removed');
         _cancelSearchWork();
         _config = null;
         _effectiveConfigCache = null;
@@ -7705,6 +7724,25 @@ class AppState extends ChangeNotifier
     int? maxConcurrency,
     Duration timeout = const Duration(seconds: 20),
     bool quick = false,
+  }) => _runSearchAll(
+    keyword,
+    siteKey: siteKey,
+    group: group,
+    scope: scope,
+    maxConcurrency: maxConcurrency,
+    timeout: timeout,
+    quick: quick,
+  );
+
+  Future<MultiSiteSearchOutcome> _runSearchAll(
+    String keyword, {
+    String? siteKey,
+    String? group,
+    SearchSiteScope? scope,
+    int? maxConcurrency,
+    Duration timeout = const Duration(seconds: 20),
+    bool quick = false,
+    Map<String, SiteResult> prefetched = const {},
   }) async {
     final service = _siteService;
     final runId = ++_searchRunId;
@@ -7802,13 +7840,16 @@ class AppState extends ChangeNotifier
         if (outcome.cancelled || !identical(_activeSearch, outcome)) return;
         final site = sites[index];
         try {
-          final value = await _searchRequest(
-            service,
-            site,
-            keyword: keyword,
-            quick: quick,
-            timeout: timeout,
-          );
+          final seed = prefetched[site.key];
+          final value = seed != null
+              ? SiteCallResult(value: seed, latency: Duration.zero)
+              : await _searchRequest(
+                  service,
+                  site,
+                  keyword: keyword,
+                  quick: quick,
+                  timeout: timeout,
+                );
           // 记录初始页的页数与内容指纹（上游 CollectFragment 的
           // `mPaging.recordInitial`）。批次已被取代时不得污染新批次的
           // 分页状态——`_searchPaging` 是跨批次共享的。
@@ -7878,7 +7919,9 @@ class AppState extends ChangeNotifier
 
     if (outcome.cancelled) {
       log.info(
-        '搜索批次 run=$runId 已取消，丢弃 ${entries.length} 个在途结果 keyword=$keyword',
+        '搜索批次 run=$runId 已取消，保留已发布来源=${outcome.results.length} '
+        '条目=${outcome.totalItems} '
+        '未完成来源=${outcome.totalSites - outcome.results.length}；取消后返回的结果不再发布 keyword=$keyword',
         scope: 'search',
       );
       return outcome;
@@ -13087,6 +13130,7 @@ class AppState extends ChangeNotifier
 
   @override
   void dispose() {
+    cancelNavigationPlayback(null, 'state_disposed');
     _cancelSearchWork();
     _disposed = true;
     for (final entry in _backgroundYields.entries) {

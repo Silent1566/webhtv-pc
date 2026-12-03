@@ -599,7 +599,9 @@ void _pageTests() {
     final strip = tester.widget<TmdbEpisodeStrip>(
       find.byKey(const ValueKey('tmdb-episode-strip-quark')),
     );
-    expect(strip.cards.map((card) => card.number), [1, 2]);
+    expect(strip.cards.map((card) => card.number), [-1, -1]);
+    expect(strip.cards.map((card) => card.sourceName), ['未知甲', '未知乙']);
+    expect(strip.cards, hasLength(2));
   });
   testWidgets(
     'numeric filename groups use recognized identity not representative raw position',

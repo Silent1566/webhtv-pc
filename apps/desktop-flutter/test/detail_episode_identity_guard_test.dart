@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/episode_aggregation.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/tmdb_title.dart';
@@ -83,6 +84,9 @@ void main() {
       warmAutoRoutes: false,
     );
     await bootstrapWithoutExternalMeta(state);
+    await state.setNavigationPlaybackSettings(
+      state.navigationPlaybackSettings.copyWith(mode: NavigationPlaybackMode.legacy),
+    );
     expect(
       await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture')),
       isTrue,
@@ -203,7 +207,7 @@ void main() {
       final raw = _line([_sourceName]);
       await loadLine(raw);
       final card = state.tmdb
-          .episodeCardsForEpisodes(raw.episodes, sourceIndices: const [0])
+          .episodeCardsForEpisodes(raw.episodes)
           .single;
       expect(raw.episodes.single.extra, isEmpty);
       expect(card.sourceName, _sourceName);
@@ -260,7 +264,6 @@ void main() {
         final card = state.tmdb
             .episodeCardsForEpisodes(
               [raw.episodes[1]],
-              sourceIndices: const [10],
             )
             .single;
         expect(card.number, 13);

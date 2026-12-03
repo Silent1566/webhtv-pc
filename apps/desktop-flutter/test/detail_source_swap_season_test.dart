@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_season.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -50,6 +51,9 @@ void main() {
       warmAutoRoutes: false,
     );
     await bootstrapWithoutExternalMeta(state);
+    await state.setNavigationPlaybackSettings(
+      state.navigationPlaybackSettings.copyWith(mode: NavigationPlaybackMode.legacy),
+    );
     expect(
       await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture')),
       isTrue,

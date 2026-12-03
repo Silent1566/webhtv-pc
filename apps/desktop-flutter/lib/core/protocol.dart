@@ -55,6 +55,18 @@ bool asFlag(Object? value, {bool fallback = false}) {
   return fallback;
 }
 
+/// Ordinary TVBox capabilities default to one and only explicit one enables them.
+bool _asSiteCapability(Object? value) {
+  if (value == null) return true;
+  if (value is bool) return value;
+  if (value is num) return value == 1;
+  if (value is String) {
+    final text = value.trim().toLowerCase();
+    return text == '1' || text == 'true';
+  }
+  return false;
+}
+
 List<Object?> asList(Object? value) {
   if (value is List) return value;
   if (value == null) return const [];
@@ -577,9 +589,9 @@ class Site {
       ext: map.containsKey('ext') ? map['ext'] : null,
       header: HeaderMap(asMap(map['header'])),
       timeoutSeconds: asInt(map['timeout']),
-      searchable: asFlag(map['searchable']),
-      changeable: asFlag(map['changeable']),
-      quickSearch: asFlag(map['quickSearch']),
+      searchable: _asSiteCapability(map['searchable']),
+      changeable: _asSiteCapability(map['changeable']),
+      quickSearch: _asSiteCapability(map['quickSearch']),
       filterable: asFlag(map['filterable']),
       categories: asList(map['categories'])
           .map(asNonEmptyString)

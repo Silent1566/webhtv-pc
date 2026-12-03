@@ -259,6 +259,14 @@ void main() {
           .position
           .jumpTo(600);
       await tester.pump();
+      final backgroundSearchRequests = requests
+          .where((uri) => uri.queryParameters['wd'] == _title)
+          .toList();
+      expect(
+        backgroundSearchRequests,
+        hasLength(2),
+        reason: '打开详情后默认后台发现应已搜索两个来源',
+      );
       final swap = find.byKey(const ValueKey('nav-source-swap-empty'));
       await tester.ensureVisible(swap);
       await tester.tap(swap);
@@ -272,8 +280,8 @@ void main() {
       );
       expect(
         requests.where((uri) => uri.queryParameters['wd'] == _title),
-        isEmpty,
-        reason: '打开浮层不搜索',
+        backgroundSearchRequests,
+        reason: '打开浮层不应在详情页默认后台发现之外另行搜索',
       );
       expect(find.text('站点详情'), findsNothing);
 

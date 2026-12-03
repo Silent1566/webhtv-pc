@@ -14,6 +14,7 @@ import 'support/test_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
+import 'package:webhtv_pc/core/navigation_playback.dart';
 import 'package:webhtv_pc/core/playback_lines.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/search_site_scope.dart';
@@ -28,7 +29,6 @@ import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/state/search_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/theme.dart';
-import 'package:webhtv_pc/ui/tmdb_detail_page.dart';
 
 import 'detail_recommendations_test.dart' as fixtures;
 
@@ -318,9 +318,9 @@ Future<void> _reveal(WidgetTester tester, Finder target) async {
 
 Future<({double offset, Offset cardPosition})> _openFallback(
   WidgetTester tester, {
-  bool pure = false,
+  bool personWork = false,
 }) async {
-  if (pure) {
+  if (personWork) {
     // 纯 TMDB 详情页只剩这一条生产入口：演职人员 → 人物页 → 作品。
     // 状态条上的「在 TMDB 中查看」（`tmdb-open-detail`）已按用户决策
     // （2026-11-11）删除，见 `browse_pages.dart` 的 `_noLineTmdbAction`。
@@ -331,7 +331,10 @@ Future<({double offset, Offset cardPosition})> _openFallback(
     await _reveal(tester, work);
     await tester.tap(work);
     await _settle(tester);
-    expect(find.byType(TmdbDetailPage), findsOneWidget);
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.extra['tmdb_id'],
+      42,
+    );
   }
   await _reveal(tester, _recommendation());
   for (final row in ['related', 'tmdb', 'douban']) {
@@ -404,6 +407,13 @@ void main() {
     addTearDown(() => deleteTempDirBestEffortSync(dir));
     addTearDown(state.dispose);
     await tester.runAsync(state.bootstrap);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
+      ),
+    );
     final key = GlobalKey();
     final base = buildAppTheme(Brightness.dark);
     await tester.pumpWidget(
@@ -604,13 +614,13 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  for (final pure in [false, true]) {
+  for (final personWork in [false, true]) {
     for (final system in [false, true]) {
       testWidgets(
-        'paths c+d: ${pure ? "pure" : "source"} origin restored after merge and ${system ? "system" : "app-bar"} back',
+        'paths c+d: ${personWork ? "person-work" : "source"} origin restored after merge and ${system ? "system" : "app-bar"} back',
         (tester) async {
           final key = await setup(tester);
-          final before = await _openFallback(tester, pure: pure);
+          final before = await _openFallback(tester, personWork: personWork);
           await _sheet(tester);
           await tester.tap(
             find.byKey(const ValueKey('source-swap-check-playable-real')),
@@ -647,12 +657,15 @@ void main() {
           await _capture(
             tester,
             key,
-            'cd-${pure ? "pure" : "source"}-${system ? "system" : "appbar"}',
+            'cd-${personWork ? "person-work" : "source"}-${system ? "system" : "appbar"}',
           );
           expect(find.byKey(const ValueKey('source-swap-sheet')), findsNothing);
           expect(find.text('需要换源播放'), findsNothing);
-          if (pure) {
-            expect(find.byType(TmdbDetailPage), findsOneWidget);
+          if (personWork) {
+            expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.extra['tmdb_id'],
+      42,
+    );
           } else {
             expect(
               tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
@@ -669,7 +682,7 @@ void main() {
           expect(_recommendation(), findsOneWidget);
           expect(_position(tester).pixels, closeTo(before.offset, 0.01));
           expect(tester.getTopLeft(_recommendation()), before.cardPosition);
-          if (!pure) {
+          if (!personWork) {
             await tester.drag(_pageScrollable(), const Offset(0, 2200));
             await _settle(tester);
             await _reveal(
