@@ -98,5 +98,37 @@ void main() {
       );
       expect(match.matched, isFalse);
     });
+
+    test('目标线路包含多个显式季度时，裸集号保守不猜（禁补第一季）', () {
+      final match = locateUniqueEpisodeInLine(
+        names: const ['S01E01', 'S02E03'],
+        currentName: '03',
+      );
+      expect(match.matched, isFalse);
+      expect(match.skippedReason, isNotNull);
+    });
+
+    test('综艺不同内容版本（会员版/纯享版/加更版）或不同播出日期绝不跨轨匹配', () {
+      final variantMismatch = locateUniqueEpisodeInLine(
+        names: const ['第01期', '第01期 纯享版'],
+        currentName: '第01期 会员版',
+      );
+      expect(variantMismatch.matched, isFalse);
+
+      final dateMismatch = locateUniqueEpisodeInLine(
+        names: const ['2026-03-08 第01期'],
+        currentName: '2026-03-01 第01期',
+      );
+      expect(dateMismatch.matched, isFalse);
+    });
+
+    test('同播出日期与同版本的不同画质唯一命中', () {
+      final match = locateUniqueEpisodeInLine(
+        names: const ['2026-03-01 4K', '2026-03-01 会员版 4K', '2026-03-08 4K'],
+        currentName: '2026-03-01 1080p',
+      );
+      expect(match.matched, isTrue);
+      expect(match.index, 0);
+    });
   });
 }

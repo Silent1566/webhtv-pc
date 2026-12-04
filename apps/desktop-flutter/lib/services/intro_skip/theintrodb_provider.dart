@@ -12,7 +12,8 @@ import '../../core/skip_plan.dart';
 import 'provider.dart';
 
 /// TheIntroDB 数据源。
-class TheIntroDbProvider extends IntroSkipProvider {
+class TheIntroDbProvider extends IntroSkipProvider
+    implements SkipRateLimitHostAware {
   const TheIntroDbProvider();
 
   static const String _endpoint = 'https://api.theintrodb.org/v4/media';
@@ -38,6 +39,9 @@ class TheIntroDbProvider extends IntroSkipProvider {
 
   @override
   int get sourceBit => SkipSourceBits.theintrodb;
+
+  @override
+  String get rateLimitHost => 'api.theintrodb.org';
 
   /// 没有 TMDB 键时查不了，按「这集没数据」返回（理由同 `IntroDbProvider`）。
   @override
@@ -70,15 +74,16 @@ class TheIntroDbProvider extends IntroSkipProvider {
     final segments = <RawSkipSegment>[];
     for (final entry in _fields.entries) {
       for (final body in skipJsonObjects(root[entry.key])) {
-        final start = _timeOf(body, 'start');
-        final end = _timeOf(body, 'end');
-        if (start == null && end == null) continue;
+        final start = skipParseBoundaryMs(body, 'start_ms', 'start_sec');
+        final end = skipParseBoundaryMs(body, 'end_ms', 'end_sec');
+        if (!start.valid || !end.valid) continue;
+        if (start.value == null && end.value == null) continue;
         segments.add(
           RawSkipSegment(
             kind: entry.value,
             provider: id,
-            startMs: start,
-            endMs: end,
+            startMs: start.value,
+            endMs: end.value,
             // 该接口不下发参考时长：0 = 无从折算，尾部段按原始时间戳理解。
             referenceDurationMs: 0,
           ),
@@ -88,8 +93,5 @@ class TheIntroDbProvider extends IntroSkipProvider {
     return segments;
   }
 
-  /// 优先毫秒字段，缺了退回秒字段乘 1000；null 保持 null。
-  static int? _timeOf(Map<String, Object?> body, String prefix) =>
-      skipJsonMs(body['${prefix}_ms']) ??
-      skipJsonSecondsToMs(body['${prefix}_sec']);
+
 }

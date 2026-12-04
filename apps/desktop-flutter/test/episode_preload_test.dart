@@ -114,4 +114,63 @@ void main() {
       expect(start(manual: const SkipSegments(introEndMs: 190000)), 0);
     },
   );
+
+  test('seek cooldown blocks speculative preload until cooldown expires', () {
+    expect(
+      batch(1090000, rate: 2),
+      'ending',
+      reason: 'Without cooldown, ending preload should trigger normally',
+    );
+    expect(
+      episodePreloadBatch(
+        positionMs: 1090000,
+        durationMs: duration,
+        bufferedMs: duration,
+        rate: 2,
+        plan: plan,
+        mode: SkipMode.auto,
+        kinds: SkipKind.outro.bit,
+        handled: const {},
+        earlyStarted: false,
+        endingStarted: false,
+        seekCooldownRemainingMs: 2500,
+      ),
+      isNull,
+      reason: 'Active seek cooldown must suppress speculative next-episode preload',
+    );
+    expect(
+      episodePreloadBatch(
+        positionMs: 1125000,
+        durationMs: duration,
+        bufferedMs: 15000,
+        rate: 1,
+        plan: plan,
+        mode: SkipMode.auto,
+        kinds: SkipKind.outro.bit,
+        handled: const {},
+        earlyStarted: false,
+        endingStarted: false,
+        preparingForSeek: true,
+        seekCooldownRemainingMs: 2500,
+      ),
+      isNull,
+      reason: 'Even during seek preparation, active cooldown prevents immediate preload',
+    );
+    expect(
+      episodePreloadBatch(
+        positionMs: 1090000,
+        durationMs: duration,
+        bufferedMs: duration,
+        rate: 2,
+        plan: plan,
+        mode: SkipMode.auto,
+        kinds: SkipKind.outro.bit,
+        handled: const {},
+        earlyStarted: false,
+        endingStarted: false,
+        seekCooldownRemainingMs: 0,
+      ),
+      EpisodePreloadBatch.ending,
+    );
+  });
 }

@@ -63,7 +63,10 @@ enum SettingsWriter {
   tmdbConfig('tmdb'),
 
   /// 应用更新偏好（ADR-0015）。
-  update('update');
+  update('update'),
+
+  /// WebDAV 非敏感配置（凭据只进入系统凭据存储）。
+  webdavSync('webdav');
 
   const SettingsWriter(this.tag);
 

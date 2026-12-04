@@ -8,6 +8,7 @@
 /// （`core/history_cross_site.dart`）与进度迁移用的都是它，三处不能各写一份正则。
 library;
 
+import 'episode_aggregation.dart';
 import 'tmdb_title.dart';
 
 /// 命中依据：集名相同。
@@ -15,6 +16,9 @@ const String lineMatchBasisEpisodeName = 'episode_name';
 
 /// 命中依据：集号相同（命名习惯不同的常态）。
 const String lineMatchBasisEpisodeNumber = 'episode_number';
+
+/// 命中依据：综艺播出日期与版本相同。
+const String lineMatchBasisAirDate = 'air_date';
 
 /// 在目标线路里定位「正在看的这一集」的结果。
 ///
@@ -66,14 +70,49 @@ LineEpisodeMatch locateUniqueEpisodeInLine({
   if (byName.length > 1) {
     return LineEpisodeMatch.skipped('集名在目标线路里重复 ${byName.length} 次，无法确定同一集');
   }
+  final currentAirDate = episodeAirDate(currentName);
+  final currentVariant = episodeVarietyVariant(currentName);
+  final currentPart = EpisodeAggregation.contentPart(currentName);
   final number = sourceEpisodeNumber(currentName);
   if (number <= 0) {
+    if (currentAirDate.isNotEmpty) {
+      final byDate = <int>[
+        for (var i = 0; i < names.length; i++)
+          if (episodeAirDate(names[i]) == currentAirDate &&
+              episodeVarietyVariant(names[i]) == currentVariant &&
+              EpisodeAggregation.contentPart(names[i]) == currentPart)
+            i,
+      ];
+      if (byDate.length == 1) {
+        return LineEpisodeMatch.matched(byDate.single, lineMatchBasisAirDate);
+      }
+      if (byDate.length > 1) {
+        return LineEpisodeMatch.skipped(
+          '播出日期 $currentAirDate 在目标线路里命中 ${byDate.length} 处，无法确定同一集',
+        );
+      }
+      return LineEpisodeMatch.skipped('目标线路没有 $currentAirDate 这一期');
+    }
     return const LineEpisodeMatch.skipped('当前集名解析不出集号');
   }
   final season = sourceSeasonNumber(currentName);
+  if (season <= 0) {
+    final targetSeasons = <int>{
+      for (final name in names)
+        if (sourceSeasonNumber(name) > 0) sourceSeasonNumber(name),
+    };
+    if (targetSeasons.length > 1) {
+      return const LineEpisodeMatch.skipped(
+        '目标线路包含多个季度，当前集缺少季号，无法确定同一集',
+      );
+    }
+  }
   final byNumber = <int>[
     for (var i = 0; i < names.length; i++)
       if (sourceEpisodeNumber(names[i]) == number &&
+          episodeAirDate(names[i]) == currentAirDate &&
+          episodeVarietyVariant(names[i]) == currentVariant &&
+          EpisodeAggregation.contentPart(names[i]) == currentPart &&
           (season <= 0 ||
               sourceSeasonNumber(names[i]) <= 0 ||
               sourceSeasonNumber(names[i]) == season))

@@ -1218,4 +1218,51 @@ void main() {
       );
     });
   });
+
+  group('variety airDate, variant and metadata safety (P2)', () {
+    test('parses normalized airDate across formats and ignores directory paths', () {
+      expect(episodeAirDate('2026-03-01 第1期'), '2026-03-01');
+      expect(episodeAirDate('20260301 加更版.mp4'), '2026-03-01');
+      expect(episodeAirDate('2026年3月1日 纯享版'), '2026-03-01');
+      expect(episodeAirDate('/2025-01-01/第3集.mkv'), '');
+      expect(episodeAirDate('2026-03-01 2026-03-08 合集'), '');
+      expect(episodeAirDate('剧名 2025 1080p'), '');
+    });
+
+    test('parses variety variants independently from regular episodes', () {
+      expect(episodeVarietyVariant('第1期 会员版'), 'member');
+      expect(episodeVarietyVariant('20260301 加更版'), 'extra');
+      expect(episodeVarietyVariant('第03期 纯享版'), 'pure');
+      expect(episodeVarietyVariant('第03期 未播片段'), 'behind');
+      expect(episodeVarietyVariant('第03期 正片'), '');
+    });
+
+    test('blocks variety airDate and variant episodes from single-episode TMDB scraping', () {
+      expect(metadataEpisodeNumber('2026-03-01 第1期'), -1);
+      expect(metadataEpisodeNumber('第1期 会员版'), -1);
+      expect(metadataEpisodeNumber('第2期 加更版'), -1);
+      expect(metadataEpisodeNumber('第3期 纯享版'), -1);
+      expect(metadataEpisodeNumber('20260301 第4期'), -1);
+      expect(metadataEpisodeNumber('第1集'), 1);
+      expect(metadataEpisodeNumber('番综第1期'), 1);
+    });
+
+    test('separates variety variants into distinct groups while aggregating same airDate resolutions', () {
+      final groups = EpisodeAggregation.build([
+        episode('2026-03-01 1080p', url: 'date-1080'),
+        episode('2026-03-01 2160p', url: 'date-2160'),
+        episode('2026-03-01 会员版', url: 'date-member'),
+        episode('第1期', url: 'ep1-main'),
+        episode('第1期 纯享版', url: 'ep1-pure'),
+        episode('第1期 加更版', url: 'ep1-extra'),
+      ]);
+      expect(groups, hasLength(5));
+      expect(groups[0].versions.map((v) => v.episode.url), ['date-1080', 'date-2160']);
+      expect(groups[0].label, contains('2026-03-01'));
+      expect(groups[1].versions.map((v) => v.episode.url), ['date-member']);
+      expect(groups[2].versions.map((v) => v.episode.url), ['ep1-main']);
+      expect(groups[3].versions.map((v) => v.episode.url), ['ep1-pure']);
+      expect(groups[4].versions.map((v) => v.episode.url), ['ep1-extra']);
+    });
+  });
 }

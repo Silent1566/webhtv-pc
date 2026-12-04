@@ -2,6 +2,9 @@ import 'dart:math' as math;
 
 import 'skip_plan.dart';
 
+/// Seek 后的投机预加载冷却窗口（毫秒），避免拖动进度条后立即与主播放抢占连接。
+const int episodePreloadSeekCooldownMs = 3000;
+
 enum EpisodePreloadBatch { early, ending }
 
 EpisodePreloadBatch? episodePreloadBatch({
@@ -16,8 +19,13 @@ EpisodePreloadBatch? episodePreloadBatch({
   required bool earlyStarted,
   required bool endingStarted,
   bool preparingForSeek = false,
+  int seekCooldownRemainingMs = 0,
 }) {
-  if (!rate.isFinite || rate <= 0 || positionMs <= 0 || durationMs <= 0) {
+  if (!rate.isFinite ||
+      rate <= 0 ||
+      positionMs <= 0 ||
+      durationMs <= 0 ||
+      seekCooldownRemainingMs > 0) {
     return null;
   }
   final transitionMs = episodePreloadTransitionMs(
