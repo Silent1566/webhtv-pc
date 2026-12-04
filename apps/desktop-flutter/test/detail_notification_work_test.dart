@@ -14,6 +14,7 @@ import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
 import 'package:webhtv_pc/services/site_service.dart';
+import 'package:webhtv_pc/services/tmdb_season_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
@@ -79,7 +80,11 @@ class _NotificationState extends AppState with ExternalMetaOff {
     Site? siteOverride,
   }) async {}
   @override
-  Future<void> reloadTmdb() async {}
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async {}
   @override
   Future<PlaybackDecision?> resolvePlayback({
     required String episodeTarget,

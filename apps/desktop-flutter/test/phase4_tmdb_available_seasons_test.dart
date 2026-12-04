@@ -6,6 +6,7 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/tmdb_season.dart';
+import 'package:webhtv_pc/services/tmdb_season_service.dart';
 
 void main() {
   group('可播放季度解析 A–G（§4.3）', () {
@@ -44,6 +45,28 @@ void main() {
         seasonCounts: const {1: 12, 2: 10, 3: 8},
       );
       expect(seasons, isEmpty);
+    });
+
+    test('季度解析为 S1 后，可播放季度不能反向变成 S0', () {
+      final service = TmdbSeasonService(store: InMemoryTmdbSeasonStore());
+      final outcome = service.resolve(
+        const TmdbSeasonResolveRequest(
+          siteKey: 'source',
+          vodId: 'show',
+          sourceTitle: '嫁金钗',
+          line: TmdbSourceLine(
+            flagKey: 'line',
+            sourceFlag: '线路',
+            episodeNames: ['第1集', '第2集', '第3集', '第4集'],
+            sourceEpisodeNumbers: [1, 2, 3, 4],
+          ),
+          tmdbId: 1399,
+          tmdbSeasons: [0, 1],
+          seasonCounts: {0: 41, 1: 30},
+        ),
+      );
+      expect(outcome.scope, const KnownSeason(1));
+      expect(outcome.availableSeasons, [1]);
     });
 
     test('B 标题季度含于 TMDB → 单季', () {

@@ -778,25 +778,18 @@ abstract final class TmdbEpisodeCards {
   /// 把线路剧集映射为卡片列表。
   ///
   /// - `metadataByNumber`：TMDB 集号 → 集元数据（当前季度的 `episodes[]`）；
-  /// - 未匹配到元数据的集仍产出卡片（只有来源集名，不丢集）。
+  /// - 未匹配到元数据的集仍产出卡片并保留源文件名，不补集、不丢集。
   static List<TmdbEpisodeCard> build({
     required List<String> sourceNames,
     required Map<int, TmdbEpisode> metadataByNumber,
     int seasonNumber = 0,
-    List<String> fallbackStills = const [],
   }) {
     final cards = <TmdbEpisodeCard>[];
     for (var index = 0; index < sourceNames.length; index++) {
       final name = sourceNames[index];
       final number = metadataEpisodeNumber(name);
       final metadata = number > 0 ? metadataByNumber[number] : null;
-      // 元数据缺失剧照时才按顺序回退；回退只影响**图片**，
-      // 不影响集号与标题（标题仍用来源集名，不猜测）。
-      final still =
-          metadata?.stillUrl ??
-          (number > 0 && index < fallbackStills.length
-              ? fallbackStills[index]
-              : null);
+      final still = metadata?.stillUrl;
       cards.add(
         TmdbEpisodeCard(
           number: number,

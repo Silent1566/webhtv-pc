@@ -123,6 +123,8 @@ Future<Future<List<SwapRow>?>> _openSheet(
   SourceSwapSearch? onSearch,
   List<String>? calls,
   List<SearchSiteOption>? siteOptions,
+  List<String>? initialSiteKeys,
+  Future<void> Function(List<String> siteKeys)? onSiteSelectionConfirmed,
   String keyword = '示例剧',
   SourceStatus Function(String siteKey)? statusOf,
   // 加载态里有一个无限循环的 spinner，pumpAndSettle 永远等不到静止，
@@ -156,6 +158,8 @@ Future<Future<List<SwapRow>?>> _openSheet(
                       : await onProbeResult(candidate),
                   statusOf: statusOf,
                   siteOptions: siteOptions,
+                  initialSiteKeys: initialSiteKeys,
+                  onSiteSelectionConfirmed: onSiteSelectionConfirmed,
                 );
               },
               child: const Text('换源'),
@@ -181,7 +185,11 @@ Future<void> _tapKey(WidgetTester tester, String key) async {
 }
 
 bool _checked(WidgetTester tester, String key) {
-  return tester.widget<Checkbox>(find.byKey(ValueKey(key))).value ?? false;
+  final finder = find.byKey(ValueKey(key));
+  if (key.startsWith('search-site-check-')) {
+    return tester.widget<CheckboxListTile>(finder).value ?? false;
+  }
+  return tester.widget<Checkbox>(finder).value ?? false;
 }
 
 void main() {
@@ -261,6 +269,7 @@ void main() {
         calls: calls,
       );
       expect(calls, isEmpty);
+      expect(find.text('搜索站点 · 2 / 2'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('source-swap-row-site-a-100')),
         findsNothing,
@@ -283,6 +292,121 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, isEmpty);
       expect(find.text('搜索站点 · 1 / 2'), findsOneWidget);
+    });
+
+    testWidgets('确认的站点勾选在关闭后恢复，并与当前可搜索站点取交集', (tester) async {
+      _useTallViewport(tester);
+      var remembered = <String>[];
+      final selected = <List<String>>[];
+      final calls = <String>[];
+      const availableSites = [
+        SearchSiteOption(siteKey: 'site-a', name: '甲站'),
+        SearchSiteOption(siteKey: 'site-b', name: '乙站'),
+        SearchSiteOption(siteKey: 'site-c', name: '丙站'),
+        SearchSiteOption(siteKey: 'disabled', name: '停用站', enabled: false),
+      ];
+
+      final closed = await _openSheet(
+        tester,
+        siteOptions: availableSites,
+        onProbe: (_) async => [],
+        calls: calls,
+        onSiteSelectionConfirmed: (keys) async {
+          remembered = keys;
+          selected.add(keys);
+        },
+      );
+      await _tapKey(tester, 'source-swap-sites');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'search-site-clear');
+      await _tapKey(tester, 'search-site-check-site-b');
+      await _tapKey(tester, 'search-site-apply');
+      await tester.pumpAndSettle();
+
+      expect(remembered, ['site-b']);
+      expect(selected, hasLength(1));
+      expect(calls, isEmpty);
+      await _tapKey(tester, 'source-swap-close');
+      await tester.pumpAndSettle();
+      await closed;
+
+      await _openSheet(
+        tester,
+        siteOptions: availableSites,
+        initialSiteKeys: [...remembered, 'removed-site'],
+        onProbe: (_) async => [],
+        calls: calls,
+      );
+      expect(find.text('搜索站点 · 1 / 3'), findsOneWidget);
+      await _tapKey(tester, 'source-swap-sites');
+      await tester.pumpAndSettle();
+      expect(_checked(tester, 'search-site-check-site-a'), isFalse);
+      expect(_checked(tester, 'search-site-check-site-b'), isTrue);
+      expect(_checked(tester, 'search-site-check-site-c'), isFalse);
+      expect(_checked(tester, 'search-site-check-disabled'), isFalse);
+      expect(calls, isEmpty);
+    });
+
+    testWidgets('取消站点选择不写偏好且下次仍是取消前范围', (tester) async {
+      _useTallViewport(tester);
+      final saved = <String>['site-b'];
+      var saves = 0;
+      await _openSheet(
+        tester,
+        siteOptions: sites,
+        initialSiteKeys: saved,
+        onProbe: (_) async => [],
+        onSiteSelectionConfirmed: (keys) async {
+          saved
+            ..clear()
+            ..addAll(keys);
+          saves++;
+        },
+      );
+      await _tapKey(tester, 'source-swap-sites');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'search-site-check-site-a');
+      await _tapKey(tester, 'search-site-cancel');
+      await tester.pumpAndSettle();
+      expect(saves, 0);
+      expect(saved, ['site-b']);
+
+      await _tapKey(tester, 'source-swap-sites');
+      await tester.pumpAndSettle();
+      expect(_checked(tester, 'search-site-check-site-a'), isFalse);
+      expect(_checked(tester, 'search-site-check-site-b'), isTrue);
+      await _tapKey(tester, 'search-site-cancel');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-close');
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('恢复的显式空勾选保持为空并禁用搜索', (tester) async {
+      _useTallViewport(tester);
+      final calls = <String>[];
+      await _openSheet(
+        tester,
+        siteOptions: sites,
+        initialSiteKeys: const [],
+        onProbe: (_) async => [],
+        calls: calls,
+      );
+
+      expect(find.text('搜索站点 · 0 / 2'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const ValueKey('source-swap-search')),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(const ValueKey('source-swap-query')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      expect(calls, isEmpty);
+      await _tapKey(tester, 'source-swap-close');
+      await tester.pumpAndSettle();
     });
 
     testWidgets('搜索按钮和 Enter 精确传递所选站点，同关键词可以再次提交', (tester) async {

@@ -550,7 +550,11 @@ class _DetailState extends AppState with ExternalMetaOff {
   @override
   TmdbState get tmdb => _fixtureTmdb;
   @override
-  Future<void> reloadTmdb() async {}
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async {}
   @override
   Future<PlaybackDecision?> resolvePlayback({
     required String episodeTarget,

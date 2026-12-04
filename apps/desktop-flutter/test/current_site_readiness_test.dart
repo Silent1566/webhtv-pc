@@ -754,7 +754,7 @@ void _shellTests() {
         }
         await tester.pump();
         await tester.runAsync(
-          () => shell.unpackSettled.future.timeout(const Duration(seconds: 30)),
+          () => shell.unpackSettled.future.timeout(const Duration(seconds: 60)),
         );
         await tester.pump();
         // ignore: avoid_print

@@ -16,6 +16,17 @@ import 'dart:convert';
 
 import 'tmdb_identity.dart';
 
+/// 正片季按季号升序展示，特别篇保留在最后；不改变季号或来源映射。
+List<int> tmdbSeasonDisplayOrder(Iterable<int> seasons) {
+  final ordered = seasons.where((season) => season >= 0).toSet().toList();
+  ordered.sort((a, b) {
+    if (a == 0) return b == 0 ? 0 : 1;
+    if (b == 0) return -1;
+    return a.compareTo(b);
+  });
+  return ordered;
+}
+
 // ---------------------------------------------------------------------------
 // §2.4 SeasonSegment
 // ---------------------------------------------------------------------------
