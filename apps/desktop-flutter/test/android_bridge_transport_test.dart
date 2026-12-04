@@ -294,11 +294,11 @@ void main() {
     if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
   });
 
-  group('存储层：schema 13 的 bridge_transport', () {
-    test('schemaVersion 从 12 升到 13，新建库同样带这一列', () {
-      expect(AppDatabase.schemaVersion, 13);
+  group('存储层：schema 13 引入的 bridge_transport', () {
+    test('当前 schema 保留桥接传输列，新建库版本与声明一致', () {
+      expect(AppDatabase.schemaVersion, greaterThanOrEqualTo(13));
       final db = AppDatabase.inMemory();
-      expect(db.schemaVersionValue, '13');
+      expect(db.schemaVersionValue, AppDatabase.schemaVersion.toString());
       db.dispose();
     });
 
@@ -309,7 +309,7 @@ void main() {
       final opened = AppDatabase.open(path);
       expect(opened.succeeded, isTrue, reason: opened.error);
       final db = opened.database!;
-      expect(db.schemaVersionValue, '13');
+      expect(db.schemaVersionValue, AppDatabase.schemaVersion.toString());
 
       final legacy = db.listConfigs().single;
       expect(legacy.bridgeTransport, '');

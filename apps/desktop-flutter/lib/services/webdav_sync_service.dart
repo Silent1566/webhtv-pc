@@ -41,7 +41,10 @@ class FileWebDavSyncJournalStore implements WebDavSyncJournalStore {
         try {
           await file.readAsBytes();
         } on FileSystemException catch (error) {
-          if (error.osError?.errorCode == 2) return WebDavSyncJournal.empty();
+          final code = error.osError?.errorCode;
+          if (code == 2 || (Platform.isWindows && code == 3)) {
+            return WebDavSyncJournal.empty();
+          }
           rethrow;
         }
       }

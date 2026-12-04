@@ -922,6 +922,7 @@ class HttpWebDavTransport implements WebDavRemote {
       osMsgLower.contains('actively refused') ||
       osCode == 111 ||
       osCode == 61 ||
+      osCode == 1225 || // WinError.h ERROR_CONNECTION_REFUSED (ConnectEx).
       osCode == 10061;
 
   static bool _isNetworkUnreachable(

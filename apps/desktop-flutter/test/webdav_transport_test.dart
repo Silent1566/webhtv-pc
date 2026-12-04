@@ -465,24 +465,46 @@ void main() {
     },
   );
 
+  test('raw fixture records fragmented header and body exactly once', () {
+    final rawHeaders = <String>[];
+    final reader = _RawRequestReader(rawHeaders);
+    const head = 'PUT /sync/upload.tmp HTTP/1.1\r\nContent-Length: 4';
+    expect(reader.add(ascii.encode('PUT /sync/upload.tmp HTTP/1.1\r')), isNull);
+    expect(reader.add(ascii.encode('\nContent-Length: 4\r\n\r')), isNull);
+    expect(rawHeaders, isEmpty);
+    expect(reader.add(ascii.encode('\na')), isNull);
+    expect(rawHeaders, isEmpty);
+    expect(reader.add(ascii.encode('bc')), isNull);
+    expect(rawHeaders, isEmpty);
+    expect(reader.add(ascii.encode('d')), head);
+    expect(rawHeaders, [head]);
+    // A second callback while the response is awaiting flush must not re-handle it.
+    expect(reader.add(ascii.encode('GET /ignored HTTP/1.1\r\n\r\n')), isNull);
+    expect(rawHeaders, [head]);
+  });
+
+  test('raw fixture measures fragmented UTF-8 body by bytes', () {
+    final rawHeaders = <String>[];
+    final reader = _RawRequestReader(rawHeaders);
+    final body = utf8.encode('雪é');
+    final head = 'PUT /sync/upload.tmp HTTP/1.1\r\nContent-Length: ${body.length}';
+    expect(reader.add(ascii.encode('$head\r\n\r\n')), isNull);
+    expect(reader.add(body.sublist(0, 1)), isNull);
+    expect(reader.add(body.sublist(1, 3)), isNull);
+    expect(reader.add(body.sublist(3)), head);
+    expect(rawHeaders, [head]);
+  });
+
   test('normal create and update send exact HTTP header casing and values', () async {
     final rawHeaders = <String>[];
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(server.close);
     server.listen((socket) async {
-      final buffer = StringBuffer();
+      final reader = _RawRequestReader(rawHeaders);
       late final StreamSubscription<List<int>> sub;
       sub = socket.listen((data) async {
-        buffer.write(utf8.decode(data, allowMalformed: true));
-        final text = buffer.toString();
-        final headerEnd = text.indexOf('\r\n\r\n');
-        if (headerEnd < 0) return;
-        final head = text.substring(0, headerEnd);
-        rawHeaders.add(head);
-        final lower = head.toLowerCase();
-        final match = RegExp(r'content-length:\s*(\d+)').firstMatch(lower);
-        final need = match == null ? 0 : int.parse(match.group(1)!);
-        if (text.length - headerEnd - 4 < need) return;
+        final head = reader.add(data);
+        if (head == null) return;
         await sub.cancel();
         if (head.startsWith('PUT ') && head.contains('.tmp')) {
           socket.write(
@@ -543,9 +565,15 @@ void main() {
       isTrue,
     );
     expect(
+      rawHeaders.map((head) => head.split(' ').first),
+      ['PUT', 'GET', 'MOVE', 'PUT'],
+    );
+    expect(
       rawHeaders[0],
       allOf(
-        contains('Authorization: Basic '),
+        contains(
+          'Authorization: Basic ${base64.encode(utf8.encode('alice:secret'))}\r\n',
+        ),
         contains('If-None-Match: *'),
         contains('Content-Type: application/json; charset=utf-8'),
       ),
@@ -561,7 +589,9 @@ void main() {
     expect(
       rawHeaders[3],
       allOf(
-        contains('Authorization: Basic '),
+        contains(
+          'Authorization: Basic ${base64.encode(utf8.encode('alice:secret'))}\r\n',
+        ),
         contains('If-Match: "v1"'),
         contains('Content-Type: application/json; charset=utf-8'),
       ),
@@ -670,4 +700,28 @@ class _TrackingHttpClientRequest implements HttpClientRequest {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _RawRequestReader {
+  _RawRequestReader(this.rawHeaders);
+
+  final List<String> rawHeaders;
+  final _buffer = <int>[];
+  bool _handled = false;
+
+  String? add(List<int> data) {
+    if (_handled) return null;
+    _buffer.addAll(data);
+    final text = latin1.decode(_buffer);
+    final headerEnd = text.indexOf('\r\n\r\n');
+    if (headerEnd < 0) return null;
+    final head = text.substring(0, headerEnd);
+    final lower = head.toLowerCase();
+    final match = RegExp(r'content-length:\s*(\d+)').firstMatch(lower);
+    final need = match == null ? 0 : int.parse(match.group(1)!);
+    if (_buffer.length - headerEnd - 4 < need) return null;
+    _handled = true;
+    rawHeaders.add(head);
+    return head;
+  }
 }

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/webdav_sync.dart';
@@ -247,6 +248,46 @@ void main() {
       expect(removedSource.document.historyTombstones, isEmpty);
       expect(removedSource.document.history[item.matchKey], item);
     });
+  });
+
+  test('first sync creates a journal under missing parents', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'first-webdav-sync-',
+    );
+    addTearDown(() => directory.delete(recursive: true));
+    final file = File.fromUri(
+      directory.uri.resolve('missing/parent/journal.json'),
+    );
+    final journal = FileWebDavSyncJournalStore(file);
+    final item = _history();
+    final snapshot = WebDavSyncSnapshot(history: [item]);
+    final remote = _Remote(WebDavSyncDocument.empty(), exists: false);
+    final phases = <String>[];
+
+    expect(await file.parent.exists(), isFalse);
+    final result = await WebDavSyncCoordinator.sync(
+      store: _MemoryStore(snapshot),
+      journalStore: journal,
+      remote: remote,
+      nowMs: 300,
+      onPhase: phases.add,
+    );
+
+    expect(result.after.history, [item]);
+    expect(remote.puts, 1);
+    expect(remote.document.history, contains(item.matchKey));
+    expect((await journal.read()).document.history, contains(item.matchKey));
+    expect(phases, [
+      'snapshot',
+      'journal_read',
+      'journal_write',
+      'fetch',
+      'merge',
+      'journal_write',
+      'upload',
+      'apply',
+      'settle',
+    ]);
   });
 
   test('cancel after remote GET keeps durable journal and does not apply local state', () async {
