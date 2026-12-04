@@ -122,6 +122,39 @@ _FakeClient _tmdbClient() => _FakeClient()
   })
   ..route('/videos', {'results': []});
 
+_FakeClient _specialSeasonClient() => _FakeClient()
+  ..route('/search/multi', {
+    'results': [
+      {
+        'id': 1399,
+        'media_type': 'tv',
+        'name': '导航剧',
+        'first_air_date': '2024-01-01',
+      },
+    ],
+  })
+  ..route('/tv/1399', {
+    'id': 1399,
+    'name': '导航剧',
+    'seasons': [
+      {'season_number': 0, 'episode_count': 1},
+      {'season_number': 1, 'episode_count': 1},
+    ],
+  })
+  ..route('/season/0', {
+    'season_number': 0,
+    'episodes': [
+      {'episode_number': 1, 'name': 'Special E1', 'season_number': 0},
+    ],
+  })
+  ..route('/season/1', {
+    'season_number': 1,
+    'episodes': [
+      {'episode_number': 1, 'name': 'S1E1', 'season_number': 1},
+    ],
+  })
+  ..route('/videos', {'results': []});
+
 _FakeClient _movieClient() => _FakeClient()
   ..route('/search/multi', {
     'results': [
@@ -225,7 +258,11 @@ class _TestAppState extends AppState with ExternalMetaOff {
   final List<String> reloads = [];
 
   @override
-  Future<void> reloadTmdb() async => reloads.add('reload');
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async => reloads.add('reload');
 
   final TmdbState _fakeTmdb;
   final Site? _fakeSite;
@@ -785,9 +822,63 @@ void main() {
     await _revealInViewport(tester, cards);
     expect(cards, findsNWidgets(5), reason: 'TMDB 全集 S1(3)+S2(2)=5，不是站源的 2 集');
     expect(
+      tester.widget<Text>(find.byKey(const ValueKey('tmdb-status-matched'))).data,
+      'TMDB · 导航剧 · 全部 2 季',
+      reason: '导航源把全集都作为当前卡片展示，不能报季度待定或误报当前季',
+    );
+    expect(
       _episodeCards('tmdb-episode-card-线路一-'),
       findsNothing,
       reason: '导航源不得走「线路几集就出几张卡」的既有路径',
+    );
+  });
+
+  testWidgets('导航源全集按正片季优先，特别篇排在最后', (tester) async {
+    final capture = GlobalKey();
+    final state = await stateForClient(tester, _specialSeasonClient());
+    final tmdb = state.tmdb;
+    final vod = _navVod();
+    await loadTmdb(tmdb, vod, nav: true);
+    await tmdb.ensureAllSeasonEpisodes(generation: tmdb.generation);
+    await pumpDetail(
+      tester,
+      state,
+      vod,
+      viewport: const Size(1280, 800),
+      captureKey: capture,
+    );
+    expect(tmdb.episodesBySeason.keys.toSet(), {0, 1});
+
+    final firstCard = find.byKey(ValueKey('$_navCardPrefix-0'));
+    await _revealInViewport(tester, firstCard);
+    final phase = Platform.environment['SEASON_ORDER_CAPTURE'] ?? '';
+    if (phase.isNotEmpty) {
+      await tester.pump();
+      await tester.runAsync(() async {
+        final render = capture.currentContext!.findRenderObject()!
+            as RenderRepaintBoundary;
+        final image = await render.toImage(pixelRatio: 1);
+        try {
+          final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+          final directory = Directory('../../.local/season-order');
+          await directory.create(recursive: true);
+          await File('${directory.path}/$phase.png')
+              .writeAsBytes(bytes!.buffer.asUint8List());
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+    expect(
+      find.descendant(of: firstCard, matching: find.text('S1E1')),
+      findsOneWidget,
+      reason: '所有季摊平展示时，第一季应先于特别篇',
+    );
+    final specialCard = find.byKey(ValueKey('$_navCardPrefix-1'));
+    expect(
+      find.descendant(of: specialCard, matching: find.text('E1')),
+      findsOneWidget,
+      reason: '特别篇保留在普通季度之后',
     );
   });
 

@@ -169,6 +169,8 @@ Future<List<SwapRow>?> showSourceSwapSheet(
   required SourceSwapSearch onSearch,
   required SourceSwapProbe onProbe,
   List<SearchSiteOption>? siteOptions,
+  List<String>? initialSiteKeys,
+  Future<void> Function(List<String> siteKeys)? onSiteSelectionConfirmed,
   int initialSimilarity = 30,
   Future<void> Function(int value)? onSimilarityChanged,
   SourceStatus Function(String siteKey)? statusOf,
@@ -190,6 +192,8 @@ Future<List<SwapRow>?> showSourceSwapSheet(
       onSearch: onSearch,
       onProbe: onProbe,
       siteOptions: siteOptions,
+      initialSiteKeys: initialSiteKeys,
+      onSiteSelectionConfirmed: onSiteSelectionConfirmed,
       initialSimilarity: initialSimilarity,
       onSimilarityChanged: onSimilarityChanged,
       statusOf: statusOf,
@@ -209,6 +213,8 @@ class SourceSwapSheet extends StatefulWidget {
     required this.onSearch,
     required this.onProbe,
     this.siteOptions,
+    this.initialSiteKeys,
+    this.onSiteSelectionConfirmed,
     this.initialSimilarity = 30,
     this.onSimilarityChanged,
     this.statusOf,
@@ -225,6 +231,8 @@ class SourceSwapSheet extends StatefulWidget {
   final SourceSwapSearch onSearch;
   final SourceSwapProbe onProbe;
   final List<SearchSiteOption>? siteOptions;
+  final List<String>? initialSiteKeys;
+  final Future<void> Function(List<String> siteKeys)? onSiteSelectionConfirmed;
   final int initialSimilarity;
   final Future<void> Function(int value)? onSimilarityChanged;
   final SourceStatus Function(String siteKey)? statusOf;
@@ -238,13 +246,23 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   late final List<SearchSiteOption>? _siteOptions = widget.siteOptions == null
       ? null
       : List.unmodifiable(widget.siteOptions!);
-  late SearchSiteScope _scope = _siteOptions == null
-      ? const SearchSiteScope.all()
-      : SearchSiteScope.only(
-          _siteOptions
-              .where((site) => site.enabled)
-              .map((site) => site.siteKey),
-        );
+  late SearchSiteScope _scope = _initialScope;
+
+  SearchSiteScope get _initialScope {
+    final options = _siteOptions;
+    if (options == null) return const SearchSiteScope.all();
+    final selectableKeys = {
+      for (final site in options)
+        if (site.enabled) site.siteKey.trim(),
+    };
+    final savedKeys = widget.initialSiteKeys;
+    return SearchSiteScope.only(
+      savedKeys == null
+          ? selectableKeys
+          : savedKeys.where(selectableKeys.contains),
+    );
+  }
+
   SearchSiteScope? _submittedScope;
   int _submission = 0;
   int? _previousRunId;
@@ -280,7 +298,10 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       sites: _siteOptions!,
       initialScope: _scope,
     );
-    if (mounted && scope != null) setState(() => _scope = scope);
+    if (mounted && scope != null) {
+      setState(() => _scope = scope);
+      await widget.onSiteSelectionConfirmed?.call(scope.siteKeys!.toList());
+    }
   }
 
   /// 每行**自己的**解析/勾选状态，按 (siteKey, vodId) 长期保存。

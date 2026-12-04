@@ -402,7 +402,7 @@ void main() {
         final first = supervisor.hostFor(manifest.key)!;
         hosts.add(first);
         time.advance(_idleTimeout);
-        expect(supervisor.hostFor(manifest.key), isNull);
+        await drainIdle(first);
         final secondResult = await adapter.play(site, episodeTarget: target);
         final second = supervisor.hostFor(manifest.key)!;
         hosts.add(second);

@@ -101,6 +101,7 @@ class TmdbStatusBar extends StatelessWidget {
     this.onRematch,
     this.onSelectSeason,
     this.onRetry,
+    this.allSeasons = false,
   });
 
   final TmdbState state;
@@ -109,6 +110,7 @@ class TmdbStatusBar extends StatelessWidget {
   final VoidCallback? onRematch;
   final VoidCallback? onSelectSeason;
   final VoidCallback? onRetry;
+  final bool allSeasons;
 
   @override
   Widget build(BuildContext context) {
@@ -185,6 +187,8 @@ class TmdbStatusBar extends StatelessWidget {
             title: state.item?.title ?? '',
             isTv: state.item?.isTv == true,
             selectedSeason: state.selectedSeason,
+            seasonNumbers: state.seasonEpisodeCounts.keys.toList(),
+            allSeasons: allSeasons,
           ),
           key: const ValueKey('tmdb-status-matched'),
           style: theme.textTheme.bodyMedium?.copyWith(
@@ -296,12 +300,23 @@ String tmdbStatusSummary({
   required String title,
   required bool isTv,
   required int selectedSeason,
+  List<int> seasonNumbers = const [],
+  bool allSeasons = false,
 }) {
   if (!isTv) return 'TMDB · $title';
-  // 未确定季度也要说出来：季度区退场后，这一行是页面上**唯一**的季度说明，
-  // 只写片名会让用户以为「这剧没有季度这回事」。
-  final season = selectedSeason >= 0
-      ? ' · ${_seasonLabel(selectedSeason)}'
+  final seasons = seasonNumbers.toSet().toList()..sort();
+  if (allSeasons && seasons.length > 1) {
+    return 'TMDB · $title · 全部 ${seasons.length} 季';
+  }
+  // 季度尚未解析时，单一 TMDB 季集表本身已足以确定所显示的季度；
+  // 导航源仅按全季卡片展示，不应沿用来源线路的旧季度。
+  final resolvedSeason = selectedSeason >= 0
+      ? selectedSeason
+      : seasons.length == 1
+      ? seasons.single
+      : -1;
+  final season = resolvedSeason >= 0
+      ? ' · ${_seasonLabel(resolvedSeason)}'
       : ' · 季度待定';
   return 'TMDB · $title$season';
 }
@@ -366,8 +381,9 @@ class SeasonChipStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ordered = tmdbSeasonDisplayOrder(seasons);
     // 单季无 chip 条（与站点页一致）：一个 chip 的「切换」没有意义。
-    if (seasons.length <= 1) return const SizedBox.shrink();
+    if (ordered.length <= 1) return const SizedBox.shrink();
     return SizedBox(
       height: tmdbSeasonSelectorHeight,
       // 季数多到溢出时用鼠标左右拖。
@@ -379,10 +395,10 @@ class SeasonChipStrip extends StatelessWidget {
             horizontal: padding.horizontal / 2,
             vertical: 6,
           ),
-          itemCount: seasons.length,
+          itemCount: ordered.length,
           separatorBuilder: (_, _) => const SizedBox(width: 8),
           itemBuilder: (context, index) {
-            final season = seasons[index];
+            final season = ordered[index];
             final selectable =
                 selectableSeasons.contains(season) && onChanged != null;
             return ChoiceChip(
@@ -626,7 +642,7 @@ class TmdbSeasonDialog extends StatelessWidget {
                   ).pop(aiReady ? _SeasonChoice.ai : _SeasonChoice.aiSettings),
                 ),
                 const SizedBox(height: 1),
-                for (final season in tmdbSeasons)
+                for (final season in tmdbSeasonDisplayOrder(tmdbSeasons))
                   ListTile(
                     key: ValueKey('tmdb-season-option-$season'),
                     title: Text(season == 0 ? '特别篇' : '第 $season 季'),

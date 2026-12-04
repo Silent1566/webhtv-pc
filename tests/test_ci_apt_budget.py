@@ -63,11 +63,11 @@ def run_apt_step(step, update_exit=0, install_exit=0):
 
 
 class AptBudgetTests(unittest.TestCase):
-    def test_apt_steps_have_a_five_minute_budget(self):
+    def test_apt_steps_have_a_fifteen_minute_cold_install_budget(self):
         for filename, job in TARGETS:
             with self.subTest(filename=filename, job=job):
                 step = apt_step(filename, job)
-                self.assertEqual('5', step.get('timeout-minutes'))
+                self.assertEqual('15', step.get('timeout-minutes'))
                 self.assertNotIn('continue-on-error', step)
 
     def test_update_and_install_receive_bounded_acquire_options(self):

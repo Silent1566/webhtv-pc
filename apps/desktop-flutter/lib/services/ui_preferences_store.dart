@@ -114,6 +114,16 @@ abstract final class UiEpisodeViewMode {
   }
 }
 
+List<String> _normalizeSearchSiteKeys(Iterable<String> values) {
+  final normalized = <String>[];
+  final seen = <String>{};
+  for (final value in values) {
+    final key = value.trim();
+    if (key.isNotEmpty && seen.add(key)) normalized.add(key);
+  }
+  return List.unmodifiable(normalized);
+}
+
 class UiPreferencesStore {
   UiPreferencesStore({required this.path, LogService? log}) : _log = log;
 
@@ -174,6 +184,7 @@ class UiPreferencesStore {
   String? _historyAggregation;
 
   List<String>? _liveSiteKeywords;
+  List<String>? _sourceSwapSearchSiteKeys;
 
   /// 选集视图模式。`null` = 从未设置过，用默认 [UiEpisodeViewMode.fallback]。
   String? _episodeViewMode;
@@ -309,6 +320,11 @@ class UiPreferencesStore {
 
   /// 搜索历史（去重、最新在前）。
   List<String> get searchKeywords => List.unmodifiable(_searchKeywords);
+
+  List<String>? get sourceSwapSearchSiteKeys =>
+      _sourceSwapSearchSiteKeys == null
+      ? null
+      : List.unmodifiable(_sourceSwapSearchSiteKeys!);
 
   /// 生效的相似度阈值：从未设置过时用默认 30（对齐上游安卓）。
   int get searchSimilarity => _searchSimilarity ?? _defaultSimilarity;
@@ -678,6 +694,12 @@ class UiPreferencesStore {
               liveKeywords.whereType<String>(),
             );
           }
+          final sourceSwapSearchSiteKeys = ui['sourceSwapSearchSiteKeys'];
+          if (sourceSwapSearchSiteKeys is List) {
+            _sourceSwapSearchSiteKeys = _normalizeSearchSiteKeys(
+              sourceSwapSearchSiteKeys.whereType<String>(),
+            );
+          }
           final externalMeta = ui['externalMetaEnabled'];
           if (externalMeta is bool) _externalMetaEnabled = externalMeta;
           _metaPipeline = MetaPipeline.fromJson(ui['metaPipeline']);
@@ -971,6 +993,11 @@ class UiPreferencesStore {
 
   Future<bool> setLiveSiteKeywords(Iterable<String> value) {
     _liveSiteKeywords = normalizeLiveSiteKeywords(value);
+    return _persist();
+  }
+
+  Future<bool> rememberSourceSwapSearchSiteKeys(Iterable<String> value) {
+    _sourceSwapSearchSiteKeys = _normalizeSearchSiteKeys(value);
     return _persist();
   }
 
@@ -1589,6 +1616,10 @@ class UiPreferencesStore {
         if (aggregation != null) ui['historyAggregation'] = aggregation;
         final liveKeywords = _liveSiteKeywords;
         if (liveKeywords != null) ui['liveSiteKeywords'] = liveKeywords;
+        final sourceSwapSearchSiteKeys = _sourceSwapSearchSiteKeys;
+        if (sourceSwapSearchSiteKeys != null) {
+          ui['sourceSwapSearchSiteKeys'] = sourceSwapSearchSiteKeys;
+        }
         // 选集视图：只有显式设置过才写，缺席 = 默认 grid。
         final viewMode = _episodeViewMode;
         if (viewMode != null) ui['episodeViewMode'] = viewMode;

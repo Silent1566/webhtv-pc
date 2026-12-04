@@ -431,15 +431,19 @@ void main() {
       expect(cards[1].title, 'E1 开端');
     });
 
-    test('元数据缺失剧照时按顺序回退（每集仍有画面）', () {
+    test('没有匹配的 TMDB 集时不回退贴其它剧照', () {
       final cards = TmdbEpisodeCards.build(
         sourceNames: const ['第1集', '第2集'],
         metadataByNumber: const {},
         seasonNumber: 1,
-        fallbackStills: const ['$_imageBase/f1.jpg', '$_imageBase/f2.jpg'],
       );
-      expect(cards[0].stillUrl, '$_imageBase/f1.jpg');
-      expect(cards[1].stillUrl, '$_imageBase/f2.jpg');
+      expect(cards.map((card) => card.number), [1, 2]);
+      expect(cards.map((card) => card.title), ['第1集', '第2集']);
+      expect(cards.every((card) => card.stillUrl == null), isTrue);
+      expect(
+        cards.every((card) => card.date.isEmpty && card.runtime == 0),
+        isTrue,
+      );
     });
 
     test('纯 TMDB 页：直接由元数据生成卡片', () {
@@ -479,6 +483,8 @@ void main() {
       );
       expect(cards.map((c) => c.number), [-1, 3, 4]);
       expect(cards.first.title, '上');
+      expect(cards.first.date, isEmpty);
+      expect(cards.first.runtime, 0);
       expect(cards.first.stillUrl, isNull);
     });
 

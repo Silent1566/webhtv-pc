@@ -2056,6 +2056,8 @@ class AppState extends ChangeNotifier
     // beta 起 `TmdbState.loadForVod` 支持「已知身份」提示（导航源/无线路时
     // 直接用站点声明的身份），这里原样透传上去。
     TmdbIdentity? knownIdentity,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
   }) async {
     // 推送标题守卫：推送源返回的名字常是网盘地址/文件名，不要拿它去自动匹配，
     // 否则会把垃圾名字写进匹配表、还可能顶掉用户手动指定的结论。
@@ -2086,6 +2088,8 @@ class AppState extends ChangeNotifier
       lines: lines,
       navSource: navSource,
       knownIdentity: knownIdentity,
+      selectedLineFlag: selectedLineFlag,
+      seasonSourceScope: seasonSourceScope,
     );
     final generation = tmdb.generation;
     final detailGeneration = _detailRunId;
@@ -2762,6 +2766,9 @@ class AppState extends ChangeNotifier
   List<String> get liveSiteKeywords =>
       _uiPreferences?.liveSiteKeywords ?? liveSiteDefaultKeywords;
 
+  List<String>? get sourceSwapSearchSiteKeys =>
+      _uiPreferences?.sourceSwapSearchSiteKeys;
+
   /// 生效的字幕源设置（Phase 9）。
   SubtitleSettings get subtitleSettings =>
       _uiPreferences?.subtitleSettings ?? SubtitleSettings();
@@ -3175,8 +3182,7 @@ class AppState extends ChangeNotifier
         } else {
           _preparingSites[site.key] = count;
         }
-        _siteItemsCache = null;
-        _notifyIfAlive();
+        _onSiteAvailabilityChanged();
       }
     }
   }
@@ -5019,7 +5025,11 @@ class AppState extends ChangeNotifier
   void clearAuthBlocksForTest() => _tmdbService.clearAuthBlocks();
 
   /// 用当前详情页上下文重新加载 TMDB 区块（手动匹配 / 重新匹配后调用）。
-  Future<void> reloadTmdb() async {
+  Future<void> reloadTmdb({
+    List<VodPlayLine>? lines,
+    String? selectedLineFlag,
+    TmdbSeasonSourceScope? seasonSourceScope,
+  }) async {
     final vod = _selectedVod;
     final site = _selectedSite;
     if (vod == null ||
@@ -5028,13 +5038,22 @@ class AppState extends ChangeNotifier
       return;
     }
     _tmdbRunId = _detailRunId;
+    final tmdbOwnsVod = tmdb.belongsTo(
+      vod.vodId,
+      siteKey: site?.key ?? '',
+      sourceTitle: vod.vodName,
+    );
     await _loadTmdbWithAi(
       vod,
       siteKey: site?.key ?? '',
       siteName: site?.name ?? '',
       configId: tmdbConfigId,
-      lines: playLinesOf(vod),
+      lines: lines ?? (tmdbOwnsVod ? tmdb.playLines : playLinesOf(vod)),
       navSource: _navSourceFor(site, vod),
+      selectedLineFlag: selectedLineFlag,
+      seasonSourceScope:
+          seasonSourceScope ??
+          (tmdbOwnsVod ? tmdb.sourceLine?.seasonSourceScope : null),
       knownIdentity: _knownIdentityWithoutPlayback(site, vod),
     );
   }
@@ -5338,19 +5357,21 @@ class AppState extends ChangeNotifier
   Future<bool> bindTmdbSeason(TmdbSeasonChoice choice) async {
     final seasonService = _tmdbSeasonService;
     final tmdb = _tmdbState;
-    final site = _selectedSite;
-    if (seasonService == null || tmdb == null || site == null) return false;
+    if (seasonService == null || tmdb == null) return false;
     final item = tmdb.item;
     final line = tmdb.sourceLine;
     final vod = tmdb.vod;
-    if (item == null || line == null || vod == null) return false;
+    final scope = line?.seasonSourceScope;
+    if (item == null || line == null || vod == null || scope == null) {
+      return false;
+    }
 
     final configId = tmdbConfigId;
     void clear() => seasonService.clearBinding(
       configId: configId,
-      siteKey: site.key,
-      vodId: vod.vodId,
-      sourceTitle: vod.vodName,
+      siteKey: scope.siteKey,
+      vodId: scope.vodId,
+      sourceTitle: scope.sourceTitle,
       flagKey: line.flagKey,
     );
 
@@ -5369,9 +5390,9 @@ class AppState extends ChangeNotifier
     final seasonNumber = decoded.seasonNumber;
     final binding = seasonService.bindSeason(
       configId: configId,
-      siteKey: site.key,
-      vodId: vod.vodId,
-      sourceTitle: vod.vodName,
+      siteKey: scope.siteKey,
+      vodId: scope.vodId,
+      sourceTitle: scope.sourceTitle,
       flagKey: line.flagKey,
       sourceFlag: line.sourceFlag,
       tmdbId: item.tmdbId,
@@ -8296,6 +8317,14 @@ class AppState extends ChangeNotifier
     notifyListeners();
     final store = _uiPreferences;
     if (store != null) await store.clearSearchKeywords();
+  }
+
+  /// 保存换源浮层中用户确认的搜索站点勾选。
+  Future<void> setSourceSwapSearchSiteKeys(List<String> siteKeys) async {
+    final store = _uiPreferences;
+    if (store == null) return;
+    await store.rememberSourceSwapSearchSiteKeys(siteKeys);
+    notifyListeners();
   }
 
   /// 设置搜索相似度阈值（0~100）。持久化失败不影响当前会话。

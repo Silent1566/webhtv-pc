@@ -348,8 +348,24 @@ int sourceSeasonNumber(String? input) {
 /// 形态与季度信号同源：`S01E02` / `第3集` / `EP12` / 纯数字 `07`。
 /// 该函数是**纯逻辑**版本，服务层与详情展示层共用，避免两套正则漂移。
 int sourceEpisodeNumber(String? input) {
-  final text = (input ?? '').trim();
-  if (text.isEmpty) return -1;
+  final text = (input ?? '')
+      .replaceAll(
+        RegExp(r'[\[【(（]\s*\d+(?:\.\d+)?\s*[KMGT]i?B?\s*[\]】)）]',
+            caseSensitive: false),
+        ' ',
+      )
+      .replaceAll(
+        RegExp(r'\.(?:mkv|mp4|avi|mov|wmv|flv|rmvb|ts|m2ts|m3u8|webm|m4v)(?=$|[\s\[【(（])',
+            caseSensitive: false),
+        ' ',
+      )
+      .replaceAll(
+        RegExp(r'(?:2160|1080|720|480)[pi]|[48]k|(?:[hx]\.?26[45])|10bit|hdr10|hdr|hevc',
+            caseSensitive: false),
+        ' ',
+      )
+      .trim();
+  if (text.isEmpty || RegExp(r'^\d{1,4}[-_.]\d').hasMatch(text)) return -1;
   final patterns = <RegExp>[
     RegExp(r'[Ss]\d{1,2}[-._\s]*[Ee](\d{1,3})'),
     RegExp(r'第\s*([0-9零〇一二三四五六七八九十两百]+)\s*[集话話回期章节節]'),
@@ -361,7 +377,7 @@ int sourceEpisodeNumber(String? input) {
     final number = parseChineseNumber(match.group(1)!);
     if (number != null && number > 0) return number;
   }
-  final plain = RegExp(r'^0*(\d{1,4})$').firstMatch(text);
+  final plain = RegExp(r'^0*(\d{1,4})(?=$|[._\s-])').firstMatch(text);
   if (plain != null) {
     final number = int.tryParse(plain.group(1)!);
     if (number != null && number > 0) return number;

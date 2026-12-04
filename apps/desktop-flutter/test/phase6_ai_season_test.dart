@@ -176,6 +176,19 @@ void main() {
       expect(index2, greaterThan(index1), reason: '必须升序');
     });
 
+    test('TMDB 普通季先于补充特别篇提供给 AI', () {
+      final prompt = buildAiSeasonPrompt(
+        title: '某剧',
+        flagName: '线路一',
+        episodes: episodesOf(4),
+        seasonCounts: const {0: 41, 1: 30},
+      );
+      final season1 = prompt.indexOf('"seasonNumber":1');
+      final specials = prompt.indexOf('"seasonNumber":0');
+      expect(season1, greaterThan(-1));
+      expect(specials, greaterThan(season1));
+    });
+
     // **集数为 0 的季必须被过滤掉**：TMDB 会返回 `episode_count: 0` 的占位季
     // （未播出/已下架），把它交给模型会诱导出一堆无意义的季号。
     // 变异自检抓到的缺口：原用例只测了「升序」，没测过滤。
