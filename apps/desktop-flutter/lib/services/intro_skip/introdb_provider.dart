@@ -11,7 +11,8 @@ import '../../core/skip_plan.dart';
 import 'provider.dart';
 
 /// IntroDB 数据源。
-class IntroDbProvider extends IntroSkipProvider {
+class IntroDbProvider extends IntroSkipProvider
+    implements SkipRateLimitHostAware {
   const IntroDbProvider();
 
   static const String _endpoint = 'https://api.introdb.app/segments';
@@ -36,6 +37,9 @@ class IntroDbProvider extends IntroSkipProvider {
 
   @override
   int get sourceBit => SkipSourceBits.introdb;
+
+  @override
+  String get rateLimitHost => 'api.introdb.app';
 
   /// 没有 IMDb 键（或季集号）时这家**查不了**：算「这集没数据」而不是「没答
   /// 上来」，否则只有 TMDB 键的查询会因为这一家永远不可缓存，每集都重打一轮。
@@ -68,16 +72,17 @@ class IntroDbProvider extends IntroSkipProvider {
     for (final entry in _fields.entries) {
       final body = skipJsonObject(root[entry.key]);
       if (body == null) continue;
-      final start = _timeOf(body, 'start');
-      final end = _timeOf(body, 'end');
+      final start = skipParseBoundaryMs(body, 'start_ms', 'start_sec');
+      final end = skipParseBoundaryMs(body, 'end_ms', 'end_sec');
+      if (!start.valid || !end.valid) continue;
       // 整段一个时间点都读不出来：这条记录对播放器毫无用处，丢掉。
-      if (start == null && end == null) continue;
+      if (start.value == null && end.value == null) continue;
       segments.add(
         RawSkipSegment(
           kind: entry.value,
           provider: id,
-          startMs: start,
-          endMs: end,
+          startMs: start.value,
+          endMs: end.value,
           referenceDurationMs: reference,
           confidence: skipJsonConfidence(body['confidence']),
           submissionCount: skipJsonSubmissionCount(body['submission_count']),
@@ -87,10 +92,7 @@ class IntroDbProvider extends IntroSkipProvider {
     return segments;
   }
 
-  /// 优先毫秒字段，缺了退回秒字段乘 1000。
-  static int? _timeOf(Map<String, Object?> body, String prefix) =>
-      skipJsonMs(body['${prefix}_ms']) ??
-      skipJsonSecondsToMs(body['${prefix}_sec']);
+
 
   /// 标定所用版本的时长；四个别名都认，都没有则 0（= 无从折算）。
   static int _referenceDurationOf(Map<String, Object?> root) {

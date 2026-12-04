@@ -831,6 +831,150 @@ void main() {
       expect(cache.length, 0);
     });
   });
+
+  group('协议防护与负例边界（P1）', () {
+    test('超限响应体（> maxResponseBytes）一律折成 null（不解码、不写缓存）', () async {
+      final oversized =
+          '{"intro":[{"start_ms":0,"end_ms":1000,"pad":"${'x' * (512 * 1024)}"}]}';
+      final response = jsonResponse(oversized);
+      expect(
+        skipDecodeJsonObject(response),
+        isNull,
+        reason: '超过 512 KiB 的响应体必须拒绝解码',
+      );
+
+      final cache = IntroSkipCache();
+      final result = await lookupIntroSkip(
+        query: tvQuery,
+        providers: const <IntroSkipProvider>[TheIntroDbProvider()],
+        client: byHost(<String, http.Response>{
+          'api.theintrodb.org': response,
+        }),
+        cache: cache,
+      );
+      expect(result.cacheable, isFalse);
+      expect(cache.length, 0);
+    });
+
+    test('字符串数字或非有限数值被拒绝：不参与毫秒/秒解析', () async {
+      const body =
+          '{"tvdb_id":121361,"type":"tv","season":1,"episode":1,'
+          '"intro":[{"start_ms":"0","end_ms":50000},'
+          '{"start_ms":0,"end_ms":"50000.1"}]}';
+      final segments = await const TheIntroDbProvider().fetch(
+        tvQuery,
+        client: byHost(<String, http.Response>{
+          'api.theintrodb.org': jsonResponse(body),
+        }),
+      );
+      expect(segments, isEmpty);
+    });
+
+    test('429 触发主机级 Retry-After 退避：退避窗口内不再打该主机，到期后恢复', () async {
+      var now = DateTime.utc(2026, 12, 3, 12, 0, 0);
+      final cache = IntroSkipCache(now: () => now);
+      final log = <http.Request>[];
+      var return429 = true;
+      final client = MockClient((request) async {
+        log.add(request);
+        if (request.url.host == 'api.theintrodb.org') {
+          if (return429) {
+            return http.Response(
+              '{"error":"rate_limited"}',
+              429,
+              headers: const <String, String>{'retry-after': '45'},
+            );
+          }
+          return jsonResponse(theIntroDbBody);
+        }
+        return jsonResponse(introDbBody);
+      });
+
+      final first = await lookupIntroSkip(
+        query: tvQuery,
+        providers: const <IntroSkipProvider>[
+          IntroDbProvider(),
+          TheIntroDbProvider(),
+        ],
+        client: client,
+        cache: cache,
+      );
+      expect(first.cacheable, isFalse);
+      expect(log.where((r) => r.url.host == 'api.theintrodb.org'), hasLength(1));
+
+      // 推进 20s，仍在 45s 退避窗口内：不应再请求 api.theintrodb.org
+      now = now.add(const Duration(seconds: 20));
+      return429 = false;
+      final second = await lookupIntroSkip(
+        query: const SkipQuery(
+          tmdbId: 1400,
+          imdbId: 'tt0903747',
+          mediaType: 'tv',
+          season: 1,
+          episode: 2,
+        ),
+        providers: const <IntroSkipProvider>[
+          IntroDbProvider(),
+          TheIntroDbProvider(),
+        ],
+        client: client,
+        cache: cache,
+      );
+      expect(second.cacheable, isFalse);
+      expect(
+        log.where((r) => r.url.host == 'api.theintrodb.org'),
+        hasLength(1),
+        reason: '429 Retry-After 退避窗口内不得再次请求被限流主机',
+      );
+
+      // 超过 45s 后恢复请求且可缓存
+      now = now.add(const Duration(seconds: 30));
+      final third = await lookupIntroSkip(
+        query: const SkipQuery(
+          tmdbId: 1400,
+          imdbId: 'tt0903747',
+          mediaType: 'tv',
+          season: 1,
+          episode: 2,
+        ),
+        providers: const <IntroSkipProvider>[
+          IntroDbProvider(),
+          TheIntroDbProvider(),
+        ],
+        client: client,
+        cache: cache,
+      );
+      expect(third.cacheable, isTrue);
+      expect(log.where((r) => r.url.host == 'api.theintrodb.org'), hasLength(2));
+    });
+
+    test('IntroSkipCache 分级 TTL：有结果 6h 过期，确定空结果 5m 过期', () async {
+      var now = DateTime.utc(2026, 12, 3, 12, 0, 0);
+      final cache = IntroSkipCache(now: () => now);
+      cache.put('non_empty', <RawSkipSegment>[
+        const RawSkipSegment(
+          kind: SkipKind.intro,
+          provider: 'introdb',
+          startMs: 0,
+          endMs: 30000,
+        ),
+      ]);
+      cache.put('empty', const <RawSkipSegment>[]);
+
+      now = now.add(const Duration(minutes: 4));
+      expect(cache.get('empty'), isNotNull);
+      expect(cache.get('non_empty'), isNotNull);
+
+      // 超过 5 分钟：空结果过期，有结果仍在
+      now = now.add(const Duration(minutes: 2));
+      expect(cache.get('empty'), isNull, reason: '确定空结果默认 TTL 为 5 分钟');
+      expect(cache.get('non_empty'), isNotNull);
+
+      // 超过 6 小时：有结果也过期
+      now = now.add(const Duration(hours: 6));
+      expect(cache.get('non_empty'), isNull, reason: '有结果默认 TTL 为 6 小时');
+    });
+  });
 }
 
 /// 模拟网络层异常（用自写异常而不是 dart:io，测试文件不引 IO）。

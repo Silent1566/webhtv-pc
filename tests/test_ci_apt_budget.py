@@ -19,7 +19,7 @@ ACQUIRE_OPTIONS = (
 )
 PACKAGES = [
     'clang', 'cmake', 'ninja-build', 'pkg-config', 'libgtk-3-dev',
-    'libmpv-dev', 'libnotify-dev', 'liblzma-dev', 'libstdc++-12-dev',
+    'libmpv-dev', 'libnotify-dev', 'liblzma-dev', 'libstdc++-12-dev', 'libsecret-1-dev',
     'xvfb', 'xauth', 'x11-utils', 'dpkg-dev', 'fonts-noto-cjk',
 ]
 SHELL_HARNESS = r'''

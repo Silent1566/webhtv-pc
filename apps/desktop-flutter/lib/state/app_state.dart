@@ -69,6 +69,8 @@ import '../core/config_parser.dart';
 import '../core/danmaku_match.dart';
 import '../core/danmaku_settings.dart';
 import '../core/danmaku_style.dart';
+import '../core/webdav_sync.dart';
+import '../services/webdav_preferences_store.dart';
 import '../core/doh.dart';
 import '../core/doh_settings.dart';
 import '../core/following.dart';
@@ -202,6 +204,7 @@ import 'local_site_sources.dart';
 import 'playback_source_context.dart';
 import 'search_state.dart';
 import 'sync_state.dart';
+import 'webdav_sync_state.dart';
 import 'tmdb_state.dart';
 
 part 'navigation_playback_state.dart';
@@ -627,6 +630,23 @@ class AppState extends ChangeNotifier
     // 「重新打开后是自动接入了但是设置页面的状态没有及时更新」）。
     // `AndroidSettingsPage` 自己 `addListener` 所以它是新的，正是这个差异暴露了缺口。
     syncState.addListener(notifyListeners);
+    webDavSyncState = WebDavSyncState(
+      log: this.log,
+      settingsPath: this.paths.settingsPath,
+      journalFile: File(p.join(this.paths.dataDir, 'webdav', 'journal')),
+      profileId: p.normalize(File(this.paths.databasePath).absolute.path),
+      database: () => syncDatabase,
+      preferencesStore: () => _uiPreferences == null
+          ? null
+          : UiWebDavPreferencesStore(_uiPreferences!),
+      onSynced: () {
+        if (_disposed) return;
+        _configs = _database?.listConfigs() ?? _configs;
+        progressRevision.value++;
+        notifySyncedDataChanged();
+      },
+    );
+    webDavSyncState.addListener(notifyListeners);
     _catBundle = CatBundle(rootDir: p.join(this.paths.dataDir, 'catbundle'));
     // TMDB 服务：配置引用是函数（设置页保存后无需重建服务）。
     //
@@ -961,6 +981,7 @@ class AppState extends ChangeNotifier
   /// 默认全部关闭（P3）；设置落在 `<configDir>/settings.json` 的 `sync` 段
   /// （与 TMDB 同一份文件，各自保留对方的值）。
   late final SyncState syncState;
+  late final WebDavSyncState webDavSyncState;
 
   StartupInfo? _startupInfo;
   List<String> _storageWarnings = const [];
@@ -3123,8 +3144,13 @@ class AppState extends ChangeNotifier
     }
     try {
       final kind = directSpiderKind(site);
-      if (!activeRouter && kind != null && router.directSpiders[site.key] == null) {
-        final local = await _directRegistrarInstance.materializeSite(service!.appConfig, site);
+      if (!activeRouter &&
+          kind != null &&
+          router.directSpiders[site.key] == null) {
+        final local = await _directRegistrarInstance.materializeSite(
+          service!.appConfig,
+          site,
+        );
         if (_disposed) return;
         if (local != null) {
           router.setDirectSpiders({...router.directSpiders, site.key: local});
@@ -4551,6 +4577,7 @@ class AppState extends ChangeNotifier
 
     // 安卓接入与同步设置（Phase 5）：读取失败不阻塞启动，退回默认（全关）。
     await syncState.load();
+    await webDavSyncState.load(force: true);
 
     // TMDB 设置（`03` §5.3）：读取失败不阻塞启动，退回默认配置。
     await _tmdbConfigStore.load();
@@ -4864,6 +4891,7 @@ class AppState extends ChangeNotifier
 
   /// 数据交换前清空所有引用旧库/旧配置的内存状态。
   Future<void> _prepareForDataSwap() async {
+    webDavSyncState.prepareForDatabaseChange();
     cancelNavigationPlayback(null, 'data_swap');
     _cancelSearchWork();
     _tmdbSubscription.clear();
@@ -5930,9 +5958,29 @@ class AppState extends ChangeNotifier
     }
     try {
       final selectionEpoch = ++_configSelectionEpoch;
-      final target = configRecordById(id);
+      final target = database
+          .listConfigs()
+          .where((r) => r.id == id)
+          .firstOrNull;
       final targetKey = target == null ? '' : sourceKeyOfRecord(target);
       final requestEpoch = _androidExecutionRequestEpochs[targetKey] ?? 0;
+      final placeholder =
+          target?.contentType == webDavSubscriptionContentType &&
+          target!.json.isEmpty;
+      if (placeholder) {
+        if (!await refreshConfigRecord(id)) return false;
+        if (_disposed ||
+            !identical(database, _database) ||
+            selectionEpoch != _configSelectionEpoch) {
+          return false;
+        }
+        final refreshed = database
+            .listConfigs()
+            .where((r) => r.id == id)
+            .firstOrNull;
+        if (refreshed == null || refreshed.json.isEmpty) return false;
+        parseConfigRecord(refreshed.json);
+      }
       if (target != null &&
           target.bridgeTransport.trim() == androidManagedBridgeTransport) {
         // 管理型记录的 `origin` 是上次连接时的本机转发端口，重启/断连后必然
@@ -5943,7 +5991,9 @@ class AppState extends ChangeNotifier
       if (target != null && androidExecutionForRecord(target) != null) {
         await refreshAndroidConfigExecution(id);
       }
-      if (selectionEpoch != _configSelectionEpoch ||
+      if (_disposed ||
+          !identical(database, _database) ||
+          selectionEpoch != _configSelectionEpoch ||
           requestEpoch != (_androidExecutionRequestEpochs[targetKey] ?? 0)) {
         return false;
       }
@@ -6128,7 +6178,10 @@ class AppState extends ChangeNotifier
   }
 
   /// 重新拉取一条配置的内容（不落库）。失败时把错误写进 [lastError] 并返回 null。
-  Future<ImportedConfig?> _fetchConfigForRefresh(String input) async {
+  Future<ImportedConfig?> _fetchConfigForRefresh(
+    String input, {
+    bool Function()? isCurrent,
+  }) async {
     try {
       final source = ConfigSource.parse(input);
       var imported = await _importService.import(source);
@@ -6138,6 +6191,7 @@ class AppState extends ChangeNotifier
       }
       return imported;
     } catch (error) {
+      if (isCurrent != null && !isCurrent()) return null;
       _lastError = error is AppError
           ? error
           : AppError(AppErrorKind.unknown, '$error', cause: error);
@@ -6167,6 +6221,28 @@ class AppState extends ChangeNotifier
     }
     _lastError = null;
     final mutationEpoch = ++_configMutationEpoch;
+    final placeholder =
+        record.contentType == webDavSubscriptionContentType &&
+        record.json.isEmpty;
+    final selectionEpoch = _configSelectionEpoch;
+    bool isCurrent() {
+      if (_disposed ||
+          !identical(database, _database) ||
+          mutationEpoch != _configMutationEpoch) {
+        return false;
+      }
+      if (!placeholder) return true;
+      if (selectionEpoch != _configSelectionEpoch) return false;
+      final current = database
+          .listConfigs()
+          .where((r) => r.id == id)
+          .firstOrNull;
+      return current != null &&
+          current.origin == record.origin &&
+          current.sourceKey == record.sourceKey &&
+          current.json.isEmpty &&
+          current.contentType == webDavSubscriptionContentType;
+    }
 
     final interfaceKey = record.bridgeInterfaceKey.trim();
     if (interfaceKey.isNotEmpty || record.contentType == 'android-t4-gateway') {
@@ -6232,8 +6308,13 @@ class AppState extends ChangeNotifier
       return true;
     }
 
-    final imported = await _fetchConfigForRefresh(record.origin);
+    final imported = await _fetchConfigForRefresh(
+      record.origin,
+      isCurrent: placeholder ? isCurrent : null,
+    );
+    if (placeholder && !isCurrent()) return false;
     if (imported == null) return false;
+    if (_disposed || !identical(database, _database)) return false;
     if (mutationEpoch != _configMutationEpoch) {
       _lastError = _staleConfigMutation();
       _notifyIfAlive();
@@ -13143,6 +13224,8 @@ class AppState extends ChangeNotifier
       entry.value.complete();
     }
     _backgroundYields.clear();
+    webDavSyncState.removeListener(notifyListeners);
+    webDavSyncState.dispose();
     progressRevision.dispose();
     revokeProxySession();
     unawaited(_pythonEnvironment.close());

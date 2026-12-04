@@ -112,6 +112,11 @@ extension _PlayerEpisodePreload on _PlayerPageState {
     if (_episodePreloadHints != null && _episodePreloadHints != hints) {
       _resetEpisodePreloads();
     }
+    final cooldownUntil = _episodePreloadSeekCooldownUntil;
+    final seekCooldownRemainingMs =
+        seekTarget == null && cooldownUntil != null
+            ? cooldownUntil.difference(_recoveryNow).inMilliseconds
+            : 0;
     final batch = episodePreloadBatch(
       positionMs: position.inMilliseconds,
       durationMs: _controller.duration.inMilliseconds,
@@ -124,6 +129,8 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       earlyStarted: _episodeEarlyStarted,
       endingStarted: _episodeEndingStarted,
       preparingForSeek: seekTarget != null,
+      seekCooldownRemainingMs:
+          seekCooldownRemainingMs > 0 ? seekCooldownRemainingMs : 0,
     );
     if (batch == null) return;
     final episodes = _episodesCache.isNotEmpty ? _episodesCache : _episodes;

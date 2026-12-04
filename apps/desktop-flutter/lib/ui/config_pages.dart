@@ -15,6 +15,7 @@ import '../core/android_config_execution.dart';
 import '../core/history_cross_site.dart';
 import '../core/realtime_sync.dart';
 import '../core/tmdb_config.dart';
+import '../core/webdav_sync.dart';
 import '../services/csp_jar_probe.dart';
 import '../core/tmdb_route.dart';
 import '../services/realtime_sync_engine.dart';
@@ -1516,9 +1517,10 @@ class ConfigSwitcherDialog extends StatelessWidget {
                   child: ConfigSourceStatusView(
                     key: ValueKey('config-switch-source-${record.id}'),
                     record: record,
-                    metadata:
-                        '站点 ${record.siteCount} · 直播 ${record.liveCount}'
-                        '${record.bridgeInterfaceKey.isEmpty ? '' : ' · 安卓设备源'}',
+                    metadata: _isWebDavPlaceholder(record)
+                        ? '仅同步地址，点击加载'
+                        : '站点 ${record.siteCount} · 直播 ${record.liveCount}'
+                              '${record.bridgeInterfaceKey.isEmpty ? '' : ' · 安卓设备源'}',
                   ),
                 ),
                 trailing: isActive
@@ -3266,7 +3268,11 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
 ///
 /// 启动后台刷新是静默的，用户能看到的痕迹只有这一行：检查成功显示「几分钟前
 /// 检查过」，失败显示原因。不弹窗、不弹横幅，但也不瞒着。
+bool _isWebDavPlaceholder(ConfigRecord record) =>
+    record.contentType == webDavSubscriptionContentType && record.json.isEmpty;
+
 String _configRowMetadata(ConfigRecord record, {required int nowMs}) {
+  if (_isWebDavPlaceholder(record)) return '仅同步地址，点击加载';
   final parts = <String>[
     '站点 ${record.siteCount}',
     '直播 ${record.liveCount}',

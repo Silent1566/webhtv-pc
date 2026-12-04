@@ -244,7 +244,8 @@ class WebHtvApp extends StatefulWidget {
   State<WebHtvApp> createState() => _WebHtvAppState();
 }
 
-class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
+class _WebHtvAppState extends State<WebHtvApp>
+    with WindowListener, WidgetsBindingObserver {
   late final AppState _state;
   late String _observedThemeMode;
   bool _bootstrapped = false;
@@ -257,10 +258,18 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
     _state.addListener(_onThemeModeChanged);
     // 窗口关闭时标记「正常退出」（崩溃恢复靠它区分强杀）。
     windowManager.addListener(this);
+    WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       StartupTrace.mark('first-frame');
     });
     _bootstrap();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_bootstrapped) {
+      _state.webDavSyncState.setForeground(state == AppLifecycleState.resumed);
+    }
   }
 
   void _onThemeModeChanged() {
@@ -277,6 +286,15 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
     if (_state.warmAutoRoutes) unawaited(_state.refreshTmdbAutoRoutes());
     if (!mounted) return;
     setState(() => _bootstrapped = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _state.webDavSyncState.setForeground(
+          WidgetsBinding.instance.lifecycleState == null ||
+              WidgetsBinding.instance.lifecycleState ==
+                  AppLifecycleState.resumed,
+        );
+      }
+    });
     // 主界面在 `_bootstrapped` 置位这一刻已经可交互（§22.2 “首个可交互主界面”），
     // 因此必须先打点、再写标记文件，否则阶段汇总里看不到 `interactive`。
     StartupTrace.mark('interactive');
@@ -312,6 +330,7 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     windowManager.removeListener(this);
     _state.removeListener(_onThemeModeChanged);
     // Toast callbacks can retain this root state across the next app session.
@@ -325,6 +344,8 @@ class _WebHtvAppState extends State<WebHtvApp> with WindowListener {
 
   @override
   void onWindowClose() {
+    _state.webDavSyncState.setForeground(false);
+    _state.webDavSyncState.cancel();
     // 窗口关闭路径不一定会走到 `dispose`，这里必须再标一次。
     _state.endSessionCleanly();
   }

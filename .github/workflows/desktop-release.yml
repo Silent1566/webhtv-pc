@@ -445,7 +445,7 @@ jobs:
             -o Acquire::https::Timeout=30 update --error-on=any
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 \
             -o Acquire::https::Timeout=30 install --no-install-recommends -y clang cmake ninja-build pkg-config \
-            libgtk-3-dev libmpv-dev libnotify-dev liblzma-dev libstdc++-12-dev \
+            libgtk-3-dev libmpv-dev libnotify-dev liblzma-dev libstdc++-12-dev libsecret-1-dev \
             xvfb xauth x11-utils dpkg-dev fonts-noto-cjk
       # Linux 端只有下载缓存值得存：prepare_python_runtime_linux.py 先校验已存在的
       # runtime/python，然后**重新装配**并覆盖它（_publish_bundle），所以缓存输出目录

@@ -733,6 +733,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   int _episodePreloadRevision = 0;
   bool _episodeEarlyStarted = false;
   bool _episodeEndingStarted = false;
+  DateTime? _episodePreloadSeekCooldownUntil;
   int _preloadedIntroLandedMs = 0;
   Object? _skipMediaIdentity;
   int _skipLookupEpoch = 0;
@@ -2117,6 +2118,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   }) async {
     _invalidatePreparedEpisodeFrame();
     widget.state.cancelSkipPrefetch(clearCache: false);
+    _episodePreloadSeekCooldownUntil = _recoveryNow.add(
+      const Duration(milliseconds: episodePreloadSeekCooldownMs),
+    );
     if (_episodePreloadLeases.isNotEmpty) {
       widget.state.setEpisodePreloadPaused(true);
     }
@@ -4354,6 +4358,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _contextMenuPopup?.close();
     _invalidatePreparedEpisodeFrame();
     _clearEpisodeSwitchFrame();
+    _episodePreloadSeekCooldownUntil = null;
     _resetEpisodePreloads();
     widget.state.cancelSkipPrefetch();
     _releaseProxySession?.call();
