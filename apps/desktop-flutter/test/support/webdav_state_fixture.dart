@@ -13,8 +13,10 @@ import 'package:webhtv_pc/state/webdav_sync_state.dart';
 
 AppPaths isolatedWebDavPaths(Directory dir) => AppPaths.resolve(
   overrides: {
-    for (final key in ['config', 'data', 'cache', 'state'])
-      key: dir.absolute.path,
+    'config': dir.absolute.path,
+    'data': dir.absolute.path,
+    'cache': dir.absolute.path,
+    'state': dir.absolute.path,
   },
 );
 
