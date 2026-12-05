@@ -37,6 +37,9 @@ const Set<String> backupRestorableFiles = {
   'ai-user-data.json',
   'reader.json',
   'karaoke-user-data.json',
+  'ad-rule-candidates.json',
+  'ad-rule-library.json',
+  'ad-block-stats.json',
 };
 
 class BackupEntry {

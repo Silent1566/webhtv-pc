@@ -42,6 +42,7 @@ import 'package:sqlite3/sqlite3.dart' show Row;
 import '../core/ad_rules.dart';
 import '../core/ad_block_stats.dart';
 import '../core/ad_rule_library.dart';
+import '../core/imported_ad_rule_candidates.dart';
 import '../core/android_adb_profile.dart';
 import '../core/android_bridge.dart';
 import '../core/android_config_execution.dart';
@@ -548,6 +549,7 @@ class AppState extends ChangeNotifier
     );
     // 去广告：用户规则库与统计各自一个文件（都属用户数据，随备份迁移）。
     _adRuleLibraryStore = _createAdRuleLibraryStore();
+    _importedAdRuleCandidates = _createImportedAdRuleCandidates();
     _adBlockStatsStore = AdBlockStatsStore(
       path: p.join(this.paths.dataDir, adBlockStatsFileName),
       log: this.log,
@@ -900,6 +902,7 @@ class AppState extends ChangeNotifier
   /// 规则库 store 在「恢复备份 / 重置数据」后会重建：它只在构造时读盘，
   /// 不重建就会继续拿内存里的旧条目去算生效规则。
   late AdRuleLibraryStore _adRuleLibraryStore;
+  late ImportedAdRuleCandidateStore _importedAdRuleCandidates;
   late final AdBlockStatsStore _adBlockStatsStore;
   late final AdBlockStatsService _adBlockStatsService;
 
@@ -3475,18 +3478,45 @@ class AppState extends ChangeNotifier
     log: log,
   );
 
-  /// 磁盘上的规则库/统计被整体替换后，重建内存视图。
+  ImportedAdRuleCandidateStore _createImportedAdRuleCandidates() =>
+      ImportedAdRuleCandidateStore(
+        path: p.join(paths.dataDir, importedAdRuleCandidatesFileName),
+        log: log,
+      );
+
+  void _collectImportedAdRuleCandidates(
+    AppConfig config,
+    String sourceName,
+    String sourceUrl,
+  ) {
+    try {
+      final candidates = analyzeInterfaceAdRules(
+        config: config.toJson(),
+        sourceName: sourceName,
+        sourceUrl: sourceUrl,
+      );
+      _importedAdRuleCandidates.merge(candidates, library: _adRuleLibraryStore);
+    } catch (_) {
+      log.warning('收集订阅广告规则候选失败（不影响配置加载）', scope: 'config');
+    }
+  }
+
+  /// 磁盘上的规则库/候选/统计被整体替换后，重建内存视图。
   ///
   /// 统计用 `reload()`：service 持有同一个 store 引用，换实例会让记账指向旧对象；
   /// 规则库没有 reload，只能重建 store——它没有别的持有者，界面每次读
   /// [adRuleLibrary] 都取当前这一份。
   void _reloadAdBlockUserData() {
     _adRuleLibraryStore = _createAdRuleLibraryStore();
+    _importedAdRuleCandidates = _createImportedAdRuleCandidates();
     _adBlockStatsStore.reload();
   }
 
   /// 用户规则库（本地文件；不含远程订阅与随包规则）。
   AdRuleLibraryStore get adRuleLibrary => _adRuleLibraryStore;
+
+  ImportedAdRuleCandidateStore get importedAdRuleCandidates =>
+      _importedAdRuleCandidates;
 
   /// 去广告统计入口。
   AdBlockStatsService get adBlockStats => _adBlockStatsService;
@@ -4675,6 +4705,11 @@ class AppState extends ChangeNotifier
               ? null
               : await _reserveCatConfig(record.origin);
           _config = reserved ?? parseConfigRecord(record.json);
+          _collectImportedAdRuleCandidates(
+            _config!,
+            record.name,
+            record.origin,
+          );
           _attachSiteService();
           log.info(
             '恢复配置：${record.name} sites=${_config!.sites.length} '
@@ -4797,10 +4832,17 @@ class AppState extends ChangeNotifier
       if (contents.auxiliaryFiles[aiBackupReaderFile] case final bytes?) {
         await _writeFileAtomic(readerFile, bytes);
       }
-      // 去广告用户数据：备份里没有这两份就不动本地（旧备份照样能恢复）。
+      // 去广告用户数据：备份里缺少对应文件时不动本地（兼容旧备份）。
       if (contents.auxiliaryFiles[adRuleLibraryBackupFile] case final bytes?) {
         await _writeFileAtomic(
           File(p.join(paths.dataDir, adRuleLibraryFileName)),
+          bytes,
+        );
+      }
+      if (contents.auxiliaryFiles[adRuleCandidatesBackupFile]
+          case final bytes?) {
+        await _writeFileAtomic(
+          File(p.join(paths.dataDir, importedAdRuleCandidatesFileName)),
           bytes,
         );
       }
@@ -4858,8 +4900,12 @@ class AppState extends ChangeNotifier
       await importKaraokeUserFiles(paths, '{"schemaVersion":1,"files":{}}');
       final reader = File(p.join(paths.configDir, 'reader_tts.json'));
       if (await reader.exists()) await reader.delete();
-      // 去广告的两份也属「本地数据」：重置后用户的规则不该还留在盘上。
-      for (final name in [adRuleLibraryFileName, adBlockStatsFileName]) {
+      // 去广告规则、候选与统计也属于本地数据。
+      for (final name in [
+        adRuleLibraryFileName,
+        importedAdRuleCandidatesFileName,
+        adBlockStatsFileName,
+      ]) {
         final file = File(p.join(paths.dataDir, name));
         if (await file.exists()) await file.delete();
       }
@@ -5891,6 +5937,7 @@ class AppState extends ChangeNotifier
         final active = _activeRecord;
         if (active != null) _rememberLastConfig(active);
       }
+      _collectImportedAdRuleCandidates(config, name, imported.origin);
       _acceptImportedTmdbCredential(
         imported,
         recordId ?? _activeRecord?.id ?? 0,
@@ -6035,6 +6082,7 @@ class AppState extends ChangeNotifier
       if (mutationEpoch != _configMutationEpoch) throw _staleConfigMutation();
       _clearRestoredConfigSourceWarning();
       _config = reserved ?? parseConfigRecord(record.json);
+      _collectImportedAdRuleCandidates(_config!, record.name, record.origin);
       _attachSiteService();
       _detailRunId++;
       _homeResult = null;
@@ -6189,6 +6237,7 @@ class AppState extends ChangeNotifier
     database.saveConfigSites(id, config.sites);
     _configs = database.listConfigs();
     _activeRecord = database.activeConfig();
+    _collectImportedAdRuleCandidates(config, nextName, imported.origin);
     if (_activeRecord?.id == id) {
       _rememberLastConfig(_activeRecord!);
       _acceptImportedTmdbCredential(imported, id, sourceKey);
@@ -6377,6 +6426,7 @@ class AppState extends ChangeNotifier
         return false;
       }
     }
+    _collectImportedAdRuleCandidates(config, record.name, imported.origin);
     if (_activeRecord?.id == id) {
       final active = _activeRecord!;
       _acceptImportedTmdbCredential(
@@ -6776,6 +6826,11 @@ class AppState extends ChangeNotifier
     try {
       final database = _database;
       if (database == null || _disposed) return;
+      final epoch = _configMutationEpoch;
+      bool isCurrent() =>
+          !_disposed &&
+          identical(database, _database) &&
+          epoch == _configMutationEpoch;
       final targets = [
         for (final record in database.listConfigs())
           if (_isStartupRefreshTarget(record)) record,
@@ -6787,7 +6842,7 @@ class AppState extends ChangeNotifier
       var failed = 0;
       var skipped = 0;
       for (final record in targets) {
-        if (_disposed) return;
+        if (!isCurrent()) return;
         switch (await _refreshConfigInBackground(record)) {
           case _ConfigRefreshOutcome.changed:
             changed++;
@@ -6800,7 +6855,7 @@ class AppState extends ChangeNotifier
         }
       }
       // 检查时间/失败原因都落在库里，界面要能看见：统一刷新一次列表再通知。
-      if (_disposed) return;
+      if (!isCurrent()) return;
       _configs = database.listConfigs();
       _activeRecord = database.activeConfig();
       _notifyIfAlive();
@@ -6852,6 +6907,10 @@ class AppState extends ChangeNotifier
     final database = _database;
     if (database == null) return _ConfigRefreshOutcome.failed;
     final epoch = _configMutationEpoch;
+    bool isCurrent() =>
+        !_disposed &&
+        identical(database, _database) &&
+        epoch == _configMutationEpoch;
     try {
       final source = ConfigSource.parse(record.origin);
       var imported = await _importService.import(
@@ -6861,7 +6920,13 @@ class AppState extends ChangeNotifier
           lastModified: record.lastModified,
         ),
       );
+      if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       if (imported.notModified) {
+        _collectImportedAdRuleCandidates(
+          parseConfigRecord(record.json),
+          record.name,
+          record.origin,
+        );
         database.markConfigChecked(
           record.id,
           etag: imported.etag.isEmpty ? null : imported.etag,
@@ -6878,6 +6943,7 @@ class AppState extends ChangeNotifier
           imported,
           index: record.repositoryIndex ?? 0,
         );
+        if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       }
       // 仓库记录的 origin 是**仓库**地址，而展开后的校验值属于**条目**地址；
       // 存回去等于下一轮拿条目 ETag 去问仓库，永远对不上。仓库记录只靠摘要判断。
@@ -6893,6 +6959,7 @@ class AppState extends ChangeNotifier
       }
       final hash = configRecordContentHash(config.toJson());
       if (hash == record.contentHash) {
+        _collectImportedAdRuleCandidates(config, record.name, record.origin);
         // 服务端没给校验值也能增量：内容摘要是最终判据。
         database.markConfigChecked(
           record.id,
@@ -6918,6 +6985,7 @@ class AppState extends ChangeNotifier
         lastModified: lastModified,
       );
       database.saveConfigSites(record.id, config.sites);
+      _collectImportedAdRuleCandidates(config, record.name, imported.origin);
       if (_activeRecord?.id == record.id) {
         if (_userStillOnStartupHome) {
           await _reloadActiveConfigContent(
@@ -6937,9 +7005,11 @@ class AppState extends ChangeNotifier
       }
       return _ConfigRefreshOutcome.changed;
     } on AppError catch (error) {
+      if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       _recordConfigCheckFailure(database, record, error);
       return _ConfigRefreshOutcome.failed;
     } catch (error) {
+      if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       _recordConfigCheckFailure(database, record, error);
       return _ConfigRefreshOutcome.failed;
     }
@@ -7209,6 +7279,7 @@ class AppState extends ChangeNotifier
       final record = _activeRecord;
       if (record != null && record.json.isNotEmpty) {
         _config = parseConfigRecord(record.json);
+        _collectImportedAdRuleCandidates(_config!, record.name, record.origin);
         _attachSiteService();
         _detailRunId++;
         _detailResult = null;
@@ -9817,6 +9888,11 @@ class AppState extends ChangeNotifier
         bridgeTransport: bridgeTransport.trim(),
       );
       database.saveConfigSites(id, config.sites);
+      _collectImportedAdRuleCandidates(
+        config,
+        name,
+        configUrl.isEmpty ? origin : configUrl,
+      );
       _configs = database.listConfigs();
       _importDiagnosticsSummary = diagnostics.isEmpty
           ? null

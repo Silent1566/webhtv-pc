@@ -188,7 +188,8 @@ const settingsSwitches =
 
 /// 分类页上允许**就地生效**的开关（其余一切都必须是「进入下一级」的行）。
 const inlineSwitchKeys = <String>{
-  'settings-ad-block',
+  'ad-block-enabled',
+  'ad-block-heuristic',
   'settings-parse-failover',
   'settings-site-health-sort',
   'settings-incognito',

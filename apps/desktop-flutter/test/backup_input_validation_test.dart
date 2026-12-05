@@ -195,14 +195,22 @@ void main() {
     return service.inspect(file.path);
   }
 
-  for (final name in backupRestorableFiles) {
+  for (final name in {
+    ...backupRestorableFiles,
+    'ad-rule-candidates.json',
+    'ad-rule-library.json',
+    'ad-block-stats.json',
+  }) {
+    final payload = name == 'ad-rule-candidates.json'
+        ? _bytes('{"entries":[]}')
+        : _bytes('{}');
     test('unlisted restorable payload $name is rejected by validator', () {
       final listed = name == backupDatabaseFile
           ? {'metadata.txt': _bytes('legacy metadata')}
           : {backupDatabaseFile: _bytes('db')};
       final result = validateBackup(
         manifest: _manifest(listed),
-        files: {...listed, name: _bytes('{}')},
+        files: {...listed, name: payload},
         supportedSchema: 1,
       );
       expect(result.ok, isFalse);
@@ -215,9 +223,7 @@ void main() {
             ? {'metadata.txt': _bytes('legacy metadata')}
             : {backupDatabaseFile: _bytes('db')};
         final file = File('${temp.path}/unlisted.zip')
-          ..writeAsBytesSync(
-            _zip({..._backup(listed: listed), name: _bytes('{}')}),
-          );
+          ..writeAsBytesSync(_zip({..._backup(listed: listed), name: payload}));
         await expectLater(
           service.readForRestore(file.path),
           throwsFormatException,

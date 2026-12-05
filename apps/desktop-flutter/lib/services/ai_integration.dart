@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../core/ad_block_stats.dart';
 import '../core/ad_rule_library.dart';
 import '../core/ad_rules.dart';
+import '../core/imported_ad_rule_candidates.dart';
 import '../core/ai_config.dart';
 import '../core/audio_ai/audio_ai.dart';
 import 'karaoke/karaoke_controller.dart';
@@ -527,7 +528,11 @@ Future<BackupRecovery> captureBackupRecovery(
       File(p.join(directory.path, 'ai', name)),
     );
   }
-  for (final name in [adRuleLibraryFileName, adBlockStatsFileName]) {
+  for (final name in [
+    adRuleLibraryFileName,
+    importedAdRuleCandidatesFileName,
+    adBlockStatsFileName,
+  ]) {
     await _copyBytesIfExists(
       File(p.join(paths.dataDir, name)),
       File(p.join(directory.path, 'data', name)),
@@ -626,7 +631,11 @@ Future<List<String>> restoreBackupRecovery(
 
   await step('去广告用户数据', () async {
     // 与 ai/ 同样语义：备份副本里有就写回，没有就删掉——回滚必须回到快照那一刻。
-    for (final name in [adRuleLibraryFileName, adBlockStatsFileName]) {
+    for (final name in [
+      adRuleLibraryFileName,
+      importedAdRuleCandidatesFileName,
+      adBlockStatsFileName,
+    ]) {
       final source = File(p.join(directory.path, 'data', name));
       final target = File(p.join(paths.dataDir, name));
       if (await source.exists()) {

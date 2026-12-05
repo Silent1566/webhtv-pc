@@ -16,6 +16,7 @@ import '../core/ad_block_stats.dart';
 import '../services/ad_block_stats_service.dart';
 import 'common.dart';
 import 'settings_layout.dart';
+import 'shell_navigation.dart';
 import 'tokens.dart';
 
 class AdBlockStatsPage extends StatefulWidget {
@@ -71,45 +72,72 @@ class _AdBlockStatsPageState extends State<AdBlockStatsPage> {
     );
     final logs = filter.apply(stats.logsByTimeDescending);
     final loadError = widget.service.store.loadError;
-    return Scaffold(
-      body: Padding(
-        padding: const EdgeInsets.all(AppSpace.xl),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SettingsPageHeader(
-              title: '去广告统计',
-              description:
-                  '记录每次清单清洗删掉的广告分片；只保留最近 '
-                  '${AdBlockStats.maxLogs} 条，没有时间淘汰。'
-                  '筛选项多个值用逗号分隔（同列任一命中即保留，跨列同时命中的才算）。',
-            ),
-            if (loadError != null) ...[
-              _LoadErrorNote(text: loadError),
-              const SizedBox(height: AppSpace.lg),
-            ],
-            _summary(stats, labels),
-            const SizedBox(height: AppSpace.lg),
-            _filterBar(),
-            const SizedBox(height: AppSpace.md),
-            _tableHeader(),
-            const Divider(height: 1, thickness: 1),
-            Expanded(
-              child: logs.isEmpty
-                  ? const SectionEmpty(
-                      title: '没有匹配的拦截记录。',
-                      icon: Icons.ads_click_outlined,
-                    )
-                  : ListView.builder(
-                      key: const ValueKey('ad-block-stats-table'),
-                      itemCount: logs.length,
-                      itemBuilder: (context, index) =>
-                          _logRow(logs[index], index, labels),
+    return ShellNavigationPage(
+      child: SettingsRouteScaffold(
+        title: const Text('去广告统计'),
+        body: Padding(
+          padding: EdgeInsets.fromLTRB(
+            AppSpace.xl,
+            AppSpace.xl,
+            AppSpace.xl,
+            AppSpace.xl + ShellNavigationPage.bottomInsetOf(context),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: CustomScrollView(
+                  key: const ValueKey('ad-block-stats-table'),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            '记录每次清单清洗删掉的广告分片；只保留最近 '
+                            '${AdBlockStats.maxLogs} 条，没有时间淘汰。'
+                            '筛选项多个值用逗号分隔（同列任一命中即保留，跨列同时命中的才算）。',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                          ),
+                          const SizedBox(height: AppSpace.xl),
+                          if (loadError != null) ...[
+                            _LoadErrorNote(text: loadError),
+                            const SizedBox(height: AppSpace.lg),
+                          ],
+                          _summary(stats, labels),
+                          const SizedBox(height: AppSpace.lg),
+                          _filterBar(),
+                          const SizedBox(height: AppSpace.md),
+                          _tableHeader(),
+                          const Divider(height: 1, thickness: 1),
+                        ],
+                      ),
                     ),
-            ),
-            const SizedBox(height: AppSpace.md),
-            _actions(stats, logs.length),
-          ],
+                    if (logs.isEmpty)
+                      const SliverToBoxAdapter(
+                        child: SectionEmpty(
+                          title: '没有匹配的拦截记录。',
+                          icon: Icons.ads_click_outlined,
+                        ),
+                      )
+                    else
+                      SliverList.builder(
+                        itemCount: logs.length,
+                        itemBuilder: (context, index) =>
+                            _logRow(logs[index], index, labels),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: AppSpace.md),
+              _actions(stats, logs.length),
+            ],
+          ),
         ),
       ),
     );
