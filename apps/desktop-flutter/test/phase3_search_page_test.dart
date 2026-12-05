@@ -852,32 +852,16 @@ void main() {
     expect(state.activeSearch, isNull, reason: '重建时丢掉上一轮的结果');
   });
 
-  testWidgets('搜索结束后「返回推荐」按钮可用且能回落地页（回归）', (tester) async {
-    // 用户 2026-10-14：「取消按钮也没办法点击」——原来写成
-    // `searching ? cancel : null`，搜索一结束按钮就变灰，而那时恰好最需要它。
+  testWidgets('搜索结束后输入框清除按钮清空结果并回到推荐', (tester) async {
     await prepare(tester);
     await pumpPage(tester);
     await submitSearch(tester, '测试');
 
-    final button = find.byKey(const ValueKey('search-cancel'));
+    final button = find.byKey(const ValueKey('search-clear-input'));
     expect(button, findsOneWidget);
-    expect(
-      find.text('返回推荐'),
-      findsOneWidget,
-      reason: '搜索已结束时按钮语义是「返回推荐」而不是「取消」',
-    );
-    expect(
-      tester
-          .widget<OutlinedButton>(
-            find.ancestor(
-              of: find.text('返回推荐'),
-              matching: find.byType(OutlinedButton),
-            ),
-          )
-          .onPressed,
-      isNotNull,
-      reason: '按钮必须可点击（原来搜索结束后是 null）',
-    );
+    expect(find.text('返回推荐'), findsNothing);
+    expect(find.byKey(const ValueKey('search-cancel')), findsNothing);
+    expect(tester.widget<IconButton>(button).onPressed, isNotNull);
 
     await tester.tap(button);
     await tester.pump();
@@ -902,12 +886,48 @@ void main() {
     expect(find.text('取消'), findsOneWidget);
     expect(find.text('返回推荐'), findsNothing);
 
-    // 放行让在途批次结束，避免残留状态影响其它用例。
+    final query = tester.widget<TextField>(
+      find.byKey(const ValueKey('search-input')),
+    );
+    await tester.tap(find.byKey(const ValueKey('search-cancel')));
+    await tester.pump();
+    expect(state.activeSearch?.cancelled, isTrue);
+    expect(query.controller!.text, '测试');
+    expect(find.byKey(const ValueKey('search-cancel')), findsNothing);
+    expect(find.byKey(const ValueKey('search-clear-input')), findsOneWidget);
+    expect(find.text('热门推荐'), findsNothing);
+
     siteClient.hold!.complete();
     siteClient.hold = null;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump();
+  });
+
+  testWidgets('搜索进行中清空输入会取消批次且迟到结果不恢复', (tester) async {
+    await prepare(tester);
+    await pumpPage(tester);
+    siteClient.hold = Completer<void>();
+    await tester.enterText(find.byKey(const ValueKey('search-input')), '测试');
+    await tester.pump(const Duration(milliseconds: 320));
+    await tester.tap(find.text('搜索'));
+    await tester.pump();
+    expect(state.activeSearch?.finished, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('search-clear-input')));
+    await tester.pump();
+    expect(state.activeSearch, isNull);
+    expect(find.text('热门推荐'), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-clear-input')), findsNothing);
+    expect(find.byKey(const ValueKey('search-cancel')), findsNothing);
+
+    siteClient.hold!.complete();
+    siteClient.hold = null;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(state.activeSearch, isNull);
+    expect(find.text('热门推荐'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('点击相似度 chip 生效并写入偏好（内存值）', (tester) async {
@@ -939,7 +959,7 @@ class _FakeSiteClient extends http.BaseClient {
   /// 非 null 时挂住响应，用来构造「搜索**在途**」状态。
   ///
   /// 为什么需要：假客户端的响应在一个微任务内就返回，而「在途」正是
-  /// 「取消 / 返回推荐」两种按钮语义之一；也不能靠 `unawaited(tester.xxx)`
+  /// 「取消」按钮仅在此时显示；也不能靠 `unawaited(tester.xxx)`
   /// 制造在途（`WidgetTester` 的 API 受保护，必须 await）。
   Completer<void>? hold;
 

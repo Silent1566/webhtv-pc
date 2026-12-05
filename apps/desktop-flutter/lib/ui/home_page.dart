@@ -28,7 +28,6 @@ import '../services/search_suggest_service.dart' show HotRankCategory;
 import '../state/app_state.dart';
 import '../state/detail_recommendation_state.dart';
 import 'glass_dialog.dart';
-import 'glass_widgets.dart';
 import 'async_action_feedback.dart';
 import 'following_actions.dart';
 import 'home_cards.dart';
@@ -577,18 +576,9 @@ class _HomePageState extends State<HomePage> {
   Future<void> _searchRecommendation(String title, [TmdbIdentity? identity]) {
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: const Text('搜索站源'),
-            backgroundColor: Colors.transparent,
-            flexibleSpace: const IgnorePointer(
-              child: GlassPane(
-                borderRadius: BorderRadius.zero,
-                child: SizedBox.expand(),
-              ),
-            ),
-          ),
-          body: SearchPage(
+        builder: (_) => SearchRoutePage(
+          title: '搜索站源',
+          child: SearchPage(
             state: _state,
             initialKeyword: title,
             identityHint: identity,

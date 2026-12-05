@@ -822,7 +822,9 @@ void main() {
     await _revealInViewport(tester, cards);
     expect(cards, findsNWidgets(5), reason: 'TMDB 全集 S1(3)+S2(2)=5，不是站源的 2 集');
     expect(
-      tester.widget<Text>(find.byKey(const ValueKey('tmdb-status-matched'))).data,
+      tester
+          .widget<Text>(find.byKey(const ValueKey('tmdb-status-matched')))
+          .data,
       'TMDB · 导航剧 · 全部 2 季',
       reason: '导航源把全集都作为当前卡片展示，不能报季度待定或误报当前季',
     );
@@ -855,8 +857,9 @@ void main() {
     if (phase.isNotEmpty) {
       await tester.pump();
       await tester.runAsync(() async {
-        final render = capture.currentContext!.findRenderObject()!
-            as RenderRepaintBoundary;
+        final render =
+            capture.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
         final image = await render.toImage(pixelRatio: 1);
         try {
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);

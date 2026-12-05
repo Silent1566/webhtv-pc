@@ -79,7 +79,7 @@ void main() {
     disposed = true;
   }
 
-  setUp(() {
+  setUp(() async {
     temp = Directory.systemTemp.createTempSync('background-lifecycle-');
     final paths = AppPaths.resolve(
       overrides: {
@@ -89,7 +89,8 @@ void main() {
         'state': '${temp.path}/logs',
       },
     );
-    paths.ensureDirectories();
+    // Finish directory creation before tests can race it with teardown deletion.
+    expect(await paths.ensureDirectories(), isEmpty);
     state = _State(paths);
     disposed = false;
   });
@@ -97,6 +98,17 @@ void main() {
   tearDown(() async {
     if (!disposed) disposeState();
     await temp.delete(recursive: true);
+  });
+
+  test('fixture directories are ready before the state is used', () {
+    for (final path in [
+      state.paths.configDir,
+      state.paths.dataDir,
+      state.paths.cacheDir,
+      state.paths.logDir,
+    ]) {
+      expect(Directory(path).existsSync(), isTrue, reason: path);
+    }
   });
 
   for (final api in <String>[

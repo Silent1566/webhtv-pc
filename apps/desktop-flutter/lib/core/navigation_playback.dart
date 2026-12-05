@@ -5,6 +5,13 @@ import 'dart:collection';
 
 enum NavigationPlaybackMode { legacy, sourceAware, autoPlay, search }
 
+NavigationPlaybackMode effectiveNavigationPlaybackMode(
+  NavigationPlaybackMode mode, {
+  required bool isNavigationSource,
+}) => mode == NavigationPlaybackMode.sourceAware && isNavigationSource
+    ? NavigationPlaybackMode.search
+    : mode;
+
 /// A per-configuration source range and its independent playback priority.
 final class NavigationSourceSelection {
   NavigationSourceSelection({
@@ -90,7 +97,7 @@ final class NavigationSourceSelection {
 /// Global playback behavior plus independent source overrides per configuration.
 final class NavigationPlaybackSettings {
   NavigationPlaybackSettings({
-    this.mode = NavigationPlaybackMode.sourceAware,
+    this.mode = NavigationPlaybackMode.autoPlay,
     this.maxMatchedSources = 3,
     this.preferCompleteSources = true,
     this.minEpisodeCompletenessPercent = 80,
@@ -165,7 +172,7 @@ final class NavigationPlaybackSettings {
     final map = raw is Map ? raw : const {};
     final mode = NavigationPlaybackMode.values.firstWhere(
       (item) => item.name == map['mode'],
-      orElse: () => NavigationPlaybackMode.sourceAware,
+      orElse: () => NavigationPlaybackMode.autoPlay,
     );
     final count = map['maxMatchedSources'];
     final preferComplete = map['preferCompleteSources'];

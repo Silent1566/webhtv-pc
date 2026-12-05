@@ -43,6 +43,7 @@ import 'common.dart';
 import 'glass_chrome.dart';
 import 'search_result_view.dart';
 import 'shell_dock_insets.dart';
+import 'shell_navigation.dart';
 import 'tokens.dart';
 
 /// 热门推荐区的头部高度（标题行 24 + 间距 8 + 类目 tab 32）。
@@ -51,6 +52,48 @@ import 'tokens.dart';
 /// `maxHeight - _hotHeaderHeight` 算，而头部又被强制放在这个高度的盒子里，
 /// 两边一致才能保证「列 × 行」恰好铺满而不是溢出或空一行。
 const double _hotHeaderHeight = 64;
+
+/// Full-page host for pushed searches; shell-tab searches use [SearchPage] directly.
+class SearchRoutePage extends StatelessWidget {
+  const SearchRoutePage({super.key, required this.child, this.title = '搜索'});
+
+  final SearchPage child;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => ShellNavigationPage(
+    child: Scaffold(
+      backgroundColor: Colors.transparent,
+      body: SafeArea(
+        child: ShellDockInsets(
+          bottom: ShellNavigationPage.bottomInsetOf(context),
+          child: Semantics(
+            namesRoute: true,
+            label: title,
+            child: _SearchRouteScope(
+              canPop: ModalRoute.of(context)?.canPop ?? false,
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SearchRouteScope extends InheritedWidget {
+  const _SearchRouteScope({required this.canPop, required super.child});
+
+  final bool canPop;
+
+  static bool canPopOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SearchRouteScope>()?.canPop ??
+      false;
+
+  @override
+  bool updateShouldNotify(_SearchRouteScope oldWidget) =>
+      canPop != oldWidget.canPop;
+}
 
 class SearchPage extends StatefulWidget {
   const SearchPage({
@@ -545,11 +588,7 @@ class _SearchPageState extends State<SearchPage> {
                       ),
                       child: Material(
                         type: MaterialType.transparency,
-                        child: _buildInputRow(
-                          searching,
-                          hasKeyword,
-                          outcome != null,
-                        ),
+                        child: _buildInputRow(searching, hasKeyword),
                       ),
                     ),
                   ),
@@ -592,9 +631,14 @@ class _SearchPageState extends State<SearchPage> {
     );
   }
 
-  Widget _buildInputRow(bool searching, bool hasKeyword, bool hasOutcome) {
+  Widget _buildInputRow(bool searching, bool hasKeyword) {
     return Row(
+      key: const ValueKey('search-input-row'),
       children: [
+        if (_SearchRouteScope.canPopOf(context)) ...[
+          const BackButton(key: ValueKey('search-route-back')),
+          const SizedBox(width: AppSpace.sm),
+        ],
         Expanded(
           child: TextField(
             key: const ValueKey('search-input'),
@@ -605,6 +649,14 @@ class _SearchPageState extends State<SearchPage> {
               labelText: '搜索影片',
               hintText: '输入片名后回车,或点击搜索',
               prefixIcon: const Icon(Icons.search),
+              suffixIcon: hasKeyword
+                  ? IconButton(
+                      key: const ValueKey('search-clear-input'),
+                      tooltip: '清空搜索',
+                      onPressed: _backToLanding,
+                      icon: const Icon(Icons.close),
+                    )
+                  : null,
             ),
             onSubmitted: (value) => _submit(value),
             // 收起联想面板靠**点击外部**，而**不是**靠失焦。
@@ -645,24 +697,15 @@ class _SearchPageState extends State<SearchPage> {
           icon: const Icon(Icons.search),
           label: const Text('搜索'),
         ),
-        const SizedBox(width: AppSpace.sm),
-        OutlinedButton.icon(
-          // 按钮在两种情形下都要**可用**（用户 2026-10-14：「取消按钮也没办法
-          // 点击」）：
-          // - 搜索在途 → 「取消」（丢掉在途批次，对齐上游可取消搜索）；
-          // - 搜索已结束但还停在结果页 → 「返回推荐」（清空输入 + 清掉结果，
-          //   回到搜索历史/热门推荐）。
-          // 之前只写了 `searching ? cancel : null`，搜索一结束按钮就变灰，
-          // 而那时恰好是用户最需要一个「回去」入口的时候。
-          key: const ValueKey('search-cancel'),
-          onPressed: searching
-              ? _state.cancelSearch
-              : (hasKeyword || hasOutcome ? _backToLanding : null),
-          icon: Icon(
-            searching ? Icons.cancel_outlined : Icons.arrow_back_outlined,
+        if (searching) ...[
+          const SizedBox(width: AppSpace.sm),
+          OutlinedButton.icon(
+            key: const ValueKey('search-cancel'),
+            onPressed: _state.cancelSearch,
+            icon: const Icon(Icons.cancel_outlined),
+            label: const Text('取消'),
           ),
-          label: Text(searching ? '取消' : '返回推荐'),
-        ),
+        ],
       ],
     );
   }

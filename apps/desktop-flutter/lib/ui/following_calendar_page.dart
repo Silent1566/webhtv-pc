@@ -25,7 +25,6 @@ import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../services/following_air_time_service.dart';
 import '../state/app_state.dart';
-import 'glass_widgets.dart';
 import 'poster_image.dart';
 import 'following_actions.dart';
 import 'following_air_data.dart';
@@ -336,18 +335,9 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
   void _searchRecommendation(String title, {TmdbIdentity? identityHint}) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: const Text('搜索站源'),
-            backgroundColor: Colors.transparent,
-            flexibleSpace: const IgnorePointer(
-              child: GlassPane(
-                borderRadius: BorderRadius.zero,
-                child: SizedBox.expand(),
-              ),
-            ),
-          ),
-          body: SearchPage(
+        builder: (_) => SearchRoutePage(
+          title: '搜索站源',
+          child: SearchPage(
             state: _state,
             initialKeyword: title,
             identityHint: identityHint,

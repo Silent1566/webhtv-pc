@@ -298,10 +298,10 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       sites: _siteOptions!,
       initialScope: _scope,
     );
-    if (mounted && scope != null) {
-      setState(() => _scope = scope);
-      await widget.onSiteSelectionConfirmed?.call(scope.siteKeys!.toList());
-    }
+    if (!mounted || scope == null) return;
+    setState(() => _scope = scope);
+    await widget.onSiteSelectionConfirmed?.call(scope.siteKeys!.toList());
+    if (mounted) _submitQuery();
   }
 
   /// 每行**自己的**解析/勾选状态，按 (siteKey, vodId) 长期保存。
@@ -619,6 +619,18 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     );
   }
 
+  void _setVisibleSelected(List<(String, Vod)> candidates, bool selected) {
+    if (_busy || candidates.isEmpty) return;
+    setState(() {
+      for (final (siteKey, vod) in candidates) {
+        final key = _stateKeyOf(siteKey, vod.vodId);
+        final row = _states[key];
+        if (row != null) _states[key] = row.copyWith(selected: selected);
+      }
+      _syncRows();
+    });
+  }
+
   /// 切换分组 = **纯本地筛选**。
   ///
   /// 这里绝不能调 widget.onSearch：重搜会让已经勾选/已经解析好的行整批消失，
@@ -783,7 +795,17 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final selected = _outcome == null ? const <SwapRow>[] : _selected;
+    final outcome = _outcome;
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final expandedHeight = math.min(viewportHeight * 0.86, 820.0);
+    final compactHeight = math.min(
+      expandedHeight,
+      math.max(360.0, math.min(viewportHeight * 0.52, 480.0)),
+    );
+    final sheetHeight = outcome != null || _searchPending || _searchFailed
+        ? expandedHeight
+        : compactHeight;
+    final selected = outcome == null ? const <SwapRow>[] : _selected;
     final readySelected = <SwapRow>[
       for (final row in selected)
         if (row.ready) row,
@@ -812,7 +834,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
               ),
               // 高度按 0.86 视口 + 820 封顶：结果区要与搜索页同尺寸的 140×190
               // 标准海报卡（一屏能摆下多行多列），640 的老高度只够单列小行。
-              height: math.min(MediaQuery.sizeOf(context).height * 0.86, 820),
+              height: sheetHeight,
               clipBehavior: Clip.antiAlias,
               decoration: BoxDecoration(
                 // 不填色：实底会把玻璃盖住（那才是"假玻璃"）。
@@ -1027,6 +1049,8 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
             },
             isSelected: (siteKey, vod) =>
                 rowOf(siteKey, vod.vodId)?.selected ?? false,
+            showBulkSelection: true,
+            onToggleVisibleSelection: _busy ? null : _setVisibleSelected,
             overlayOf: (siteKey, vod) {
               final row = rowOf(siteKey, vod.vodId);
               if (row == null) return null;

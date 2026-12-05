@@ -22,6 +22,7 @@ import 'package:webhtv_pc/ui/meta_match_dialog.dart';
 import 'package:webhtv_pc/ui/player_page.dart';
 import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/push_detail_page.dart';
+import 'package:webhtv_pc/ui/search_page.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
@@ -32,7 +33,6 @@ import 'support/detail_test_seams.dart';
 import 'support/libmpv_guard.dart';
 import 'support/player_page_harness.dart';
 import 'support/widget_settle.dart';
-
 
 /// 外部元数据补全在测试里会留下定时器：用既有接缝整片关掉。
 class _PushSiteAppState extends AppState with ExternalMetaOff {
@@ -64,10 +64,7 @@ class _PushSiteAppState extends AppState with ExternalMetaOff {
 }
 
 PlaybackRequest pushRequestFixture() => pushPlaybackRequest(
-  parsed: parsePushFields(
-    url: 'https://cdn.example/a.m3u8',
-    title: '庆余年',
-  ),
+  parsed: parsePushFields(url: 'https://cdn.example/a.m3u8', title: '庆余年'),
 );
 
 void main() {
@@ -115,9 +112,7 @@ void main() {
       MaterialApp(
         theme: buildAppTheme(Brightness.dark),
         // 提示走全局 ToastCenter：不挂宿主就什么都看不到。
-        home: withToastHost
-            ? Stack(children: [page, const ToastHost()])
-            : page,
+        home: withToastHost ? Stack(children: [page, const ToastHost()]) : page,
       ),
     );
     await tester.pumpAndSettle();
@@ -173,7 +168,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('push-detail-search')));
     await tester.pumpAndSettle();
 
-    expect(find.text('搜索：庆余年'), findsOneWidget);
+    expect(find.byType(SearchRoutePage), findsOneWidget);
+    final search = tester.widget<SearchPage>(find.byType(SearchPage));
+    expect(search.initialKeyword, '庆余年');
   });
 
   testWidgets('TMDB 未配置时点匹配给出明确提示', (tester) async {
@@ -214,7 +211,9 @@ void main() {
     expect(find.byKey(const ValueKey('push-detail-pan-hint')), findsNothing);
   });
 
-  testWidgets('点「播放」才构造播放页', skip: libmpvUnavailableReason != null, (tester) async {
+  testWidgets('点「播放」才构造播放页', skip: libmpvUnavailableReason != null, (
+    tester,
+  ) async {
     installMediaKitMocks(tester);
     await pumpPage(tester, remoteRequest('https://cdn.example/a.m3u8'));
     await tester.tap(find.byKey(const ValueKey('push-detail-play')));
@@ -226,10 +225,7 @@ void main() {
 
   group('推送落点（先详情后播放）', () {
     PlaybackRequest request() => pushPlaybackRequest(
-      parsed: parsePushFields(
-        url: 'https://cdn.example/a.m3u8',
-        title: '庆余年',
-      ),
+      parsed: parsePushFields(url: 'https://cdn.example/a.m3u8', title: '庆余年'),
     );
 
     Future<void> pumpLauncher(WidgetTester tester, PlaybackRequest req) async {
@@ -261,7 +257,6 @@ void main() {
       expect(find.byType(PushDetailPage), findsOneWidget);
       expect(find.byKey(const ValueKey('push-detail-play')), findsOneWidget);
     });
-
   });
 
   group('配置里有推送源（安卓 push_agent 契约）', () {

@@ -27,7 +27,7 @@ Future<void> captureNavigationUi(WidgetTester tester, String name) async {
   await tester.runAsync(() async {
     final image = await boundary.toImage(pixelRatio: 1);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    final dir = Directory('../../.local/navigation-quality-v3/visual')
+    final dir = Directory('../../.local/nav-discovery-ux/settings')
       ..createSync(recursive: true);
     await File('${dir.path}/$name.png')
         .writeAsBytes(bytes!.buffer.asUint8List());
@@ -73,6 +73,7 @@ void main() {
             },
           ),
           log: log,
+          httpClient: navigationUiClient(),
         );
         await tester.runAsync(state.bootstrap);
         addTearDown(() async {
@@ -106,7 +107,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(
           find.byKey(const ValueKey('settings-navigation-playback-open')),
-          phase == 'before' ? findsNothing : findsOneWidget,
+          findsOneWidget,
         );
         await captureNavigationUi(tester, 'playback-${scenario.name}-$phase');
       });
@@ -131,14 +132,16 @@ void main() {
           await state.bootstrap();
           await state.importConfig(navigationUiFixture());
           await state.setNavigationPlaybackSettings(
-            state.navigationPlaybackSettings.withConfig(
-              state.navigationPlaybackScopeKey,
-              NavigationSourceSelection(
-                allSources: false,
-                selectedSiteKeys: {'a', 'b', 'disabled'},
-                prioritySiteKeys: ['b', 'a'],
-              ),
-            ),
+            state.navigationPlaybackSettings
+                .copyWith(mode: NavigationPlaybackMode.sourceAware)
+                .withConfig(
+                  state.navigationPlaybackScopeKey,
+                  NavigationSourceSelection(
+                    allSources: false,
+                    selectedSiteKeys: {'a', 'b', 'disabled'},
+                    prioritySiteKeys: ['b', 'a'],
+                  ),
+                ),
           );
         });
         addTearDown(() async {
@@ -173,6 +176,36 @@ void main() {
         expect(find.text('集数完整度优先'), findsOneWidget);
         expect(find.text('最低集数完整度'), findsOneWidget);
         await captureNavigationUi(tester, 'settings-${scenario.name}-$phase');
+        if (phase == 'after') {
+          expect(find.text('按源设置（兼容）'), findsOneWidget);
+          await tester.tap(find.byKey(const ValueKey('navigation-mode')));
+          await tester.pumpAndSettle();
+          await captureNavigationUi(
+            tester,
+            'settings-${scenario.name}-modes-$phase',
+          );
+          await tester.runAsync(() async {
+            await tester.tap(find.text('自动找源（推荐）').last);
+            await tester.pumpAndSettle();
+          });
+          await tester.pumpAndSettle();
+          expect(
+            state.navigationPlaybackSettings.mode,
+            NavigationPlaybackMode.autoPlay,
+          );
+          await captureNavigationUi(
+            tester,
+            'settings-${scenario.name}-automatic-$phase',
+          );
+          await tester.runAsync(
+            () => state.setNavigationPlaybackSettings(
+              state.navigationPlaybackSettings.copyWith(
+                mode: NavigationPlaybackMode.sourceAware,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
         await Scrollable.ensureVisible(
           tester.element(find.byKey(const ValueKey('navigation-all-sources'))),
           alignment: 0,

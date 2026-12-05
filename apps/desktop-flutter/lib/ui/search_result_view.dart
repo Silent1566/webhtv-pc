@@ -265,6 +265,8 @@ class SearchResultView extends StatefulWidget {
     this.subtitleOf,
     this.overlayOf,
     this.isSelected,
+    this.showBulkSelection = false,
+    this.onToggleVisibleSelection,
     this.onLoadMore,
     this.onSimilarityChanged,
     this.initialSimilarity = 0,
@@ -306,6 +308,13 @@ class SearchResultView extends StatefulWidget {
 
   /// 换源浮层：选中态（海报描边）。
   final bool Function(String siteKey, Vod vod)? isSelected;
+
+  /// Opt-in flag to show the select/clear toggle for visible results.
+  final bool showBulkSelection;
+
+  /// Callback for selecting or clearing exactly the visible results.
+  final void Function(List<(String, Vod)> candidates, bool select)?
+  onToggleVisibleSelection;
 
   /// 翻页动作；null = 不分页（浮层）。
   final Future<bool> Function(String siteKey)? onLoadMore;
@@ -402,6 +411,15 @@ class _SearchResultViewState extends State<SearchResultView> {
   List<Vod> get _allViewVods => [
     for (final entry in _rawEntries) ..._visibleOf(entry),
   ];
+
+  List<(String, Vod)> get _visibleCandidates {
+    final active = _activeEntry;
+    final entries = active == null ? _rawEntries : [active];
+    return [
+      for (final entry in entries)
+        for (final vod in _visibleOf(entry)) (entry.siteKey, vod),
+    ];
+  }
 
   // ---------------------------------------------------------------------------
   // 分页
@@ -545,7 +563,20 @@ class _SearchResultViewState extends State<SearchResultView> {
     final groups = _resultGroups;
     final custom = !_similarityPresets.contains(_similarity);
     final showGroups = groups.isNotEmpty;
-    if (!showGroups && !widget.showSimilarity) return null;
+    final candidates = widget.showBulkSelection
+        ? _visibleCandidates
+        : const <(String, Vod)>[];
+    final toggleVisible = widget.onToggleVisibleSelection;
+    final allSelected =
+        candidates.isNotEmpty &&
+        candidates.every(
+          (candidate) =>
+              widget.isSelected?.call(candidate.$1, candidate.$2) ?? false,
+        );
+    final showBulkToggle = widget.showBulkSelection && candidates.isNotEmpty;
+    if (!showGroups && !widget.showSimilarity && !showBulkToggle) {
+      return null;
+    }
     return Padding(
       padding: const EdgeInsets.all(AppSpace.md),
       child: Material(
@@ -599,7 +630,7 @@ class _SearchResultViewState extends State<SearchResultView> {
               ),
             if (showGroups && widget.showSimilarity)
               const SizedBox(height: AppSpace.xs),
-            if (widget.showSimilarity)
+            if (widget.showSimilarity && !showBulkToggle)
               Wrap(
                 key: ValueKey('${widget.keyPrefix}-filter-similarity'),
                 spacing: AppSpace.sm,
@@ -625,6 +656,64 @@ class _SearchResultViewState extends State<SearchResultView> {
                     onTap: _openSimilaritySlider,
                     selectable: true,
                   ),
+                ],
+              ),
+            if (showBulkToggle)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (widget.showSimilarity)
+                    Expanded(
+                      child: Wrap(
+                        key: ValueKey('${widget.keyPrefix}-filter-similarity'),
+                        spacing: AppSpace.sm,
+                        runSpacing: AppSpace.sm,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          const Text(
+                            '相似度:',
+                            style: TextStyle(fontWeight: FontWeight.w500),
+                          ),
+                          for (final value in _similarityPresets)
+                            TagChip(
+                              key: ValueKey(
+                                '${widget.keyPrefix}-similarity-$value',
+                              ),
+                              label: _similarityLabel(value),
+                              selected: _similarity == value,
+                              onTap: () => _applySimilarity(value),
+                              selectable: true,
+                            ),
+                          TagChip(
+                            key: ValueKey(
+                              '${widget.keyPrefix}-similarity-custom',
+                            ),
+                            label: custom ? '≥$_similarity%' : '自定义…',
+                            selected: custom,
+                            onTap: _openSimilaritySlider,
+                            selectable: true,
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    const Spacer(),
+                  if (showBulkToggle) ...[
+                    if (widget.showSimilarity)
+                      const SizedBox(width: AppSpace.sm),
+                    TagChip(
+                      keyValue: '${widget.keyPrefix}-select-visible',
+                      icon: allSelected
+                          ? Icons.deselect_outlined
+                          : Icons.select_all,
+                      label: allSelected ? '清除当前结果选择' : '全选当前结果',
+                      selected: allSelected,
+                      selectable: true,
+                      onTap: toggleVisible == null
+                          ? null
+                          : () => toggleVisible(candidates, !allSelected),
+                    ),
+                  ],
                 ],
               ),
           ],

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/navigation_playback.dart';
 import '../core/navigation_playback_target.dart';
 import '../core/protocol.dart';
+import '../core/spider_account.dart';
 import '../state/app_state.dart';
 import 'browse_pages.dart';
 import 'search_page.dart';
@@ -21,19 +22,33 @@ class NavigationPlaybackPage extends StatelessWidget {
   final Site? originSite;
 
   @override
-  Widget build(BuildContext context) =>
-      state.navigationPlaybackSettings.mode == NavigationPlaybackMode.search
-      ? SearchPage(
-          state: state,
-          initialKeyword: target.vod.vodName,
-          navigationTarget: target,
-          identityHint: target.identity,
-          resumeSeed: target.resumeSeed,
-        )
-      : DetailPage(
-          state: state,
-          vod: target.vod,
-          siteOverride: originSite,
-          navigationTarget: target,
-        );
+  Widget build(BuildContext context) {
+    final origin =
+        originSite ??
+        (target.vod.vodId.trim().isNotEmpty ? state.selectedSite : null);
+    final mode = effectiveNavigationPlaybackMode(
+      state.navigationPlaybackSettings.mode,
+      isNavigationSource:
+          origin?.indexs == 1 &&
+          !target.vod.isFolder &&
+          target.vod.vodTag != 'action' &&
+          SpiderAccountAction.fromVod(target.vod) == null,
+    );
+    return mode == NavigationPlaybackMode.search
+        ? SearchRoutePage(
+            child: SearchPage(
+              state: state,
+              initialKeyword: target.vod.vodName,
+              navigationTarget: target,
+              identityHint: target.identity,
+              resumeSeed: target.resumeSeed,
+            ),
+          )
+        : DetailPage(
+            state: state,
+            vod: target.vod,
+            siteOverride: originSite,
+            navigationTarget: target,
+          );
+  }
 }

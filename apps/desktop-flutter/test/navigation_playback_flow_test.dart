@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/navigation_playback.dart';
+import 'package:webhtv_pc/core/history_view.dart';
+import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/core/app_error.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/services/site_service.dart';
@@ -28,15 +30,18 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/navigation_playback_page.dart';
 import 'package:webhtv_pc/ui/search_page.dart';
+import 'package:webhtv_pc/ui/source_swap_sheet.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
 void main() {
   setUpAll(() async {
-    if (const bool.fromEnvironment('NAV_DETAIL_VISUAL')) {
+    if (const bool.fromEnvironment('NAV_DETAIL_VISUAL') ||
+        Platform.environment.containsKey('NAV_DISCOVERY_CAPTURE')) {
       expectFontsAvailableOrSkip();
       await loadFixtureFonts(cjkFamily: 'Noto Sans CJK SC');
       await loadFixtureFonts(cjkFamily: 'Roboto');
+      await loadFixtureFonts(cjkFamily: 'Microsoft YaHei UI');
     }
   });
   late Directory temp;
@@ -117,6 +122,29 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('sourceAware browse click searches instead of opening detail', (
+    tester,
+  ) async {
+    client.includeHome = true;
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.sourceAware,
+        ),
+      ),
+    );
+    await state.loadHome(state.selectedSite!);
+    await tester.pumpWidget(MaterialApp(home: BrowsePage(state: state)));
+    await pump(tester);
+    await tester.tap(find.text('电影').first);
+    await pump(tester);
+    expect(find.byType(SearchRoutePage), findsOneWidget);
+    expect(find.byType(SearchPage), findsOneWidget);
+    expect(find.byType(DetailPage), findsNothing);
+    expect(client.playCalls, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'auto navigation card opens detail immediately and never auto plays',
     (tester) async {
@@ -148,9 +176,13 @@ void main() {
           ),
         ),
       );
+      client.gate = Completer<void>();
       client.gateB = Completer<void>();
       await mount(tester);
       final selectorFinder = find.byType(TmdbLineSelector);
+      expect(selectorFinder, findsNothing);
+      client.gate!.complete();
+      await pump(tester);
       await reveal(tester, selectorFinder);
       var selector = tester.widget<TmdbLineSelector>(selectorFinder);
       expect(selector.lines.first.flag, '自动匹配');
@@ -174,25 +206,565 @@ void main() {
     },
   );
 
+  Future<void> mountDiscovery(
+    WidgetTester tester, {
+    bool narrow = false,
+    String vodId = 'nav-film',
+    Site? siteOverride,
+    ResumeSeed? resumeSeed,
+  }) async {
+    client.tv = true;
+    tester.view.physicalSize = narrow
+        ? const Size(600, 900)
+        : const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final item = Vod(
+      vodId: vodId,
+      vodName: '电影',
+      vodYear: '2026',
+      extra: {'media_type': 'tv', 'tmdb_id': 42},
+    );
+    await tester.runAsync(
+      () => state.tmdb.loadForVod(
+        item,
+        siteKey: 'nav',
+        siteName: '导航',
+        navSource: true,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(narrow ? Brightness.light : Brightness.dark),
+        builder: (context, child) => RepaintBoundary(
+          key: const ValueKey('discovery-capture'),
+          child: MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(narrow ? 1.3 : 1)),
+            child: ColoredBox(
+              color: buildAppTheme(narrow ? Brightness.light : Brightness.dark)
+                  .colorScheme
+                  .surface,
+              child: Stack(children: [child!, const ToastHost()]),
+            ),
+          ),
+        ),
+        home: DetailPage(
+          state: state,
+          vod: item,
+          siteOverride: siteOverride,
+          resumeSeed: resumeSeed,
+        ),
+      ),
+    );
+    await pump(tester);
+    tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position
+        .jumpTo(400);
+    await tester.pump();
+  }
+
+  int searchCount() =>
+      client.calls.where((u) => u.queryParameters.containsKey('wd')).length;
+
+  void tapEpisode(WidgetTester tester, [int index = 0]) {
+    final strip = tester.widget<TmdbEpisodeStrip>(
+      find.byKey(const ValueKey('tmdb-episode-strip-nav-nav-film')),
+    );
+    strip.onTap!(index, strip.cards[index]);
+  }
+
   testWidgets(
-    'zero discovered lines stays on detail and emits one common notification',
+    'completed discovery hides success notice and keeps line switching',
     (tester) async {
-      client.noMatch = true;
-      await mount(tester);
-      expect(find.byType(DetailPage), findsOneWidget);
-      expect(find.byType(SearchPage), findsNothing);
+      await mountDiscovery(tester);
+      expect(find.byType(TmdbLineSelector), findsOneWidget);
       expect(
-        toastCenter.toasts.where((toast) => toast.message.contains('未找到匹配线路')),
-        hasLength(1),
+        find.byKey(const ValueKey('navigation-discovery-status')),
+        findsNothing,
       );
+      expect(find.text('已找到匹配来源，请选择线路或播放'), findsNothing);
+      expect(find.text('重新查找'), findsNothing);
+      final selector = tester.widget<TmdbLineSelector>(
+        find.byType(TmdbLineSelector),
+      );
+      selector.onChanged!(selector.lines.last);
       await pump(tester);
       expect(
-        toastCenter.toasts.where((toast) => toast.message.contains('未找到匹配线路')),
-        hasLength(1),
+        tester
+            .widget<TmdbLineSelector>(find.byType(TmdbLineSelector))
+            .selectedFlag,
+        selector.lines.last.flag,
       );
+      await tester.tap(find.byKey(const ValueKey('tmdb-line-swap')));
+      await pump(tester);
+      expect(find.byType(SourceSwapSheet), findsOneWidget);
+      expect(state.played, isEmpty);
+      expect(searchCount(), 2);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
   );
+
+  testWidgets('discovery progress disappears after remaining sources finish', (
+    tester,
+  ) async {
+    client.gateB = Completer<void>();
+    await mountDiscovery(tester);
+    expect(find.byType(TmdbLineSelector), findsOneWidget);
+    expect(find.text('正在查找播放来源…'), findsOneWidget);
+    client.gateB!.complete();
+    await pump(tester);
+    expect(find.byType(TmdbLineSelector), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('navigation-discovery-status')),
+      findsNothing,
+    );
+    expect(find.text('重新查找'), findsNothing);
+    expect(state.played, isEmpty);
+    expect(searchCount(), 2);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'discovery empty is inline with manual finder and explicit retry',
+    (tester) async {
+      client.noMatch = true;
+      await mountDiscovery(tester);
+      expect(find.text('未找到匹配来源'), findsOneWidget);
+      expect(find.byType(TmdbLineSelector), findsNothing);
+      expect(find.text('手动找源'), findsOneWidget);
+      expect(find.text('重新查找'), findsOneWidget);
+      expect(toastCenter.toasts, isEmpty);
+      expect(searchCount(), 2);
+      await tester.tap(find.text('手动找源'));
+      await pump(tester);
+      expect(find.byType(SourceSwapSheet), findsOneWidget);
+      expect(state.played, isEmpty);
+      expect(find.byType(SearchPage), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final missingEpisode in [false, true]) {
+    testWidgets(
+      'early play reuses one discovery batch missingEpisode=$missingEpisode',
+      (tester) async {
+        client.gate = Completer<void>();
+        client.noMatch = !missingEpisode;
+        state.tmdbClient.seasonEpisodeCount = 3;
+        await mountDiscovery(tester);
+        expect(find.text('正在查找播放来源…'), findsOneWidget);
+        expect(find.byType(TmdbLineSelector), findsNothing);
+        expect(state.played, isEmpty);
+        tapEpisode(tester, 2);
+        await pump(tester);
+        expect(searchCount(), 2);
+        client.gate!.complete();
+        await pump(tester);
+        expect(searchCount(), 2);
+        expect(state.played, isEmpty);
+        expect(find.byType(SearchPage), findsNothing);
+        expect(find.textContaining('未找到该集的匹配来源'), findsOneWidget);
+        expect(find.text('重新查找'), findsOneWidget);
+        expect(find.text('已找到匹配来源，请选择线路或播放'), findsNothing);
+        tapEpisode(tester, 2);
+        await pump(tester);
+        expect(searchCount(), 2);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets(
+    'explicit retry after discovery stops preserves manual selection',
+    (tester) async {
+      await mountDiscovery(tester);
+      var selector = tester.widget<TmdbLineSelector>(
+        find.byType(TmdbLineSelector),
+      );
+      final chosen = selector.lines.last;
+      selector.onChanged!(chosen);
+      final replacement = state.createNavigationPlaybackSession(
+        state.navigationPlaybackTargetFor(
+          Vod(vodId: 'other', vodName: 'Other'),
+        ),
+      );
+      addTearDown(replacement.dispose);
+      await pump(tester);
+      expect(find.textContaining('查找已停止'), findsOneWidget);
+      client.gate = Completer<void>();
+      final retry = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, '重新查找'),
+      );
+      retry.onPressed!();
+      retry.onPressed!();
+      await pump(tester);
+      expect(searchCount(), 4);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '重新查找'))
+            .onPressed,
+        isNull,
+      );
+      client.gate!.complete();
+      await pump(tester);
+      selector = tester.widget<TmdbLineSelector>(find.byType(TmdbLineSelector));
+      expect(selector.selectedFlag, chosen.flag);
+      expect(selector.lines, hasLength(3));
+      expect(state.played, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'retry preserves sheet-added line and manual failure never selects another source',
+    (tester) async {
+      client.noMatch = true;
+      await mountDiscovery(tester);
+      await tester.tap(find.text('手动找源'));
+      await pump(tester);
+      final sheet = find.byType(SourceSwapSheet);
+      Navigator.of(tester.element(sheet)).pop([
+        SwapRow(
+          candidate: const SwapCandidate(
+            siteKey: 'b',
+            siteName: '来源B',
+            vodId: 'manual-film',
+            vodName: '电影',
+          ),
+          stage: SwapStage.ready,
+          selected: true,
+          lines: [
+            VodPlayLine(
+              flag: '手选线路',
+              episodes: [
+                VodEpisode(name: '第1集', url: 'http://media.test/manual/1.mp4'),
+              ],
+            ),
+          ],
+        ),
+      ]);
+      await pump(tester);
+      final before = tester.widget<TmdbLineSelector>(
+        find.byType(TmdbLineSelector),
+      );
+      expect(before.selectedFlag, '来源B · 手选线路');
+      final replacement = state.createNavigationPlaybackSession(
+        state.navigationPlaybackTargetFor(
+          Vod(vodId: 'other', vodName: 'Other'),
+        ),
+      );
+      addTearDown(replacement.dispose);
+      await pump(tester);
+      expect(find.textContaining('查找已停止'), findsOneWidget);
+      final searches = searchCount();
+      client.noMatch = false;
+      await tester.tap(find.text('重新查找'));
+      await pump(tester);
+      final after = tester.widget<TmdbLineSelector>(
+        find.byType(TmdbLineSelector),
+      );
+      expect(after.selectedFlag, before.selectedFlag);
+      expect(
+        after.lines.map((line) => line.flag),
+        contains(before.selectedFlag),
+      );
+      expect(after.lines, hasLength(4));
+      expect(searchCount(), searches + 2);
+      state.resolveError = AppError(AppErrorKind.siteHttp, 'fixture HTTP 400');
+      final strip = tester.widget<TmdbEpisodeStrip>(
+        find.byType(TmdbEpisodeStrip),
+      );
+      strip.onTap!(0, strip.cards.first);
+      await pump(tester);
+      expect(state.played, ['b:http://media.test/manual/1.mp4']);
+      expect(
+        tester
+            .widget<TmdbLineSelector>(find.byType(TmdbLineSelector))
+            .selectedFlag,
+        before.selectedFlag,
+      );
+      expect(searchCount(), searches + 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'empty automatic scope explains selection and does not retry searches',
+    (tester) async {
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.withConfig(
+            state.navigationPlaybackScopeKey,
+            NavigationSourceSelection(allSources: false),
+          ),
+        ),
+      );
+      await mountDiscovery(tester);
+      expect(find.textContaining('未选择自动找源的来源'), findsOneWidget);
+      expect(find.text('正在查找播放来源…'), findsNothing);
+      expect(searchCount(), 0);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, '重新查找'))
+            .onPressed,
+        isNull,
+      );
+      expect(find.text('手动找源'), findsOneWidget);
+      tapEpisode(tester);
+      await pump(tester);
+      expect(searchCount(), 0);
+      expect(state.played, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'all sources but none eligible is not described as an empty selection',
+    (tester) async {
+      await tester.runAsync(
+        () => state.importConfig(
+          jsonEncode({
+            'sites': [
+              {
+                'key': 'nav',
+                'name': '导航',
+                'type': 1,
+                'api': 'http://test/nav',
+                'indexs': 1,
+              },
+              {
+                'key': 'a',
+                'name': '来源A',
+                'type': 1,
+                'api': 'http://test/a',
+                'changeable': 0,
+              },
+            ],
+          }),
+        ),
+      );
+      await mountDiscovery(tester);
+      expect(find.textContaining('暂无符合自动找源条件的来源'), findsOneWidget);
+      expect(find.textContaining('未选择自动找源的来源'), findsNothing);
+      expect(searchCount(), 0);
+      expect(find.text('手动找源'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('metadata pending mode remains frozen when the request starts', (
+    tester,
+  ) async {
+    state.detailGate = Completer<void>();
+    client.noMatch = true;
+    await mount(tester);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.search,
+        ),
+      ),
+    );
+    state.detailGate!.complete();
+    await pump(tester);
+    expect(find.text('播放（自动选源）'), findsOneWidget);
+    expect(find.text('搜索站源'), findsNothing);
+    expect(searchCount(), 2);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('running round keeps its mode until explicit retry', (
+    tester,
+  ) async {
+    client.gate = Completer<void>();
+    await mountDiscovery(tester);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.search,
+        ),
+      ),
+    );
+    await pump(tester);
+    tapEpisode(tester);
+    await pump(tester);
+    expect(find.byType(SearchPage), findsNothing);
+    client.gate!.complete();
+    await pump(tester);
+    expect(searchCount(), 2);
+    expect(state.played, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'cancelled discovery stops loading and explicit retry rejects stale lines',
+    (tester) async {
+      client.gate = Completer<void>();
+      await mountDiscovery(tester);
+      final replacement = state.createNavigationPlaybackSession(
+        state.navigationPlaybackTargetFor(
+          Vod(vodId: 'other', vodName: 'Other'),
+        ),
+      );
+      addTearDown(replacement.dispose);
+      await pump(tester);
+      expect(find.textContaining('查找已停止'), findsOneWidget);
+      expect(find.text('正在查找播放来源…'), findsNothing);
+      client.noMatch = true;
+      client.gate!.complete();
+      await pump(tester);
+      expect(find.byType(TmdbLineSelector), findsNothing);
+      await tester.tap(find.text('重新查找'));
+      await pump(tester);
+      expect(searchCount(), 4);
+      expect(find.text('未找到匹配来源'), findsOneWidget);
+      expect(state.played, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'metadata delay shows pending and early play starts only one batch',
+    (tester) async {
+      state.detailGate = Completer<void>();
+      client.gate = Completer<void>();
+      await mount(tester);
+      expect(searchCount(), 0);
+      await reveal(tester, find.text('正在查找播放来源…'));
+      expect(find.text('正在查找播放来源…'), findsOneWidget);
+      final play = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('detail-navigation-play')),
+      );
+      play.onPressed!();
+      await pump(tester);
+      expect(searchCount(), 2);
+      state.detailGate!.complete();
+      client.noMatch = true;
+      client.gate!.complete();
+      await pump(tester);
+      await tester.pump(const Duration(seconds: 4));
+      expect(searchCount(), 2);
+      expect(state.played, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'covered metadata delay stops honestly and retries only explicitly',
+    (tester) async {
+      state.detailGate = Completer<void>();
+      client.noMatch = true;
+      await mount(tester);
+      final navigator = Navigator.of(tester.element(find.byType(DetailPage)));
+      unawaited(
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Other page')),
+          ),
+        ),
+      );
+      await pump(tester);
+      state.detailGate!.complete();
+      await pump(tester);
+      expect(searchCount(), 0);
+      navigator.pop();
+      await pump(tester);
+      await reveal(
+        tester,
+        find.byKey(const ValueKey('navigation-discovery-status')),
+      );
+      expect(find.text('正在查找播放来源…'), findsNothing);
+      expect(find.textContaining('查找已停止'), findsOneWidget);
+      tapEpisode(tester);
+      await pump(tester);
+      expect(searchCount(), 0);
+      await tester.tap(find.text('重新查找'));
+      await pump(tester);
+      expect(searchCount(), 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'changing to legacy during discovery keeps playback CTA until retry',
+    (tester) async {
+      client.noMatch = true;
+      client.gate = Completer<void>();
+      await mountDiscovery(tester);
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.copyWith(
+            mode: NavigationPlaybackMode.legacy,
+          ),
+        ),
+      );
+      await pump(tester);
+      expect(
+        find.byKey(const ValueKey('detail-navigation-play')),
+        findsOneWidget,
+      );
+      expect(find.text('播放（自动选源）'), findsOneWidget);
+      client.gate!.complete();
+      await pump(tester);
+      expect(state.played, isEmpty);
+      await tester.tap(find.text('重新查找'));
+      await pump(tester);
+      expect(
+        find.byKey(const ValueKey('detail-navigation-play')),
+        findsNothing,
+      );
+      expect(searchCount(), 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  for (final narrow in [false, true]) {
+    for (final scenario in ['pending', 'empty', 'disabled', 'results']) {
+      testWidgets('discovery capture $scenario narrow=$narrow', (tester) async {
+        if (scenario == 'pending') client.gate = Completer<void>();
+        if (scenario == 'empty') client.noMatch = true;
+        if (scenario == 'disabled') {
+          await tester.runAsync(
+            () => state.setNavigationPlaybackSettings(
+              state.navigationPlaybackSettings.copyWith(
+                mode: NavigationPlaybackMode.sourceAware,
+              ),
+            ),
+          );
+        }
+        await mountDiscovery(tester, narrow: narrow);
+        final phase = Platform.environment['NAV_DISCOVERY_CAPTURE'];
+        if (phase != null) {
+          final boundary = tester.renderObject<RenderRepaintBoundary>(
+            find.byKey(const ValueKey('discovery-capture')),
+          );
+          await tester.runAsync(() async {
+            final image = await boundary.toImage(pixelRatio: 1);
+            try {
+              final bytes = await image.toByteData(
+                format: ui.ImageByteFormat.png,
+              );
+              final variant = narrow ? 'narrow-light' : 'wide-dark';
+              final file = File(
+                '../../.local/nav-discovery-ux/detail/$phase-$variant-$scenario.png',
+              );
+              await file.parent.create(recursive: true);
+              await file.writeAsBytes(bytes!.buffer.asUint8List());
+            } finally {
+              image.dispose();
+            }
+          });
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        if (scenario == 'pending') client.gate!.complete();
+        await pump(tester);
+      });
+    }
+  }
 
   testWidgets(
     'default TV card maps a sole-season feed without season labels and selects the most complete source',
@@ -258,17 +830,12 @@ void main() {
       strip.onTap!(0, strip.cards.first);
       await pump(tester);
       expect(state.played, isEmpty);
-      tester.state<ScrollableState>(find.byType(Scrollable).first).position.jumpTo(0);
+      tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position
+          .jumpTo(0);
       await tester.pump();
-      await reveal(tester, selectorFinder);
-      final pendingSelector = tester.widget<TmdbLineSelector>(selectorFinder);
-      expect(pendingSelector.selectedFlag, '自动匹配');
-      expect(
-        pendingSelector.lines
-            .singleWhere((line) => line.flag == '自动匹配')
-            .episodes,
-        isEmpty,
-      );
+      expect(selectorFinder, findsNothing);
       client.gateB!.complete();
       await pump(tester);
       expect(state.played, ['b:http://media.test/b/1.mp4']);
@@ -407,7 +974,7 @@ void main() {
   );
 
   testWidgets(
-    'manual mode and sourceAware-disabled origin do not start discovery',
+    'sourceAware navigation detail searches only after explicit action',
     (tester) async {
       for (final mode in [
         NavigationPlaybackMode.legacy,
@@ -419,14 +986,156 @@ void main() {
           ),
         );
         client.calls.clear();
-        await mount(tester);
+        if (mode == NavigationPlaybackMode.sourceAware) {
+          await mountDiscovery(tester);
+        } else {
+          await mount(tester);
+        }
         expect(
           client.calls.where((uri) => uri.queryParameters.containsKey('wd')),
           isEmpty,
         );
         expect(find.byType(SearchPage), findsNothing);
+        if (mode == NavigationPlaybackMode.sourceAware) {
+          expect(
+            find.byKey(const ValueKey('navigation-discovery-status')),
+            findsNothing,
+          );
+          expect(find.textContaining('当前导航源未开启自动找源'), findsNothing);
+          final manualSwap = find.byKey(
+            const ValueKey('detail-navigation-play'),
+          );
+          expect(manualSwap, findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('navigation-manual-finder')),
+            findsNothing,
+          );
+          await tester.tap(manualSwap);
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.byType(SearchRoutePage), findsOneWidget);
+          expect(find.byType(SearchPage), findsOneWidget);
+          expect(searchCount(), greaterThan(0));
+          expect(state.played, isEmpty);
+        }
         await tester.pumpWidget(const SizedBox());
       }
+    },
+  );
+
+  for (final changeable in [false, true]) {
+    testWidgets(
+      'sourceAware episode target preserves identity and manual external route changeable=$changeable',
+      (tester) async {
+        await tester.runAsync(
+          () => state.setNavigationPlaybackSettings(
+            state.navigationPlaybackSettings.copyWith(
+              mode: NavigationPlaybackMode.sourceAware,
+            ),
+          ),
+        );
+        final origin = Site.fromJson({
+          'key': 'nav',
+          'name': '导航',
+          'api': 'http://test/nav',
+          'type': 1,
+          'indexs': 1,
+          'changeable': changeable ? 1 : 0,
+        })!;
+        await mountDiscovery(tester, siteOverride: origin);
+        expect(searchCount(), 0);
+        expect(state.played, isEmpty);
+        tapEpisode(tester, 1);
+        await pump(tester);
+        expect(find.byType(SearchRoutePage), findsOneWidget);
+        final search = tester.widget<SearchPage>(find.byType(SearchPage));
+        expect(
+          search.navigationTarget?.identity,
+          TmdbIdentity.of(TmdbMediaType.tv, 42),
+        );
+        expect(search.navigationTarget?.seasonNumber, 1);
+        expect(search.navigationTarget?.episodeNumber, 2);
+        expect(search.navigationTarget?.resumeSeed, isNull);
+        expect(searchCount(), 3);
+        expect(state.played, isEmpty);
+        final result = find.text('电影').last;
+        await tester.ensureVisible(result);
+        await tester.tap(result);
+        await pump(tester);
+        final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+        expect(detail.siteOverride?.key, 'b');
+        expect(detail.navigationTarget?.episodeNumber, 2);
+        expect(find.byType(SearchPage), findsNothing);
+        expect(find.text('搜索站源'), findsNothing);
+        expect(find.byType(TmdbEpisodeStrip), findsNothing);
+        final ordinaryPlay = find.byKey(const ValueKey('detail-hero-play'));
+        expect(ordinaryPlay, findsOneWidget);
+        await tester.tap(ordinaryPlay);
+        await pump(tester);
+        expect(state.played, isNotEmpty);
+        expect(state.played.every((item) => item.startsWith('b:')), isTrue);
+        expect(state.selectedSite?.key, 'nav');
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  testWidgets('sourceAware hero preserves resume seed and frozen mode', (
+    tester,
+  ) async {
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.sourceAware,
+        ),
+      ),
+    );
+    const seed = ResumeSeed(
+      flag: '第一季',
+      episodeId: 'episode-2',
+      episodeName: '第2集',
+      positionMs: 120000,
+      durationMs: 1800000,
+    );
+    await mountDiscovery(tester, resumeSeed: seed);
+    expect(searchCount(), 0);
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.autoPlay,
+        ),
+      ),
+    );
+    final action = find.byKey(const ValueKey('detail-navigation-play'));
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await pump(tester);
+    final target = tester
+        .widget<SearchPage>(find.byType(SearchPage))
+        .navigationTarget!;
+    expect(target.resumeSeed, same(seed));
+    expect(target.identity, TmdbIdentity.of(TmdbMediaType.tv, 42));
+    expect(state.played, isEmpty);
+    expect(searchCount(), 3);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'sourceAware synthetic recommendation ignores incidental navigation site',
+    (tester) async {
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.copyWith(
+            mode: NavigationPlaybackMode.sourceAware,
+          ),
+        ),
+      );
+      await mountDiscovery(tester, vodId: '');
+      expect(searchCount(), 2);
+      expect(find.byType(SearchPage), findsNothing);
+      expect(find.text('搜索站源'), findsNothing);
+      expect(find.byType(TmdbLineSelector), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
     },
   );
 
@@ -458,14 +1167,109 @@ void main() {
       ),
     );
     await state.loadHome(state.selectedSite!);
+    client.calls.clear();
     await tester.pumpWidget(MaterialApp(home: BrowsePage(state: state)));
     await pump(tester);
     await tester.tap(find.text('电影').first);
     await pump(tester);
+    expect(find.byType(SearchRoutePage), findsOneWidget);
     expect(find.byType(SearchPage), findsOneWidget);
     expect(find.byType(DetailPage), findsNothing);
+    expect(find.byKey(const ValueKey('search-route-back')), findsOneWidget);
+    final searchPage = tester.widget<SearchPage>(find.byType(SearchPage));
+    expect(searchPage.navigationTarget?.vod.vodId, 'nav-film');
+    expect(
+      client.calls
+          .where((uri) => uri.queryParameters.containsKey('wd'))
+          .map((uri) => uri.path),
+      unorderedEquals(['/nav', '/a', '/b']),
+    );
+    await tester.tap(find.byKey(const ValueKey('search-route-back')));
+    await pump(tester);
+    expect(find.byType(SearchPage), findsNothing);
+    expect(find.byType(BrowsePage), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'detail direct search opens SearchRoutePage and back returns to detail',
+    (tester) async {
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.copyWith(
+            mode: NavigationPlaybackMode.search,
+          ),
+        ),
+      );
+      await mount(tester);
+      client.calls.clear();
+      await tester.tap(find.byKey(const ValueKey('detail-navigation-play')));
+      await pump(tester);
+      expect(find.byType(SearchRoutePage), findsOneWidget);
+      expect(find.byType(SearchPage), findsOneWidget);
+      expect(find.byKey(const ValueKey('search-route-back')), findsOneWidget);
+      final searchPage = tester.widget<SearchPage>(find.byType(SearchPage));
+      expect(searchPage.navigationTarget?.vod.vodId, 'nav-film');
+      expect(
+        client.calls
+            .where((uri) => uri.queryParameters.containsKey('wd'))
+            .map((uri) => uri.path),
+        unorderedEquals(['/nav', '/a', '/b']),
+      );
+      await tester.tap(find.byKey(const ValueKey('search-route-back')));
+      await pump(tester);
+      expect(find.byType(SearchPage), findsNothing);
+      expect(find.byType(DetailPage), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'NavigationPlaybackPage search compatibility branch wraps SearchRoutePage',
+    (tester) async {
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.copyWith(
+            mode: NavigationPlaybackMode.search,
+          ),
+        ),
+      );
+      final target = state.navigationPlaybackTargetFor(
+        vod(),
+        origin: state.selectedSite,
+      );
+      final navigator = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: const Scaffold(body: Text('Compat caller')),
+        ),
+      );
+      unawaited(
+        navigator.currentState!.push(
+          MaterialPageRoute<void>(
+            builder: (_) => NavigationPlaybackPage(
+              state: state,
+              target: target,
+              originSite: state.selectedSite,
+            ),
+          ),
+        ),
+      );
+      await pump(tester);
+      expect(find.byType(SearchRoutePage), findsOneWidget);
+      expect(find.byType(SearchPage), findsOneWidget);
+      expect(find.byKey(const ValueKey('search-route-back')), findsOneWidget);
+      final searchPage = tester.widget<SearchPage>(find.byType(SearchPage));
+      expect(searchPage.initialKeyword, '电影');
+      expect(searchPage.navigationTarget, same(target));
+      await tester.tap(find.byKey(const ValueKey('search-route-back')));
+      await pump(tester);
+      expect(find.text('Compat caller'), findsOneWidget);
+      expect(find.byType(SearchPage), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }
 
 class _FlowClient extends http.BaseClient {
@@ -544,6 +1348,22 @@ class _DetailState extends AppState with ExternalMetaOff {
     required super.log,
     required super.httpClient,
   });
+  Completer<void>? detailGate;
+  @override
+  Future<void> loadDetail(
+    Vod vod, {
+    SiteService? serviceOverride,
+    Site? siteOverride,
+  }) async {
+    await detailGate?.future;
+    return super.loadDetail(
+      vod,
+      serviceOverride: serviceOverride,
+      siteOverride: siteOverride,
+    );
+  }
+
+  Object? resolveError;
   final played = <String>[];
   final tmdbClient = _TmdbClient();
   late final TmdbState _fixtureTmdb = _buildTmdb(tmdbClient);
@@ -567,6 +1387,7 @@ class _DetailState extends AppState with ExternalMetaOff {
     SiteService? serviceOverride,
   }) async {
     played.add('${siteOverride?.key}:$episodeTarget');
+    if (resolveError != null) throw resolveError!;
     throw AppError(
       AppErrorKind.siteCancelled,
       'fixture stops before native playback',

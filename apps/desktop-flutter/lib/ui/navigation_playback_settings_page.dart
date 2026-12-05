@@ -6,12 +6,27 @@ import '../state/app_state.dart';
 import 'settings_layout.dart';
 import 'tokens.dart';
 
+const _navigationPlaybackModeOrder = [
+  NavigationPlaybackMode.autoPlay,
+  NavigationPlaybackMode.legacy,
+  NavigationPlaybackMode.search,
+  NavigationPlaybackMode.sourceAware,
+];
+
 String navigationPlaybackModeLabel(NavigationPlaybackMode mode) =>
     switch (mode) {
-      NavigationPlaybackMode.legacy => '换源',
+      NavigationPlaybackMode.legacy => '手动找源',
       NavigationPlaybackMode.sourceAware => '按源设置',
-      NavigationPlaybackMode.autoPlay => '自动换源',
+      NavigationPlaybackMode.autoPlay => '自动找源',
       NavigationPlaybackMode.search => '直接搜索',
+    };
+
+String _navigationPlaybackModeOptionLabel(NavigationPlaybackMode mode) =>
+    switch (mode) {
+      NavigationPlaybackMode.autoPlay => '自动找源（推荐）',
+      NavigationPlaybackMode.legacy => '手动找源',
+      NavigationPlaybackMode.search => '直接搜索',
+      NavigationPlaybackMode.sourceAware => '按源设置（兼容）',
     };
 
 String navigationPlaybackSummary(AppState state) {
@@ -255,7 +270,7 @@ class _NavigationPlaybackSettingsPageState
       final enabled = !_saving;
       return SettingsDetailScaffold(
         key: const ValueKey('navigation-playback-settings-page'),
-        title: '导航站播放与自动换源',
+        title: '导航站播放与找源',
         wallpaperUrl: state.config?.wallpaper,
         description: '改动即时保存，对下一轮播放生效；普通可播放站点沿用原行为。',
         children: [
@@ -275,10 +290,10 @@ class _NavigationPlaybackSettingsPageState
                   decoration: const InputDecoration(labelText: '播放模式'),
                   isExpanded: true,
                   items: [
-                    for (final mode in NavigationPlaybackMode.values)
+                    for (final mode in _navigationPlaybackModeOrder)
                       DropdownMenuItem(
                         value: mode,
-                        child: Text(navigationPlaybackModeLabel(mode)),
+                        child: Text(_navigationPlaybackModeOptionLabel(mode)),
                       ),
                   ],
                   onChanged: enabled
@@ -292,18 +307,18 @@ class _NavigationPlaybackSettingsPageState
               ),
               const SizedBox(height: AppSpace.sm),
               Text(switch (settings.mode) {
-                NavigationPlaybackMode.legacy => '打开详情，手动搜索并选择播放来源。',
-                NavigationPlaybackMode.sourceAware =>
-                  '打开详情，按导航站的换源设置在后台收集来源；不自动播放，也不自动转到搜索。',
                 NavigationPlaybackMode.autoPlay =>
-                  '打开详情并在后台收集来源；不自动播放，也不自动转到搜索。',
-                NavigationPlaybackMode.search => '按片名搜索，由你选择来源；保留已选的季度和集数。',
+                  '打开详情后自动查找来源，找到线路逐条显示；点击播放或选集才播放。',
+                NavigationPlaybackMode.legacy => '打开详情后手动查找并选择来源，不主动搜索。',
+                NavigationPlaybackMode.search => '按片名打开搜索结果，由你选择来源；保留季度和集数。',
+                NavigationPlaybackMode.sourceAware =>
+                  '按站点属性处理：导航源按片名搜索，由你选择播放来源；普通播放源照常进入详情播放。',
               }),
             ],
           ),
           SettingsSection(
-            title: '自动换源',
-            description: '以下为全局设置，不随点播配置切换。',
+            title: '自动找源',
+            description: '以下为全局设置，不随点播配置切换。自动找源不受原导航站换源开关限制，目标来源仍须满足资格要求。',
             children: [
               TextField(
                 key: const ValueKey('navigation-max-sources'),
@@ -383,7 +398,7 @@ class _NavigationPlaybackSettingsPageState
             ],
           ),
           SettingsSection(
-            title: '自动换源来源',
+            title: '自动找源来源',
             description: hasConfig
                 ? '当前配置：${state.activeRecord?.name ?? state.config?.name ?? state.navigationPlaybackScopeKey} · $candidates 个合格候选'
                 : '尚未加载点播配置。全局设置仍可使用；加载配置后才能选择和排序来源。',
@@ -407,12 +422,12 @@ class _NavigationPlaybackSettingsPageState
                 Semantics(
                   liveRegion: true,
                   child: const Text(
-                    '未选自动换源来源，本轮不会自动匹配；你仍可主动搜索。不可用的勾选来源仍保留你的选择。',
+                    '未选自动找源来源，本轮不会自动匹配；你仍可主动搜索。不可用的勾选来源仍保留你的选择。',
                   ),
                 ),
               const SizedBox(height: AppSpace.sm),
               const Text(
-                '此范围只约束自动匹配；主动搜索仍使用全部可搜索来源。此顺序仅影响自动换源，不改变配置、站点列表或普通搜索。',
+                '此范围只约束自动匹配；主动搜索仍使用全部可搜索来源。此顺序仅影响自动找源，不改变配置、站点列表或普通搜索。',
               ),
               const SizedBox(height: AppSpace.md),
               TextField(
@@ -523,7 +538,7 @@ class _NavigationPlaybackSettingsPageState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Semantics(
-                          label: '自动换源来源 ${site.name}',
+                          label: '自动找源来源 ${site.name}',
                           child: Checkbox(
                             key: ValueKey(
                               'navigation-source-check-${site.key}',
@@ -623,7 +638,7 @@ class _NavigationPlaybackSettingsPageState
                               index: index,
                               enabled: enabled && reorderEnabled,
                               child: Semantics(
-                                label: '拖动调整 ${site.name} 的自动换源优先级',
+                                label: '拖动调整 ${site.name} 的自动找源优先级',
                                 child: Tooltip(
                                   message: '拖动排序（仅此手柄）',
                                   child: SizedBox(

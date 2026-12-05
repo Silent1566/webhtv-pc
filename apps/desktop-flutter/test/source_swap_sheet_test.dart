@@ -13,6 +13,10 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +27,7 @@ import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/source_swap.dart';
 import 'package:webhtv_pc/core/search_site_scope.dart';
 import 'package:webhtv_pc/ui/search_site_selector.dart';
+import 'package:webhtv_pc/ui/search_result_view.dart';
 import 'package:webhtv_pc/state/search_state.dart';
 import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/common.dart';
@@ -30,6 +35,8 @@ import 'package:webhtv_pc/ui/source_field.dart';
 import 'package:webhtv_pc/ui/source_swap_sheet.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tokens.dart';
+
+import 'support/test_fonts.dart';
 
 VodPlayLine _line(String flag, {int episodes = 1}) {
   return VodPlayLine(
@@ -130,12 +137,19 @@ Future<Future<List<SwapRow>?>> _openSheet(
   // 加载态里有一个无限循环的 spinner，pumpAndSettle 永远等不到静止，
   // 需要观察加载态的用例改成显式推帧走完入场动画。
   bool settle = true,
+  Brightness brightness = Brightness.dark,
+  double textScale = 1,
 }) async {
   final listenable = snapshot ?? ValueNotifier<MultiSiteSearchOutcome?>(null);
   late Future<List<SwapRow>?> popped;
   await tester.pumpWidget(
     MaterialApp(
-      theme: buildAppTheme(Brightness.dark),
+      theme: buildAppTheme(brightness),
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       home: Scaffold(
         body: Builder(
           builder: (context) => Center(
@@ -193,6 +207,51 @@ bool _checked(WidgetTester tester, String key) {
 }
 
 void main() {
+  if (Platform.environment['SWAP_BULK_CAPTURE'] == '1') {
+    setUpAll(() async {
+      expectFontsAvailableOrSkip();
+      expect(firstExisting(iconFontCandidates()), isNotNull);
+      for (final family in [
+        'Roboto',
+        'Noto Sans CJK SC',
+        'Microsoft YaHei UI',
+      ]) {
+        await loadFixtureFonts(cjkFamily: family);
+      }
+    });
+    for (final brightness in Brightness.values) {
+      testWidgets('capture bulk selection $brightness', (tester) async {
+        _useTallViewport(tester);
+        await _openSheet(
+          tester,
+          snapshot: _twoEntriesSnapshot(),
+          brightness: brightness,
+          onProbe: (_) async => [],
+        );
+        await _tapKey(tester, 'source-swap-select-visible');
+        await tester.pumpAndSettle();
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('source-swap-sheet-boundary')),
+        );
+        await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          try {
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            final file = File(
+              '../../.local/swap-bulk-evidence/after-${brightness.name}.png',
+            );
+            await file.parent.create(recursive: true);
+            await file.writeAsBytes(bytes!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
   group('SwapRow', () {
     test('episodeCount 累加所有线路的分集', () {
       final row = SwapRow(
@@ -257,7 +316,7 @@ void main() {
       ),
     ];
 
-    testWidgets('配置站点后打开和修改勾选不搜索，并隐藏全局旧快照', (tester) async {
+    testWidgets('配置站点后打开不搜索，应用新范围后立即搜索并隐藏旧快照', (tester) async {
       _useTallViewport(tester);
       final calls = <String>[];
       final snapshot = _twoEntriesSnapshot();
@@ -290,8 +349,67 @@ void main() {
       await _tapKey(tester, 'search-site-check-site-a');
       await _tapKey(tester, 'search-site-apply');
       await tester.pumpAndSettle();
-      expect(calls, isEmpty);
+      expect(calls, ['示例剧']);
       expect(find.text('搜索站点 · 1 / 2'), findsOneWidget);
+    });
+
+    testWidgets('应用站点范围后立即触发搜索', (tester) async {
+      _useTallViewport(tester);
+      final snapshot = ValueNotifier<MultiSiteSearchOutcome?>(null);
+      final events = <String>[];
+      final submitted = <(String, SearchSiteScope)>[];
+      await _openSheet(
+        tester,
+        snapshot: snapshot,
+        siteOptions: sites,
+        initialSiteKeys: const ['site-a'],
+        onProbe: (_) async => [],
+        onSearch: (keyword, scope) async {
+          events.add('search');
+          submitted.add((keyword, scope));
+          snapshot.value = _outcome(
+            entries: [],
+            finished: true,
+            keyword: keyword,
+          );
+        },
+        onSiteSelectionConfirmed: (_) async => events.add('saved'),
+      );
+      final compactHeight = tester
+          .getSize(find.byKey(const ValueKey('source-swap-sheet-boundary')))
+          .height;
+
+      await _tapKey(tester, 'source-swap-sites');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'search-site-clear');
+      await _tapKey(tester, 'search-site-check-site-b');
+      await _tapKey(tester, 'search-site-apply');
+      await tester.pumpAndSettle();
+
+      expect(events, ['saved', 'search']);
+      expect(submitted, hasLength(1));
+      expect(submitted.single.$1, '示例剧');
+      expect(submitted.single.$2.siteKeys, {'site-b'});
+      expect(
+        find.byKey(const ValueKey('source-swap-search-progress')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey('source-swap-sheet-boundary')))
+            .height,
+        greaterThan(compactHeight),
+      );
+    });
+
+    testWidgets('尚未搜索时换源浮层采用紧凑高度', (tester) async {
+      _useTallViewport(tester);
+      await _openSheet(tester, siteOptions: sites, onProbe: (_) async => []);
+
+      final height = tester
+          .getSize(find.byKey(const ValueKey('source-swap-sheet-boundary')))
+          .height;
+      expect(height, lessThan(500));
     });
 
     testWidgets('确认的站点勾选在关闭后恢复，并与当前可搜索站点取交集', (tester) async {
@@ -325,7 +443,7 @@ void main() {
 
       expect(remembered, ['site-b']);
       expect(selected, hasLength(1));
-      expect(calls, isEmpty);
+      expect(calls, ['示例剧']);
       await _tapKey(tester, 'source-swap-close');
       await tester.pumpAndSettle();
       await closed;
@@ -344,7 +462,7 @@ void main() {
       expect(_checked(tester, 'search-site-check-site-b'), isTrue);
       expect(_checked(tester, 'search-site-check-site-c'), isFalse);
       expect(_checked(tester, 'search-site-check-disabled'), isFalse);
-      expect(calls, isEmpty);
+      expect(calls, ['示例剧']);
     });
 
     testWidgets('取消站点选择不写偏好且下次仍是取消前范围', (tester) async {
@@ -409,7 +527,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('搜索按钮和 Enter 精确传递所选站点，同关键词可以再次提交', (tester) async {
+    testWidgets('应用、搜索按钮和 Enter 精确传递所选站点，同关键词可以再次提交', (tester) async {
       _useTallViewport(tester);
       final submitted = <(String, SearchSiteScope)>[];
       final snapshot = _twoEntriesSnapshot();
@@ -430,22 +548,24 @@ void main() {
       await tester.pumpAndSettle();
       await _tapKey(tester, 'source-swap-search');
       await tester.pumpAndSettle();
-      expect(submitted.length, 1);
+      expect(submitted.length, 2);
       expect(submitted[0].$1, '示例剧');
       expect(submitted[0].$2.siteKeys, {'site-b'});
+      expect(submitted[1].$2.siteKeys, {'site-b'});
       await _tapKey(tester, 'source-swap-sites');
       await tester.pumpAndSettle();
       await _tapKey(tester, 'search-site-clear');
       await _tapKey(tester, 'search-site-check-site-a');
       await _tapKey(tester, 'search-site-apply');
       await tester.pumpAndSettle();
-      expect(submitted.length, 1);
+      expect(submitted.length, 3);
+      expect(submitted[2].$2.siteKeys, {'site-a'});
       await tester.tap(find.byKey(const ValueKey('source-swap-query')));
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
-      expect(submitted.length, 2);
-      expect(submitted[1].$1, '示例剧');
-      expect(submitted[1].$2.siteKeys, {'site-a'});
+      expect(submitted.length, 4);
+      expect(submitted[3].$1, '示例剧');
+      expect(submitted[3].$2.siteKeys, {'site-a'});
       expect(submitted[0].$2.siteKeys, {'site-b'});
     });
 
@@ -644,16 +764,13 @@ void main() {
       await _tapKey(tester, 'search-site-check-disk-b');
       await _tapKey(tester, 'search-site-apply');
       await tester.pumpAndSettle();
-      expect(scopes, isEmpty);
-      expect(tester.takeException(), isNull);
-
-      await _tapKey(tester, 'source-swap-search');
-      await tester.pumpAndSettle();
+      expect(scopes, hasLength(1));
       expect(scopes.single.siteKeys, {'disk-a'});
       expect(scopes.single.group, '盘');
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('站点 Apply 保留已解析结果，实际重搜先清掉旧的选中行', (tester) async {
+    testWidgets('站点 Apply 立即重搜并清除旧的选中行状态', (tester) async {
       _useTallViewport(tester);
       final snapshot = _twoEntriesSnapshot();
       final retry = Completer<void>();
@@ -688,37 +805,8 @@ void main() {
       await _tapKey(tester, 'source-swap-sites');
       await tester.pumpAndSettle();
       await _tapKey(tester, 'search-site-apply');
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('source-swap-row-site-a-100')),
-        findsOneWidget,
-      );
-      expect(find.text('4 集'), findsOneWidget);
-      expect(find.text('并入 1 条线路'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('source-swap-next-search-scope')),
-        findsNothing,
-      );
-
-      await _tapKey(tester, 'source-swap-sites');
-      await tester.pumpAndSettle();
-      await _tapKey(tester, 'search-site-check-site-a');
-      await _tapKey(tester, 'search-site-apply');
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('source-swap-row-site-a-100')),
-        findsOneWidget,
-      );
-      expect(find.text('4 集'), findsOneWidget);
-      expect(find.text('并入 1 条线路'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('source-swap-next-search-scope')),
-        findsOneWidget,
-      );
-      expect(searches, 1);
-
-      await _tapKey(tester, 'source-swap-search');
       await tester.pump();
+      expect(searches, 2);
       expect(
         find.byKey(const ValueKey('source-swap-row-site-a-100')),
         findsNothing,
@@ -738,7 +826,6 @@ void main() {
         find.byKey(const ValueKey('source-swap-row-site-b-200')),
         findsOneWidget,
       );
-      expect(searches, 2);
     });
 
     testWidgets('发布未完成批次后抛错停止进度并提供重试', (tester) async {
@@ -1594,6 +1681,176 @@ void main() {
       expect(calls, isEmpty);
     });
 
+    testWidgets('窄窗口与放大文字仍可全选并清除当前结果', (tester) async {
+      _useViewport(tester, 800, 1000);
+      await _openSheet(
+        tester,
+        snapshot: _twoEntriesSnapshot(),
+        textScale: 1.5,
+        onProbe: (_) async => [],
+      );
+      expect(tester.takeException(), isNull);
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('已选 2 条候选'), findsOneWidget);
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.byKey(const ValueKey('source-swap-commit')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('批量选择不选未来到达结果，部分选择时补选当前结果', (tester) async {
+      _useTallViewport(tester);
+      final snapshot = _twoEntriesSnapshot();
+      var probes = 0;
+      await _openSheet(
+        tester,
+        snapshot: snapshot,
+        onProbe: (_) async {
+          probes++;
+          return [];
+        },
+      );
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('清除当前结果选择'), findsOneWidget);
+      final previous = snapshot.value!;
+      snapshot.value = MultiSiteSearchOutcome(
+        runId: previous.runId,
+        keyword: previous.keyword,
+        results: [
+          ...previous.results,
+          _entry('site-c', vods: [_vod('300')]),
+        ],
+      )..finished = true;
+      await tester.pumpAndSettle();
+      expect(_checked(tester, 'source-swap-check-site-c-300'), isFalse);
+      expect(find.text('已选 2 条候选'), findsOneWidget);
+      expect(find.text('全选当前结果'), findsOneWidget);
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('已选 3 条候选'), findsOneWidget);
+      expect(_checked(tester, 'source-swap-check-site-c-300'), isTrue);
+      await _tapKey(tester, 'source-swap-select-visible');
+      for (final check in tester.widgetList<Checkbox>(find.byType(Checkbox))) {
+        expect(check.value, isFalse);
+      }
+      expect(find.byKey(const ValueKey('source-swap-commit')), findsNothing);
+      expect(probes, 0);
+    });
+
+    testWidgets('无可见候选或未启用批量选择时不显示全选动作', (tester) async {
+      _useTallViewport(tester);
+      await _openSheet(
+        tester,
+        snapshot: ValueNotifier(
+          _outcome(
+            entries: [
+              _entry('site-a', vods: [_vod('other', name: '完全不同的作品')]),
+            ],
+            finished: true,
+          ),
+        ),
+        onProbe: (_) async => [],
+      );
+      expect(
+        find.byKey(const ValueKey('source-swap-select-visible')),
+        findsNothing,
+      );
+      await _tapKey(tester, 'source-swap-similarity-0');
+      expect(
+        find.byKey(const ValueKey('source-swap-select-visible')),
+        findsOneWidget,
+      );
+      await _tapKey(tester, 'source-swap-close');
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SearchResultView(
+              outcome: _twoEntriesSnapshot().value!,
+              keyPrefix: 'ordinary-search',
+              itemKeyOf: (site, id) => '$site-$id',
+              onTapItem: (_, _) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('ordinary-search-select-visible')),
+        findsNothing,
+      );
+      expect(find.byType(PosterCard), findsNWidgets(2));
+    });
+
+    testWidgets('批量选择仅作用于当前站点分组相似度可见结果', (tester) async {
+      _useTallViewport(tester);
+      final probes = <String>[];
+      await _openSheet(
+        tester,
+        snapshot: ValueNotifier<MultiSiteSearchOutcome?>(
+          _outcome(
+            entries: [
+              _entry(
+                'site-a',
+                groups: const ['电影'],
+                vods: [
+                  _vod('a-exact'),
+                  _vod('a-extra', name: '示例剧花絮'),
+                ],
+              ),
+              _entry('site-b', groups: const ['剧集'], vods: [_vod('b-exact')]),
+            ],
+            finished: true,
+          ),
+        ),
+        onProbe: (candidate) async {
+          probes.add(candidate.vodId);
+          return [_line('线路')];
+        },
+      );
+
+      await _tapKey(tester, 'source-swap-similarity-100');
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('source-swap-select-visible')),
+        findsOneWidget,
+      );
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('已选 2 条候选'), findsOneWidget);
+      expect(_checked(tester, 'source-swap-check-site-a-a-exact'), isTrue);
+      expect(_checked(tester, 'source-swap-check-site-b-b-exact'), isTrue);
+      expect(probes, isEmpty);
+
+      await _tapKey(tester, 'source-swap-site-site-a');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('已选 1 条候选'), findsOneWidget);
+      expect(_checked(tester, 'source-swap-check-site-a-a-exact'), isFalse);
+      expect(
+        find.byKey(const ValueKey('source-swap-check-site-b-b-exact')),
+        findsNothing,
+      );
+
+      await _tapKey(tester, 'source-swap-site-all');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-similarity-100');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-group-电影');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-select-visible');
+      expect(find.text('已选 2 条候选'), findsOneWidget);
+      expect(_checked(tester, 'source-swap-check-site-a-a-exact'), isTrue);
+      expect(
+        find.byKey(const ValueKey('source-swap-check-site-b-b-exact')),
+        findsNothing,
+      );
+      await _tapKey(tester, 'source-swap-group-all');
+      await _tapKey(tester, 'source-swap-similarity-0');
+      await tester.pumpAndSettle();
+      expect(_checked(tester, 'source-swap-check-site-a-a-extra'), isFalse);
+      expect(_checked(tester, 'source-swap-check-site-b-b-exact'), isTrue);
+      expect(probes, isEmpty);
+    });
+
     testWidgets('相似度隐藏已选候选后仍可解析并入', (tester) async {
       _useTallViewport(tester);
       final popped = await _openSheet(
@@ -1750,6 +2007,14 @@ void main() {
         find.byKey(const ValueKey('source-swap-commit')),
       );
       expect(button.onPressed, isNull);
+      final bulk = tester.widget<TagChip>(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is TagChip &&
+              widget.keyValue == 'source-swap-select-visible',
+        ),
+      );
+      expect(bulk.onTap, isNull);
       expect(attempts, 1);
       gate.complete([_line('线路')]);
       await tester.pumpAndSettle();
