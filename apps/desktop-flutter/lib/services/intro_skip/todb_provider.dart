@@ -15,7 +15,8 @@ import '../../core/skip_plan.dart';
 import 'provider.dart';
 
 /// TODB PlayBack 数据源。
-class TodbProvider extends IntroSkipProvider {
+class TodbProvider extends IntroSkipProvider
+    implements SkipRateLimitHostAware {
   const TodbProvider();
 
   static const String _endpoint =
@@ -32,6 +33,9 @@ class TodbProvider extends IntroSkipProvider {
 
   @override
   int get sourceBit => SkipSourceBits.todb;
+
+  @override
+  String get rateLimitHost => 'playback.theotherdb.org';
 
   /// 没有 TMDB 键时这家查不了，按「这集没数据」返回（理由同 `IntroDbProvider`）。
   @override
@@ -76,17 +80,18 @@ class TodbProvider extends IntroSkipProvider {
         // 片尾跳掉，所以只认 `SkipKind.fromWire` 认识的那几个。
         final kind = SkipKind.fromWire(marker['marker_type']);
         if (kind == null) continue;
-        final start = skipJsonSecondsToMs(marker['time_start']);
-        final end = skipJsonSecondsToMs(marker['time_end']);
-        if (start == null && end == null) continue;
+        final start = skipParseBoundaryMs(marker, '_unused_ms', 'time_start');
+        final end = skipParseBoundaryMs(marker, '_unused_ms', 'time_end');
+        if (!start.valid || !end.valid) continue;
+        if (start.value == null && end.value == null) continue;
         segments.add(
           RawSkipSegment(
             kind: kind,
             provider: id,
             identity: 'todb|$versionId|${_idOf(marker['marker_id'])}',
             versionId: versionId,
-            startMs: start,
-            endMs: end,
+            startMs: start.value,
+            endMs: end.value,
             referenceDurationMs: reference,
             confidence: skipJsonConfidence(marker['confidence']),
             submissionCount: skipJsonSubmissionCount(

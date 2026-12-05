@@ -48,15 +48,27 @@ abstract class IntroSkipProvider {
 //
 // 外部 JSON 一律当不可信输入：字段缺失、类型不对、数值离谱都不得抛出，只降级。
 
+/// 单家跳过数据源响应体字节上限（512 KiB），防止异常大响应耗尽内存或阻塞解码。
+const int skipMaxResponseBytes = 512 * 1024;
+
 /// 2xx 视为成功。
 bool skipIsSuccessStatus(int statusCode) =>
     statusCode >= 200 && statusCode < 300;
 
-/// 解出响应体的 JSON 对象；不是 JSON、不是对象都返回 null（= 这家没答上来）。
+/// 供注册表在发起请求前做主机级限流退避判断（子类可覆写）。
+abstract interface class SkipRateLimitHostAware {
+  String? get rateLimitHost;
+}
+
+/// 解出响应体的 JSON 对象；超限、不是 JSON、不是对象都返回 null（= 这家没答上来）。
 ///
 /// 走 `bodyBytes` 自己按 UTF-8 解码，而不是 `response.body`：后者按
 /// `content-type` 的 charset 猜，缺 charset 时按 latin1 解，中文版本名会变乱码。
-Map<String, Object?>? skipDecodeJsonObject(http.Response response) {
+Map<String, Object?>? skipDecodeJsonObject(
+  http.Response response, {
+  int maxBytes = skipMaxResponseBytes,
+}) {
+  if (response.bodyBytes.length > maxBytes) return null;
   try {
     final decoded = jsonDecode(
       utf8.decode(response.bodyBytes, allowMalformed: true),
@@ -89,6 +101,28 @@ int? skipJsonSecondsToMs(Object? raw) {
   final value = skipJsonNumber(raw);
   if (value == null) return null;
   return _clampMs(value * 1000);
+}
+
+/// 解析带 `*_ms` / `*_sec` 前缀的边界时间；若字段存在且非 null 但不是有限数值，
+/// 返回 `valid: false`（不能把坏值当成 null 开放边界）。
+({bool valid, int? value}) skipParseBoundaryMs(
+  Map<String, Object?> body,
+  String msKey,
+  String secKey,
+) {
+  final rawMs = body[msKey];
+  if (rawMs != null) {
+    final ms = skipJsonMs(rawMs);
+    return ms == null ? (valid: false, value: null) : (valid: true, value: ms);
+  }
+  final rawSec = body[secKey];
+  if (rawSec != null) {
+    final sec = skipJsonSecondsToMs(rawSec);
+    return sec == null
+        ? (valid: false, value: null)
+        : (valid: true, value: sec);
+  }
+  return (valid: true, value: null);
 }
 
 /// 夹取而不是截断绕回：负值夹到 0，超上限夹到 `skipMaxMediaTimeMs`。

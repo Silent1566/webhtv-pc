@@ -53,6 +53,7 @@ import '../core/history_scope.dart';
 import '../core/history_view.dart';
 import '../core/danmaku_settings.dart';
 import '../core/danmaku_style.dart';
+import '../core/webdav_sync.dart';
 import '../core/doh_settings.dart';
 import '../core/following.dart';
 import '../core/live_settings.dart';
@@ -244,6 +245,7 @@ class UiPreferencesStore {
   /// Phase 9 P0-7 新增。与 `_danmakuSettings`（库地址/自动搜索）分开存：
   /// 一个是「去哪找弹幕」，一个是「怎么画」。
   DanmakuStyle? _danmakuStyle;
+  int? _danmakuDisplayUpdatedAt;
 
   /// 站点排序偏好的**显式**设置；null 表示从未设置过（配置顺序）。
   SiteOrderSettings? _siteOrder;
@@ -478,6 +480,18 @@ class UiPreferencesStore {
 
   /// 用户是否显式设置过弹幕显示样式。
   bool get hasExplicitDanmakuStyle => _danmakuStyle != null;
+
+  WebDavPreferences? get webDavPreferences {
+    final updatedAt = _danmakuDisplayUpdatedAt;
+    if (updatedAt == null) return null;
+    final style = danmakuStyle;
+    return WebDavPreferences(
+      enabled: style.enabled,
+      textScale: style.textScale,
+      opacity: style.opacity,
+      updatedAt: updatedAt,
+    );
+  }
 
   /// 生效的站点排序偏好。
   SiteOrderSettings get siteOrder =>
@@ -788,6 +802,14 @@ class UiPreferencesStore {
         if (danmakuDisplay is Map && danmakuDisplay.isNotEmpty) {
           _danmakuStyle = DanmakuStyle.fromJson(danmakuDisplay);
         }
+        final displayUpdatedAt = decoded['danmakuDisplayUpdatedAt'];
+        _danmakuDisplayUpdatedAt =
+            displayUpdatedAt is int && displayUpdatedAt > 0
+            ? displayUpdatedAt
+            : !decoded.containsKey('danmakuDisplayUpdatedAt') &&
+                  _danmakuStyle != null
+            ? 1
+            : null;
         final siteOrder = decoded['siteOrder'];
         if (siteOrder is Map && siteOrder.isNotEmpty) {
           _siteOrder = SiteOrderSettings.fromJson(siteOrder);
@@ -1252,9 +1274,59 @@ class UiPreferencesStore {
   /// 记住弹幕显示样式。
   Future<bool> rememberDanmakuStyle(DanmakuStyle style) {
     if (_danmakuStyle == style) return Future.value(true);
+    final previous = danmakuStyle;
+    if (previous.enabled != style.enabled ||
+        previous.textScale != style.textScale ||
+        previous.opacity != style.opacity ||
+        (_danmakuDisplayUpdatedAt == null && style.isDefault)) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final previousTime = _danmakuDisplayUpdatedAt ?? 0;
+      _danmakuDisplayUpdatedAt = now > previousTime ? now : previousTime + 1;
+    }
     _danmakuStyle = style;
     return _persist();
   }
+
+  Future<bool> applyWebDavPreferences(
+    WebDavPreferences incoming,
+    WebDavPreferences? before, {
+    bool Function()? isCancelled,
+  }) => _enqueuePersist(() {
+    if (isCancelled?.call() ?? false) {
+      throw const WebDavSyncException('SYNC_CANCELLED');
+    }
+    final current = webDavPreferences;
+    if (current?.enabled != before?.enabled ||
+        current?.textScale != before?.textScale ||
+        current?.opacity != before?.opacity ||
+        current?.updatedAt != before?.updatedAt) {
+      return false;
+    }
+    final next = danmakuStyle.copyWith(
+      enabled: incoming.enabled,
+      textScale: incoming.textScale,
+      opacity: incoming.opacity,
+    );
+    final result = writeSettingsSectionSync(
+      path: path,
+      writer: SettingsWriter.uiPreferences,
+      mutate: (root) {
+        if (next.isDefault) {
+          root.remove('danmakuDisplay');
+        } else {
+          root['danmakuDisplay'] = next.toJson();
+        }
+        root['danmakuDisplayUpdatedAt'] = incoming.updatedAt;
+        return true;
+      },
+    );
+    if (!result.ok) {
+      throw const WebDavSyncException('SETTINGS_WRITE_FAILED');
+    }
+    _danmakuStyle = next;
+    _danmakuDisplayUpdatedAt = incoming.updatedAt;
+    return true;
+  });
 
   /// 记住字幕源设置。
   Future<bool> rememberSubtitleSettings(SubtitleSettings settings) {
@@ -1605,9 +1677,8 @@ class UiPreferencesStore {
           for (final entry in previousUi.entries) {
             if (entry.key is String && !_ownedUiKeys.contains(entry.key)) {
               if (entry.key == 'navigationPlayback' && entry.value is Map) {
-                ui[entry.key as String] = Map<String, Object?>.from(
-                  entry.value as Map,
-                )
+                ui[entry.key
+                    as String] = Map<String, Object?>.from(entry.value as Map)
                   ..remove('waitForHigherPriority')
                   ..remove('matchTimeoutSeconds');
               } else {
@@ -1637,6 +1708,9 @@ class UiPreferencesStore {
           } else {
             root['danmakuDisplay'] = danmakuStyle.toJson();
           }
+        }
+        if (danmakuStyle != null || _danmakuDisplayUpdatedAt != null) {
+          root['danmakuDisplayUpdatedAt'] = _danmakuDisplayUpdatedAt;
         }
         final siteOrder = _siteOrder;
         if (siteOrder != null) root['siteOrder'] = siteOrder.toJson();

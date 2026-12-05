@@ -378,10 +378,12 @@ class AppDatabase {
   ///   （runtime 拥有网关/转发的）导入写入。`source_key` 语义不动
   ///   （`parseSourceKey` 把第 3 段之后折叠进 `interfaceKey`，加段就是改身份）。
   ///
+  /// - 13 → 14：WebDAV订阅名称/地址的独立观察基线，不复用缓存刷新时间。
+  ///
   /// 除 v7 的两张表之外，升级都是**加法式**（`CREATE TABLE IF NOT EXISTS` 或
   /// `ALTER TABLE ADD COLUMN`）：旧库打开后自动获得新表/新列且不丢数据，
   /// 无需分支式升级逻辑。
-  static const int schemaVersion = 13;
+  static const int schemaVersion = 14;
 
   /// 打开数据库；失败返回错误原因而不是抛出，保证启动不被阻塞（§16.3）。
   static StoreOpenResult open(String path) {
@@ -524,6 +526,35 @@ class AppDatabase {
     _migrateConfigRefreshState();
     _migrateBridgeTransport();
     _db.execute('''
+      CREATE TABLE IF NOT EXISTS webdav_subscription_observations (
+        config_id INTEGER PRIMARY KEY REFERENCES configs(id) ON DELETE CASCADE,
+        origin TEXT NOT NULL,
+        name TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    ''');
+    _db.execute('''
+      INSERT OR IGNORE INTO webdav_subscription_observations(config_id, origin, name, updated_at)
+      SELECT id, origin, name, updated_at FROM configs;
+    ''');
+    _db.execute('''
+      CREATE TRIGGER IF NOT EXISTS webdav_subscription_insert AFTER INSERT ON configs
+      BEGIN
+        INSERT OR REPLACE INTO webdav_subscription_observations(config_id, origin, name, updated_at)
+        VALUES(NEW.id, NEW.origin, NEW.name, NEW.updated_at);
+      END;
+    ''');
+    _db.execute('''
+      CREATE TRIGGER IF NOT EXISTS webdav_subscription_identity AFTER UPDATE OF name, origin ON configs
+      WHEN NEW.name != OLD.name OR NEW.origin != OLD.origin
+      BEGIN
+        INSERT INTO webdav_subscription_observations(config_id, origin, name, updated_at)
+        VALUES(NEW.id, NEW.origin, NEW.name, MAX(1, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)))
+        ON CONFLICT(config_id) DO UPDATE SET origin=excluded.origin, name=excluded.name,
+          updated_at=MAX(excluded.updated_at, webdav_subscription_observations.updated_at + 1);
+      END;
+    ''');
+    _db.execute('''
       CREATE TABLE IF NOT EXISTS viewing_metadata (
         source_key TEXT NOT NULL,
         site_key TEXT NOT NULL,
@@ -546,10 +577,10 @@ class AppDatabase {
       final raw = row['json'] as String;
       final ingress = TmdbCredentialIngress.extractRootAndStrip(raw);
       if (raw == ingress.sanitizedJson) continue;
-      _db.execute(
-        'UPDATE configs SET json=? WHERE id=?;',
-        [ingress.sanitizedJson, row['id']],
-      );
+      _db.execute('UPDATE configs SET json=? WHERE id=?;', [
+        ingress.sanitizedJson,
+        row['id'],
+      ]);
     }
   }
 
@@ -1040,7 +1071,9 @@ class AppDatabase {
         FROM history_deletions;
       ''');
       _db.execute('DROP TABLE history_deletions;');
-      _db.execute('ALTER TABLE history_deletions_v7 RENAME TO history_deletions;');
+      _db.execute(
+        'ALTER TABLE history_deletions_v7 RENAME TO history_deletions;',
+      );
       _db.execute(
         'CREATE INDEX IF NOT EXISTS idx_history_deletions_at '
         'ON history_deletions(deleted_at DESC);',
@@ -1192,10 +1225,10 @@ class AppDatabase {
   }
 
   void deleteFollowing(String seriesKey, int season) {
-    _db.execute(
-      'DELETE FROM following WHERE series_key=? AND season=?;',
-      [seriesKey, season],
-    );
+    _db.execute('DELETE FROM following WHERE series_key=? AND season=?;', [
+      seriesKey,
+      season,
+    ]);
   }
 
   int followingCount() =>
@@ -1306,9 +1339,7 @@ class AppDatabase {
             repositoryIndex,
             repositoryEntries.isEmpty
                 ? null
-                : jsonEncode(
-                    repositoryEntries.map((e) => e.toJson()).toList(),
-                  ),
+                : jsonEncode(repositoryEntries.map((e) => e.toJson()).toList()),
             jsonEncode(safeJson),
             siteCount,
             liveCount,
@@ -1336,9 +1367,7 @@ class AppDatabase {
             repositoryIndex,
             repositoryEntries.isEmpty
                 ? null
-                : jsonEncode(
-                    repositoryEntries.map((e) => e.toJson()).toList(),
-                  ),
+                : jsonEncode(repositoryEntries.map((e) => e.toJson()).toList()),
             jsonEncode(safeJson),
             siteCount,
             liveCount,
@@ -1429,10 +1458,64 @@ class AppDatabase {
     return byOrigin.isEmpty ? null : byOrigin.first['id'] as int;
   }
 
-  List<ConfigRecord> listConfigs() {
+  int observeWebDavSubscription(ConfigRecord record) {
     final rows = _db.select(
-      'SELECT * FROM configs ORDER BY updated_at DESC;',
+      'SELECT origin, name, updated_at FROM webdav_subscription_observations WHERE config_id=?;',
+      [record.id],
     );
+    if (rows.isNotEmpty &&
+        rows.first['origin'] == record.origin &&
+        rows.first['name'] == record.name) {
+      return rows.first['updated_at'] as int;
+    }
+    final previous = rows.isEmpty ? 0 : rows.first['updated_at'] as int;
+    final clock = DateTime.now().millisecondsSinceEpoch;
+    final timestamp = rows.isEmpty
+        ? record.updatedAt.millisecondsSinceEpoch
+        : (clock > previous ? clock : previous + 1);
+    _rememberWebDavSubscription(
+      record.id, record.origin, record.name, timestamp > 0 ? timestamp : 1,
+    );
+    return timestamp > 0 ? timestamp : 1;
+  }
+
+  void _rememberWebDavSubscription(
+    int id, String origin, String name, int updatedAt,
+  ) {
+    _db.execute(
+      'INSERT INTO webdav_subscription_observations(config_id, origin, name, updated_at) '
+      'VALUES(?,?,?,?) ON CONFLICT(config_id) DO UPDATE SET '
+      'origin=excluded.origin, name=excluded.name, updated_at=excluded.updated_at;',
+      [id, origin, name, updatedAt],
+    );
+  }
+
+  // Called inside the sync transaction; existing cache and source identity stay intact.
+  int writeWebDavSubscription({
+    int? id,
+    required String url,
+    required String name,
+    required int updatedAt,
+    required String contentType,
+  }) {
+    if (id == null) {
+      _db.execute(
+        'INSERT INTO configs(name, origin, content_type, json, is_active, updated_at, source_key, content_hash) '
+        'VALUES(?,?,?, ?,0,?,?,?);',
+        [name, url, contentType, '{}', updatedAt, LocalSourceKey.of(url), configRecordContentHash(const {})],
+      );
+      id = _db.lastInsertRowId;
+    } else {
+      _db.execute('UPDATE configs SET name=? WHERE id=?;', [name, id]);
+    }
+    final origin = _db.select('SELECT origin FROM configs WHERE id=?;', [id])
+        .single['origin'] as String;
+    _rememberWebDavSubscription(id, origin, name, updatedAt);
+    return id;
+  }
+
+  List<ConfigRecord> listConfigs() {
+    final rows = _db.select('SELECT * FROM configs ORDER BY updated_at DESC;');
     return rows.map(ConfigRecord.fromRow).toList();
   }
 
@@ -1672,8 +1755,10 @@ class AppDatabase {
       final aliases = (row['manual_titles'] as String? ?? '').split('\u0001');
       if (TmdbCacheKey.normalizeSourceTitle(row['source_title'] as String?) == title ||
           TmdbCacheKey.normalizeSourceTitle(row['title'] as String?) == title ||
-          (row['manual'] == 1 && aliases.any((alias) =>
-              TmdbCacheKey.normalizeSourceTitle(alias) == title))) {
+          (row['manual'] == 1 &&
+              aliases.any(
+                (alias) => TmdbCacheKey.normalizeSourceTitle(alias) == title,
+              ))) {
         return row;
       }
     }
@@ -1699,6 +1784,7 @@ class AppDatabase {
     int? openingMs,
     int? endingMs,
     String sourceKey = '',
+    bool adoptLegacySourceRows = true,
     String vodYear = '',
     int tmdbId = 0,
     String mediaType = '',
@@ -1709,7 +1795,7 @@ class AppDatabase {
     // 迁移前的记录 `source_key` 为空串（对所有源可见）。首次以具体源写回时
     // 把它**收编**为该源的行，而不是新增一行——否则用户升级后会看到两条
     // 一模一样的记录。收编后旧的空串墓碑也要清掉，否则它会挡住这条记录。
-    if (sourceKey.isNotEmpty) {
+    if (sourceKey.isNotEmpty && adoptLegacySourceRows) {
       _adoptLegacyHistoryRow(
         sourceKey: sourceKey,
         siteKey: siteKey,
@@ -1775,7 +1861,7 @@ class AppDatabase {
     ).matchKey;
     _forgetHistoryDeletion(matchKey, sourceKey: sourceKey);
     // 收编后空串墓碑同样失效（见上）。
-    if (sourceKey.isNotEmpty) _forgetHistoryDeletion(matchKey);
+    if (sourceKey.isNotEmpty && adoptLegacySourceRows) _forgetHistoryDeletion(matchKey);
   }
 
   /// 只回写**作品身份**（TMDB id / 类型），不动进度、集名与更新时间。
@@ -1838,15 +1924,17 @@ class AppDatabase {
   /// 无法归属的「来源未知」卡片，而这正是用户 2026-10-28 反馈的缺陷。
   /// 严格过滤的代价是老记录暂时从按源视图消失——全局视图仍然可见，且它
   /// 一旦被播放或被 `_adoptLegacyHistoryRow` 收编就自动归属到具体源。
-  List<PlaybackHistory> recentHistory({int limit = 100, String sourceKey = ''}) =>
-      _db
-          .select(
-            'SELECT * FROM history WHERE (? = \'\' OR source_key = ?) '
-            'ORDER BY updated_at DESC LIMIT ?;',
-            [sourceKey, sourceKey, limit],
-          )
-          .map(PlaybackHistory.fromRow)
-          .toList();
+  List<PlaybackHistory> recentHistory({
+    int limit = 100,
+    String sourceKey = '',
+  }) => _db
+      .select(
+        'SELECT * FROM history WHERE (? = \'\' OR source_key = ?) '
+        'ORDER BY updated_at DESC LIMIT ?;',
+        [sourceKey, sourceKey, limit],
+      )
+      .map(PlaybackHistory.fromRow)
+      .toList();
 
   /// 某部剧的全部播放历史（追番「已看集数」回写用，最新在前）。
   ///
@@ -2030,6 +2118,18 @@ class AppDatabase {
     return results;
   }
 
+  T runInTransaction<T>(T Function() action) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      final result = action();
+      _db.execute('COMMIT;');
+      return result;
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
   void deleteHistory(int id) {
     final rows = _db.select(
       'SELECT source_key, site_key, vod_id, flag, episode_id '
@@ -2039,6 +2139,68 @@ class AppDatabase {
     if (rows.isNotEmpty) _rememberDeletionOfRow(rows.first);
     _db.execute('DELETE FROM history WHERE id = ?;', [id]);
   }
+
+  /// WebDAV delete targets the captured SQLite primary key and keeps the remote deletion time.
+  void deleteHistoryForWebDav(int id, {required int deletedAt}) {
+    final rows = _db.select(
+      'SELECT source_key, site_key, vod_id, flag, episode_id FROM history WHERE id = ?;',
+      [id],
+    );
+    if (rows.isEmpty) return;
+    _rememberDeletionOfRow(rows.first, deletedAt: deletedAt);
+    _db.execute('DELETE FROM history WHERE id = ?;', [id]);
+  }
+
+  void deleteHistoryByKeys({
+    String? sourceKey,
+    required String siteKey,
+    required String vodId,
+    required String flag,
+    required String episodeId,
+    bool rememberDeletion = true,
+  }) {
+    final rows = sourceKey == null
+        ? _db.select(
+            'SELECT source_key, site_key, vod_id, flag, episode_id '
+            'FROM history WHERE site_key = ? AND vod_id = ? AND flag = ? AND episode_id = ?;',
+            [siteKey, vodId, flag, episodeId],
+          )
+        : _db.select(
+            'SELECT source_key, site_key, vod_id, flag, episode_id '
+            'FROM history WHERE source_key = ? AND site_key = ? AND vod_id = ? AND flag = ? AND episode_id = ?;',
+            [sourceKey, siteKey, vodId, flag, episodeId],
+          );
+    if (rememberDeletion) {
+      for (final row in rows) {
+        _rememberDeletionOfRow(row);
+      }
+    }
+    if (sourceKey == null) {
+      _db.execute(
+        'DELETE FROM history WHERE site_key = ? AND vod_id = ? AND flag = ? AND episode_id = ?;',
+        [siteKey, vodId, flag, episodeId],
+      );
+      return;
+    }
+    _db.execute(
+      'DELETE FROM history WHERE source_key = ? AND site_key = ? AND vod_id = ? AND flag = ? AND episode_id = ?;',
+      [sourceKey, siteKey, vodId, flag, episodeId],
+    );
+  }
+
+  List<Row> webDavHistoryDeletions() => _db.select(
+    'SELECT source_key, site_key, vod_id, flag, episode_id, deleted_at FROM history_deletions;',
+  );
+
+  /// Remove a redundant raw/hash alias without inventing a user deletion.
+  void removeDuplicateHistoryForWebDav(int id) =>
+      _db.execute('DELETE FROM history WHERE id = ?;', [id]);
+
+  /// 读取全部历史记录（不按 100000 截断，供 WebDAV 完整快照与来源映射使用）。
+  List<PlaybackHistory> allHistory() => _db
+      .select('SELECT * FROM history ORDER BY updated_at DESC;')
+      .map(PlaybackHistory.fromRow)
+      .toList();
 
   /// 清空历史：只删 history 表，不触碰 configs（§15.3）。
   ///
@@ -2099,15 +2261,14 @@ class AppDatabase {
 
   /// 删除标记索引：合并匹配键 → 删除时刻（毫秒）。
   Map<String, int> historyDeletionIndex({String sourceKey = ''}) => {
-    for (final row in sourceKey.isEmpty
-        ? _db.select(
-            'SELECT match_key, deleted_at FROM history_deletions;',
-          )
-        : _db.select(
-            'SELECT match_key, deleted_at FROM history_deletions '
-            'WHERE source_key = ? OR source_key = \'\';',
-            [sourceKey],
-          ))
+    for (final row
+        in sourceKey.isEmpty
+            ? _db.select('SELECT match_key, deleted_at FROM history_deletions;')
+            : _db.select(
+                'SELECT match_key, deleted_at FROM history_deletions '
+                'WHERE source_key = ? OR source_key = \'\';',
+                [sourceKey],
+              ))
       row['match_key'] as String: row['deleted_at'] as int,
   };
 
@@ -2121,7 +2282,10 @@ class AppDatabase {
   /// - 写入使用**远端时间戳**（不用 `now()`），保住“旧不覆盖新”的判据；
   /// - 单条写入失败不回滚整批，只计入 `failed`（§4.3）；
   /// - 返回值的不变式必须是 `applied + skipped + failed == total`。
-  SyncMergeStats applyHistoryMerge(SyncMergePlan plan, {String sourceKey = ''}) {
+  SyncMergeStats applyHistoryMerge(
+    SyncMergePlan plan, {
+    String sourceKey = '',
+  }) {
     var applied = 0;
     var failed = plan.failures.length;
     for (final item in plan.applied) {
@@ -2165,6 +2329,7 @@ class AppDatabase {
     required String flag,
     required String episodeId,
     String sourceKey = '',
+    int? deletedAt,
   }) {
     _db.execute(
       'INSERT INTO history_deletions(source_key, match_key, site_key, vod_id, '
@@ -2178,13 +2343,13 @@ class AppDatabase {
         vodId,
         flag,
         episodeId,
-        DateTime.now().millisecondsSinceEpoch,
+        deletedAt ?? DateTime.now().millisecondsSinceEpoch,
       ],
     );
   }
 
   /// 为一行（删除前的）历史记下删除标记。
-  void _rememberDeletionOfRow(Row row) {
+  void _rememberDeletionOfRow(Row row, {int? deletedAt}) {
     final sourceKey = (row['source_key'] as String?) ?? '';
     final siteKey = row['site_key'] as String;
     final vodId = row['vod_id'] as String;
@@ -2207,6 +2372,7 @@ class AppDatabase {
       flag: flag,
       episodeId: episodeId,
       sourceKey: sourceKey,
+      deletedAt: deletedAt,
     );
   }
 
@@ -3053,10 +3219,9 @@ class AppDatabase {
 
   /// `meta` 表中的 `schema_version` 值（迁移校验用）。
   String? get schemaVersionValue {
-    final rows = _db.select(
-      'SELECT value FROM meta WHERE key=?;',
-      ['schema_version'],
-    );
+    final rows = _db.select('SELECT value FROM meta WHERE key=?;', [
+      'schema_version',
+    ]);
     return rows.isEmpty ? null : rows.first['value'] as String?;
   }
 
@@ -3154,10 +3319,10 @@ class AppDatabase {
 
   /// 删除某部影片的标记。
   void deleteSkipSegments({required String siteKey, required String vodId}) {
-    _db.execute(
-      'DELETE FROM skip_segments WHERE site_key=? AND vod_id=?;',
-      [siteKey, vodId],
-    );
+    _db.execute('DELETE FROM skip_segments WHERE site_key=? AND vod_id=?;', [
+      siteKey,
+      vodId,
+    ]);
   }
 
   /// 读写字幕匹配记忆（键：站点 + 影片 + 集名）。

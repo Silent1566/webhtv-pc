@@ -15,6 +15,7 @@ import 'package:webhtv_pc/services/spider_router.dart';
 import 'package:webhtv_pc/core/http_api.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/csp_jar_probe.dart';
+import 'package:webhtv_pc/services/direct_spider_registrar.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 
@@ -27,6 +28,20 @@ class _OfflineState extends AppState {
       );
 
   AppConfig? probeConfig;
+  Completer<void>? cspProvisionGate;
+  Future<void>? cspProvisioning;
+
+  @override
+  Future<void> provisionCspJarsQuietly(AppConfig config) {
+    final pending = () async {
+      final gate = cspProvisionGate;
+      if (gate != null) await gate.future;
+      await super.provisionCspJarsQuietly(config);
+    }();
+    // A duplicate single-flight call may finish before the original run starts.
+    cspProvisioning ??= pending;
+    return pending;
+  }
 
   @override
   AppConfig? get effectiveConfig => probeConfig ?? super.effectiveConfig;
@@ -77,6 +92,8 @@ void main() {
   late List<Completer<CspProbeReport>> results;
   late List<AppConfig> directRuns;
   late List<Completer<Map<String, LocalSpider>>> directResults;
+  late Completer<void> cspStarted;
+  late Completer<void> directStarted;
 
   setUp(() async {
     temp = await Directory.systemTemp.createTemp('webhtv-csp-auto-');
@@ -94,17 +111,21 @@ void main() {
     results = [];
     directRuns = [];
     directResults = [];
+    cspStarted = Completer<void>();
+    directStarted = Completer<void>();
     state.debugDirectReadyTimeout = const Duration(milliseconds: 10);
     state.debugDirectProbeOverride = (config) {
       directRuns.add(config);
       final result = Completer<Map<String, LocalSpider>>();
       directResults.add(result);
+      directStarted.complete();
       return result.future;
     };
     state.debugCspProbeOverride = (config) {
       runs.add(config);
       final result = Completer<CspProbeReport>();
       results.add(result);
+      cspStarted.complete();
       return result.future;
     };
   });
@@ -121,12 +142,28 @@ void main() {
     await temp.delete(recursive: true);
   });
 
-  Future<void> importSites(List<Map<String, Object?>> sites) async {
+  Future<void> importSites(
+    List<Map<String, Object?>> sites, {
+    void Function()? onImported,
+  }) async {
+    cspStarted = Completer<void>();
+    directStarted = Completer<void>();
+    state.cspProvisioning = null;
     expect(
       await state.importConfig(jsonEncode({'spider': _jar, 'sites': sites})),
       isTrue,
     );
-    await Future<void>.delayed(Duration.zero);
+    onImported?.call();
+    final provisioning = state.cspProvisioning;
+    if (provisioning != null) {
+      // An installed-only config finishes without entering the probe runner.
+      await Future.any([cspStarted.future, provisioning]);
+    }
+    if (state.effectiveConfig!.sites.any(
+      (site) => directSpiderKind(site) != null,
+    )) {
+      await directStarted.future;
+    }
   }
 
   test('without csp sites no background installer starts', () async {
@@ -276,7 +313,16 @@ void main() {
   test(
     'runner failures are logged and notify without escaping import',
     () async {
-      await importSites([_site('missing')]);
+      // Keep startup pending until import returns, independent of FS timing.
+      final gate = Completer<void>();
+      state.cspProvisionGate = gate;
+      await importSites(
+        [_site('missing')],
+        onImported: () {
+          expect(results, isEmpty);
+          gate.complete();
+        },
+      );
       var notifications = 0;
       state.addListener(() => notifications++);
       results.single.completeError(StateError('offline failure'));

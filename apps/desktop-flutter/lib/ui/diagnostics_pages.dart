@@ -23,6 +23,7 @@ import 'app_update_page.dart';
 import 'backup_page.dart';
 import 'common.dart';
 import 'config_pages.dart';
+import 'webdav_sync_section.dart';
 import 'danmaku_settings_page.dart';
 import 'glass_widgets.dart';
 import 'meta_sources_page.dart';
@@ -602,6 +603,21 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
                 builder: (_) => AndroidSettingsPage(state: state),
+              ),
+            ),
+          ),
+          SettingsNavRow(
+            key: const ValueKey('settings-webdav-open'),
+            icon: Icons.cloud_sync_outlined,
+            title: 'WebDAV 同步',
+            subtitle: state.webDavSyncState.configuration.autoEnabled
+                ? 'WebHTV-PC 专用 · 前台自动同步已开启'
+                : 'WebHTV-PC 专用 · 手动同步，自动默认关闭',
+            onTap: () => _push(
+              context,
+              WebDavSettingsPage(
+                state.webDavSyncState,
+                wallpaperUrl: state.config?.wallpaper,
               ),
             ),
           ),
