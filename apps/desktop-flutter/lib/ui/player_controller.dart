@@ -866,6 +866,11 @@ class PlayerController extends ChangeNotifier {
       return measured;
     }
     final platform = _player.platform;
+    if (platform is MdkPlatformPlayer) {
+      final measured = platform.networkBytesPerSecond;
+      _setBytesPerSecond(measured);
+      return measured;
+    }
     if (platform is! NativePlayer) {
       _setBytesPerSecond(null);
       return null;
@@ -1401,6 +1406,7 @@ class PlayerController extends ChangeNotifier {
     Duration timeout = playerLoadTimeout,
     Duration firstFrameTimeout = const Duration(seconds: 5),
     bool awaitFirstFrame = true,
+    bool play = true,
     PlaybackDiagnosticsBuilder? diagnosticsBuilder,
     String? siteKey,
     String? flag,
@@ -1550,6 +1556,7 @@ class PlayerController extends ChangeNotifier {
               httpHeaders: Map<String, String>.unmodifiable(headers),
               start: startAt,
             ),
+            play: play,
           )
           .whenComplete(() => _nativeOpenPending = false);
       if (isCurrent == null) {
@@ -1571,7 +1578,8 @@ class PlayerController extends ChangeNotifier {
             )
           : await _awaitLiveOpen(loadCompleter.future, timeout, cancellation);
 
-      if (awaitFirstFrame &&
+      if (play &&
+          awaitFirstFrame &&
           firstFrame == null &&
           (mdk == null || mdk.hasVideo)) {
         final deadline = stopwatch.elapsed + firstFrameTimeout;
@@ -1742,6 +1750,7 @@ class PlayerController extends ChangeNotifier {
     String? episodeName,
     bool Function()? isCurrent,
     Duration? startAt,
+    bool play = true,
     PlaybackOpenPolicy? policy,
   }) async {
     if (policy != null) {
@@ -1765,6 +1774,7 @@ class PlayerController extends ChangeNotifier {
       diagnosticsBuilder: builder,
       isCurrent: isCurrent,
       startAt: startAt,
+      play: play,
     );
     if (_disposed || (isCurrent != null && !isCurrent()) || outcome.succeeded) {
       if (outcome.succeeded) _lastFailureClass = null;
@@ -1794,6 +1804,7 @@ class PlayerController extends ChangeNotifier {
         diagnosticsBuilder: builder,
         isCurrent: isCurrent,
         startAt: startAt,
+        play: play,
       );
       if (outcome.succeeded) {
         _lastFailureClass = null;

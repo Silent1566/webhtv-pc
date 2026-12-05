@@ -12,6 +12,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' show Player;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -279,6 +280,7 @@ class PlayerPage extends StatefulWidget {
     this.queue,
     this.queueItemKey,
     this.danmakuLoader,
+    this.playerFactory,
     this.onLiveSourceFallback,
     this.liveSession,
     this.externalPlayerStarter,
@@ -307,6 +309,8 @@ class PlayerPage extends StatefulWidget {
   /// 弹幕加载器；测试可注入替身，默认自建 [DanmakuService]。
   final DanmakuLoader? danmakuLoader;
 
+  final Player Function(PlayerCore core)? playerFactory;
+
   @override
   State<PlayerPage> createState() => _PlayerPageState();
 }
@@ -315,6 +319,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// LUT 预设仓库：应用级单例挂在 AppState 上，播放页/面板/设置页共用。
   LutStore get _lutStore => widget.state.lutStore;
   late PlayerController _controller;
+  bool _coreSwitching = false;
+  PlayerController? _coreSwitchController;
+  PlayerCore? _coreSwitchRetry;
+  ({PlaybackRequest request, bool playing, double rate})? _coreSwitchRestore;
+  bool _networkSampling = false;
   late PlaybackRequest _request;
   VoidCallback? _releaseProxySession;
   bool _playLinesRequested = false;
@@ -921,6 +930,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     );
     _controller = PlayerController(
       core: _playerCore,
+      player: widget.playerFactory?.call(_playerCore),
       observedMediaFormatFor: widget.state.proxyObservedFormatFor,
       observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
       initialVolume: widget.state.hasExplicitPlayerVolume
@@ -2435,7 +2445,86 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     }
   }
 
+  Future<void> _switchPlayerCore(PlayerCore core) async {
+    if (!mounted || _coreSwitching || core == _playerCore) return;
+    final previous = _controller;
+    final recovery = _coreSwitchRetry == core ? _coreSwitchRestore : null;
+    final request = recovery?.request ?? _request;
+    final volume = previous.volumeState;
+    final rate = recovery?.rate ?? previous.rate;
+    final playing =
+        recovery?.playing ?? (previous.isLoading || previous.isPlaying);
+    final unresolvedResume =
+        !_progressReady && previous.position == Duration.zero;
+    final position =
+        recovery?.request.startPosition ??
+        (unresolvedResume
+            ? request.startPosition ?? previous.position
+            : previous.position);
+    final live = _isLive || request.isLive;
+    setState(() => _coreSwitching = true);
+    _coreSwitchController = previous;
+    final generation = _beginMediaTransition(coreSwitch: true);
+    final restoredRequest = request.copyWith(
+      tmdb: request.tmdb,
+      startPosition: live ? null : position,
+      clearStartPosition: live,
+      clearResumeSeed: live || !unresolvedResume,
+    );
+    _coreSwitchRestore = (
+      request: restoredRequest,
+      playing: playing,
+      rate: rate,
+    );
+    _coreSwitchRetry = core;
+    bool current() => mounted && generation == _mediaGeneration;
+    try {
+      await previous.cancelPendingOpen();
+      if (!current()) return;
+      final replacement = PlayerController(
+        core: core,
+        player: widget.playerFactory?.call(core),
+        observedMediaFormatFor: widget.state.proxyObservedFormatFor,
+        observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
+        initialVolume: volume.volume,
+        initialResumeVolume: volume.resumeVolume,
+        onVolumeChanged: _rememberVolume,
+        onSeek: _onDanmakuSeek,
+      );
+      previous.removeListener(_onControllerChanged);
+      _controller = replacement..addListener(_onControllerChanged);
+      _coreSwitchController = replacement;
+      _playerCore = core;
+      _networkSampling = false;
+      _bindGesturePlaybackStream();
+      previous.dispose();
+      _request = restoredRequest;
+      _coreSwitchRetry = null;
+      final options = widget.state.playerOptions.copyWith(playbackCore: core);
+      _options = options;
+      final saved = await widget.state.setPlayerOptions(options);
+      if (!current()) return;
+      if (!saved) {
+        _showPlayerMessage('默认播放核心保存失败，本次切换仍然生效。', kind: ToastKind.error);
+      }
+      await replacement.applyPlayerOptions(options);
+      if (!current()) return;
+      await replacement.setRate(rate);
+      if (!current()) return;
+      setState(() {});
+      await _load(coreSwitch: true);
+    } catch (error) {
+      if (!current()) return;
+      widget.state.log.warning('切换播放核心失败：$error', scope: 'player');
+      setState(() => _loadError = '切换到${core.label}失败，请重试或选择其他核心。');
+    } finally {
+      _coreSwitchController = null;
+      if (mounted) setState(() => _coreSwitching = false);
+    }
+  }
+
   Future<void> _load({
+    bool coreSwitch = false,
     bool? restorePlaying,
     SeekRecovery? seekRecovery,
     double? restoreRate,
@@ -2446,10 +2535,24 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     bool keepEpisodeSwitchFrame = false,
   }) async {
     if (!mounted) return;
+    final restore = _coreSwitchRestore;
+    coreSwitch =
+        coreSwitch &&
+        restore != null &&
+        restore.request.url == _request.url &&
+        restore.request.vodId == _request.vodId &&
+        restore.request.episodeName == _request.episodeName;
+    if (coreSwitch) {
+      restorePlaying ??= restore.playing;
+      restoreRate ??= restore.rate;
+    } else {
+      _coreSwitchRestore = null;
+    }
     // 回退链上的重开保留次数；其余入口（重试、换集、换线路、续播）都是新一轮。
     if (!_fallbackPending) _fallbackAttempts = 0;
     _fallbackPending = false;
     final generation = _beginMediaTransition(
+      coreSwitch: coreSwitch,
       seekRecovery: seekRecovery,
       keepEpisodePreload: keepEpisodePreload,
       keepEpisodeSwitchFrame: keepEpisodeSwitchFrame,
@@ -2500,6 +2603,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         // 起播定位跟着 open 一起下发（见 [PlayerController.open] 的 startAt）：
         // 打开后再 seek 会新建第二条连接，服务端只允许 1 条活动流。
         startAt: _startPositionForOpen(intent.startPosition ?? preloadedStart),
+        play: restorePlaying != false,
         policy: retryWithoutPreload == null
             ? policy
             : policy.copyWith(retryLimit: 0),
@@ -2580,7 +2684,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         return;
       }
       // 本地文件不走这条回退：directUrl 恒为 false，也没有「直播线路」可换。
-      if ((_isLive ||
+      if (!coreSwitch &&
+          (_isLive ||
               (_request.directUrl &&
                   widget.onLiveSourceFallback != null &&
                   _request.flag == '直播线路')) &&
@@ -2599,7 +2704,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       // 关掉回退时**不能**引入任何 await**：失败收尾必须与接线前完全同步。
       // 多一次微任务让步就会让 `_loadError` 晚一帧落地，失败态三出口（重试/续播/
       // 下一集）在首帧看不到——`player_history_lines_test` 的同集重试用例当场红。
-      if (widget.state.playerOptions.failureFallback !=
+      if (!coreSwitch &&
+          widget.state.playerOptions.failureFallback !=
               PlayerFailureFallback.off &&
           await _tryPlaybackFallback(outcome)) {
         return;
@@ -2731,6 +2837,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       }
     }
     // 续播 seek 完成之后才允许自动跳片头/片尾（design/01 §3.1）。
+    _coreSwitchRestore = null;
     _progressReady = true;
     _skipArmed = true;
     if (preloadedStart != null &&
@@ -4165,10 +4272,18 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   }
 
   int _beginMediaTransition({
+    bool coreSwitch = false,
     SeekRecovery? seekRecovery,
     _EpisodePreloadKey? keepEpisodePreload,
     bool keepEpisodeSwitchFrame = false,
   }) {
+    final interruptedCoreSwitch =
+        !coreSwitch && identical(_controller, _coreSwitchController);
+    if (!coreSwitch) {
+      _coreSwitchController = null;
+      _coreSwitchRetry = null;
+      _coreSwitchRestore = null;
+    }
     _invalidatePreparedEpisodeFrame();
     if (!keepEpisodeSwitchFrame) _clearEpisodeSwitchFrame();
     widget.state.setEpisodePreloadPaused(true);
@@ -4208,16 +4323,19 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _skipArmed = false;
     _saveTimer?.cancel();
     _saveTimer = null;
-    if ((widget.liveSession != null || _hasQueue) &&
-        (_liveOpenInFlight ||
-            _controller.hasPendingNativeOpen ||
-            (_hasQueue && _controller.subtitleBusy))) {
+    if (!coreSwitch &&
+        (interruptedCoreSwitch ||
+            ((widget.liveSession != null || _hasQueue) &&
+                (_liveOpenInFlight ||
+                    _controller.hasPendingNativeOpen ||
+                    (_hasQueue && _controller.subtitleBusy))))) {
       final previous = _controller;
       final volume = previous.volumeState;
       final rate = previous.rate;
       previous.removeListener(_onControllerChanged);
       _controller = PlayerController(
         core: _playerCore,
+        player: widget.playerFactory?.call(_playerCore),
         observedMediaFormatFor: widget.state.proxyObservedFormatFor,
         observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
         initialVolume: volume.volume,
@@ -4664,6 +4782,15 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   }
 
   Future<void> _retryPlayback() async {
+    final core = _coreSwitchRetry;
+    if (core != null) {
+      await _switchPlayerCore(core);
+      return;
+    }
+    if (_coreSwitchRestore != null) {
+      await _load(coreSwitch: true);
+      return;
+    }
     if (!_hasQueue) {
       await _load();
       return;
@@ -6430,6 +6557,31 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         overflow: TextOverflow.ellipsis,
       ),
       actions: [
+        PopupMenuButton<PlayerCore>(
+          key: const ValueKey('player-core-menu'),
+          tooltip: '播放核心（立即切换并记住默认）',
+          enabled: !_coreSwitching,
+          initialValue: _playerCore,
+          onSelected: (core) => unawaited(_switchPlayerCore(core)),
+          itemBuilder: (_) => [
+            for (final core in PlayerCore.values)
+              PopupMenuItem(
+                key: ValueKey('player-core-${core.name}'),
+                value: core,
+                child: Row(
+                  children: [
+                    Icon(core == _playerCore ? Icons.check : null, size: 18),
+                    const SizedBox(width: AppSpace.sm),
+                    Text(core.label),
+                  ],
+                ),
+              ),
+          ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+            child: Center(child: Text(_playerCore.label)),
+          ),
+        ),
         if (widget.navigationSession != null)
           IconButton(
             key: const ValueKey('player-navigation-sources'),
@@ -7183,6 +7335,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
 
   void _syncOsdTimer() {
     if (_osdNeedsTicker) {
+      _syncNetworkSampling();
       if (_osdTimer == null) {
         // 起播/卡顿的第一秒不该先空一拍：提示一出现就采一次。
         _sampleNetworkRate();
@@ -7195,7 +7348,30 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     } else {
       _osdTimer?.cancel();
       _osdTimer = null;
+      _stopNetworkSampling();
     }
+  }
+
+  void _stopNetworkSampling() {
+    if (!_networkSampling) return;
+    _networkSampling = false;
+    _controller.resetNetworkRate();
+  }
+
+  bool _syncNetworkSampling() {
+    final wanted =
+        !_request.isLocal &&
+        shouldSampleNetworkRate(
+          trafficEnabled: widget.state.osdFlags[OsdFlag.traffic] ?? false,
+          isLoading: _controller.isLoading,
+          isBuffering: _controller.isBuffering,
+        );
+    if (!wanted) {
+      _stopNetworkSampling();
+    } else {
+      _networkSampling = true;
+    }
+    return wanted;
   }
 
   /// 网速采样，挂在屏显刷新循环上（不另起 Timer，见
@@ -7203,19 +7379,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   ///
   /// 屏显网速开启或加载/缓冲提示可见时采样，共用同一个读数。
   void _sampleNetworkRate() {
-    // 本地文件不走网络：没有代理流量，采样只会让屏显挂一个恒为 0 的读数。
-    if (_request.isLocal) return;
-    final wanted = shouldSampleNetworkRate(
-      trafficEnabled: widget.state.osdFlags[OsdFlag.traffic] ?? false,
-      isLoading: _controller.isLoading,
-      isBuffering: _controller.isBuffering,
-    );
-    if (!wanted) return;
+    if (!_syncNetworkSampling()) return;
+    final url = _controller.currentUrl;
+    if (url == null || url.isEmpty) return;
     unawaited(
       _controller.sampleNetworkRate(
-        proxyTraffic: widget.state.proxyTrafficFor(
-          _controller.currentUrl ?? '',
-        ),
+        proxyTraffic: widget.state.proxyTrafficFor(url),
       ),
     );
   }
@@ -8083,6 +8252,10 @@ class _PlayerErrorOverlay extends StatelessWidget {
 @visibleForTesting
 bool debugOsdTickerRunning(State<PlayerPage> state) =>
     (state as _PlayerPageState)._osdTimer?.isActive ?? false;
+
+@visibleForTesting
+PlayerController debugPlayerController(State<PlayerPage> state) =>
+    (state as _PlayerPageState)._controller;
 
 /// 仅供测试：读取当前控制器的格式观测委托，不触发播放。
 @visibleForTesting
