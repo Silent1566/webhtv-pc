@@ -315,6 +315,41 @@ class AdRuleLibraryStore {
     return _commit(next);
   }
 
+  bool removeAll(Iterable<String> ids) {
+    if (!writable) return false;
+    final selected = ids.toSet();
+    if (selected.isEmpty ||
+        !selected.every((id) => _entries.any((entry) => entry.id == id))) {
+      return false;
+    }
+    return _commit([
+      for (final entry in _entries)
+        if (!selected.contains(entry.id)) entry,
+    ]);
+  }
+
+  bool setEnabledAll(Iterable<String> ids, bool enabled) {
+    if (!writable) return false;
+    final selected = ids.toSet();
+    if (selected.isEmpty ||
+        !selected.every((id) => _entries.any((entry) => entry.id == id))) {
+      return false;
+    }
+    if (!_entries.any(
+      (entry) => selected.contains(entry.id) && entry.enabled != enabled,
+    )) {
+      return true;
+    }
+    final now = _now();
+    return _commit([
+      for (final entry in _entries)
+        if (selected.contains(entry.id) && entry.enabled != enabled)
+          entry.copyWith(enabled: enabled, updatedAt: now)
+        else
+          entry,
+    ]);
+  }
+
   /// 导出成可直接再导入的 JSON（version + entries）。
   String exportJson() =>
       const JsonEncoder.withIndent('  ').convert(<String, Object?>{

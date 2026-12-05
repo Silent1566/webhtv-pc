@@ -665,7 +665,12 @@ void main() {
         'settings-pan-check-open',
         'settings-parse-failover',
         'settings-site-health-sort',
-        'settings-ad-block',
+      ],
+      'ad-block': [
+        'ad-block-enabled',
+        'ad-block-heuristic',
+        'ad-block-rule-library-open',
+        'ad-block-stats-open',
       ],
       'connections': ['settings-ai-business-open', 'settings-tmdb-open'],
       'maintenance': ['settings-backup-open', 'settings-incognito'],

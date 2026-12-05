@@ -5,10 +5,10 @@
 /// 「设置 + 一张长页」被否掉过两次：先是宽窗把「偏好+播放」与「连接与增强+
 /// 维护与说明」**两张内容列并排堆叠**，一屏两列同时展开；随后是「高级设置」
 /// 中枢整页——它把 18 行混在一个入口下面，播放参数要三级才到。现在的形态是
-/// **五个按用途划分的分类 + 每类单列**，任意设置最多两级可达。回归锁必须能抓到
+/// **七个按用途划分的分类 + 每类单列**，任意设置最多两级可达。回归锁必须能抓到
 /// 下面每一种退回旧形态的实现：
 ///
-/// 1. 默认不是「偏好」，或五个稳定分类 key 缺失/重名/多出一份；
+/// 1. 默认不是「偏好」，或七个稳定分类 key 缺失/重名/多出一份；
 /// 2. 当前类别之外的类别内容仍然渲染（=又变成多列同时可见）；
 /// 3. 切类别时顺手写盘（分类只影响显示，不是配置项）；
 /// 4. 键盘不可达（只能用鼠标点）；
@@ -103,11 +103,12 @@ void main() {
     const Duration(seconds: 5),
   );
 
-  /// 六个稳定分类 key（固定接口，宽窄一致）。
+  /// 七个稳定分类 key（固定接口，宽窄一致）。
   const categories = <String>[
     'settings-category-preferences',
     'settings-category-playback',
     'settings-category-danmaku',
+    'settings-category-ad-block',
     'settings-category-sites',
     'settings-category-connections',
     'settings-category-maintenance',
@@ -122,6 +123,7 @@ void main() {
     'settings-category-playback': 'settings-player-buttons',
     // 「弹幕」类只有一行入口，行本身就是它独有的标记。
     'settings-category-danmaku': 'settings-danmaku-open',
+    'settings-category-ad-block': 'ad-block-enabled',
     'settings-category-sites': 'settings-site-health-open',
     'settings-category-connections': 'settings-ai-open',
     'settings-category-maintenance': 'settings-python-environment-open',
@@ -207,7 +209,7 @@ void main() {
     expect(find.text('复制全部'), findsOneWidget);
   });
 
-  testWidgets('默认进入偏好类别：六个稳定 key 各恰好一处，其余类别不渲染', (tester) async {
+  testWidgets('默认进入偏好类别：七个稳定 key 各恰好一处，其余类别不渲染', (tester) async {
     await pumpSettings(tester);
 
     // ① 六个分类 key 各**恰好一处**（宽窄共用一个 key，同一时刻只渲染一套）。
@@ -376,7 +378,7 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('五个类别都可达各自旧入口（分类只是显示分组，入口一个不少）', (tester) async {
+  testWidgets('各个类别都可达各自旧入口（分类只是显示分组，入口一个不少）', (tester) async {
     await pumpSettings(tester);
     for (final key in categories) {
       await tester.tap(categoryFinder(key));
@@ -682,7 +684,7 @@ void main() {
     }
   });
 
-  testWidgets('矮窗：480×320 与 1024×300 不溢出，五个分类仍逐个点得动', (tester) async {
+  testWidgets('矮窗：480×320 与 1024×300 不溢出，七个分类仍逐个点得动', (tester) async {
     // 分类从 4 类增到 5 类后，底部 Dock内容高「5×(48 行 + 4 间距)」≈ 260，矮窗放不下：
     // 源码把底部 Dock包进 SingleChildScrollView（diagnostics_pages.dart:708）。
     // 所以「不溢出」必须和「第 5 类真的点得到并切过去」一起断言 —— 少画一个分类

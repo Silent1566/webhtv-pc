@@ -377,6 +377,156 @@ void main() {
       );
     }
 
+    Future<void> writeCandidateArchive(Map<String, Uint8List> extra) async {
+      final created = await state.createBackup(outputPath: backupPath());
+      expect(created.ok, isTrue, reason: created.message);
+      final archive = ZipDecoder().decodeBytes(
+        File(backupPath()).readAsBytesSync(),
+      );
+      final files = <String, Uint8List>{
+        for (final file in archive)
+          if (file.name != backupManifestFile)
+            file.name: Uint8List.fromList(file.content),
+        ...extra,
+      };
+      final manifest = buildBackupManifest(
+        files: files,
+        createdAt: 1,
+        appVersion: '0.1.0',
+        databaseSchema: created.manifest!.databaseSchema,
+      );
+      final updated = Archive()
+        ..add(
+          ArchiveFile.string(backupManifestFile, jsonEncode(manifest.toJson())),
+        );
+      for (final entry in files.entries) {
+        updated.add(ArchiveFile(entry.key, entry.value.length, entry.value));
+      }
+      await File(backupPath()).writeAsBytes(ZipEncoder().encodeBytes(updated));
+    }
+
+    test(
+      'candidates export declares member and preserves every status',
+      () async {
+        final payload = jsonEncode({
+          'version': 1,
+          'entries': [
+            {'id': 'pending-rule', 'status': 'pending'},
+            {'id': 'imported-rule', 'status': 'imported'},
+            {'id': 'ignored-rule', 'status': 'ignored'},
+          ],
+        });
+        final bytes = utf8.encode(payload);
+        await File(p.join(paths.dataDir, 'imported_ad_rule_candidates.json'))
+            .writeAsBytes(bytes);
+        final created = await state.createBackup(outputPath: backupPath());
+        expect(created.ok, isTrue, reason: created.message);
+        final archive = ZipDecoder().decodeBytes(
+          File(backupPath()).readAsBytesSync(),
+        );
+        final member = archive.findFile('ad-rule-candidates.json');
+        expect(member, isNotNull);
+        expect(member!.content, bytes);
+        final manifest = parseBackupManifestJson(
+          utf8.decode(archive.findFile(backupManifestFile)!.content),
+        )!;
+        final entry = manifest.entries.singleWhere(
+          (entry) => entry.path == 'ad-rule-candidates.json',
+        );
+        expect(entry.size, bytes.length);
+        expect(entry.sha256, sha256Hex(bytes));
+        expect(manifest.version, backupFormatVersion);
+        expect(
+          created.manifest!.entries.map((entry) => entry.path),
+          contains('ad-rule-candidates.json'),
+        );
+        final restored = await BackupService(paths: paths)
+            .readForRestore(backupPath());
+        expect(restored.auxiliaryFiles[adRuleCandidatesBackupFile], bytes);
+      },
+    );
+
+    test(
+      'candidates absent on disk stay absent in compatible old backups',
+      () async {
+        expect(
+          File(p.join(paths.dataDir, 'imported_ad_rule_candidates.json'))
+              .existsSync(),
+          isFalse,
+        );
+        final created = await state.createBackup(outputPath: backupPath());
+        expect(created.ok, isTrue, reason: created.message);
+        expect(
+          created.manifest!.entries.map((entry) => entry.path),
+          isNot(contains('ad-rule-candidates.json')),
+        );
+        final archive = ZipDecoder().decodeBytes(
+          File(backupPath()).readAsBytesSync(),
+        );
+        expect(archive.findFile('ad-rule-candidates.json'), isNull);
+        final service = BackupService(paths: paths);
+        expect((await service.inspect(backupPath())).ok, isTrue);
+        final restored = await service.readForRestore(backupPath());
+        expect(
+          restored.auxiliaryFiles,
+          isNot(contains('ad-rule-candidates.json')),
+        );
+        expect(await state.restoreBackup(backupPath()), isNull);
+      },
+    );
+
+    test(
+      'candidates allowlist accepts empty entries but ignores unknown members',
+      () async {
+        final bytes = Uint8List.fromList(utf8.encode('{"entries":[]}'));
+        await writeCandidateArchive({
+          'ad-rule-candidates.json': bytes,
+          'future-safe.json': Uint8List.fromList(utf8.encode('not json')),
+        });
+        final service = BackupService(paths: paths);
+        expect((await service.inspect(backupPath())).ok, isTrue);
+        final restored = await service.readForRestore(backupPath());
+        expect(restored.auxiliaryFiles[adRuleCandidatesBackupFile], bytes);
+        expect(restored.auxiliaryFiles, isNot(contains('future-safe.json')));
+      },
+    );
+
+    for (final payload in [
+      'not json',
+      '[]',
+      'null',
+      '{}',
+      '{"entries":null}',
+      '{"entries":{}}',
+      '{"entries":"invalid"}',
+      '{"entries":1}',
+      '{"entries":false}',
+    ]) {
+      test('candidates reject invalid payload $payload', () async {
+        await writeCandidateArchive({
+          'ad-rule-candidates.json': Uint8List.fromList(utf8.encode(payload)),
+        });
+        final service = BackupService(paths: paths);
+        expect((await service.inspect(backupPath())).ok, isFalse);
+        await expectLater(
+          service.readForRestore(backupPath()),
+          throwsFormatException,
+        );
+      });
+    }
+
+    test('candidates reject malformed UTF-8', () async {
+      await writeCandidateArchive({
+        'ad-rule-candidates.json': Uint8List.fromList([0xff]),
+      });
+      final service = BackupService(paths: paths);
+      expect((await service.inspect(backupPath())).ok, isFalse);
+      await expectLater(
+        service.readForRestore(backupPath()),
+        throwsFormatException,
+      );
+    });
+
     test('备份包含两份文件；恢复后磁盘与内存都回到备份时的样子', () async {
       seed();
       final created = await state.createBackup(outputPath: backupPath());

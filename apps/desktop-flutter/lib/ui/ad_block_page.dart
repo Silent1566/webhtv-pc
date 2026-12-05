@@ -1,7 +1,4 @@
-/// 去广告二级页（设置 → 内容与站点 → 去广告）。
-///
-/// 这一页只做**开关与入口**：总开关、启发式兜底开关、规则库、统计与日志。
-/// 规则编辑与统计明细各自在自己的页里——一行一件事，与设置页的分类纪律一致。
+/// 「设置 → 去广告」分类内容。
 library;
 
 import 'package:flutter/material.dart';
@@ -13,23 +10,13 @@ import 'ad_rule_library_page.dart';
 import 'settings_layout.dart';
 import 'tokens.dart';
 
-class AdBlockPage extends StatelessWidget {
-  const AdBlockPage({super.key, required this.state});
+class AdBlockSettings extends StatelessWidget {
+  const AdBlockSettings({super.key, required this.state});
 
   final AppState state;
 
-  /// 独立路由必须自己听 AppState。
-  ///
-  /// 设置分类页由宿主在 `notifyListeners` 后重建，但 push 出来的这一页不在宿主
-  /// 的子树里——不自己听，开关就永远停在进页那一刻的旧快照上（用户看到的是
-  /// 「点了没反应」）。仓库里 `settings_overview_page_test` 有同一条先例。
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: state,
-    builder: (context, _) => _build(context),
-  );
-
-  Widget _build(BuildContext context) {
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final library = state.adRuleLibrary;
     final enabledCount = library.entries.where((entry) => entry.enabled).length;
@@ -37,11 +24,8 @@ class AdBlockPage extends StatelessWidget {
     final configRules = state.config?.hlsRules.length ?? 0;
     final summary = state.adBlockSummary;
 
-    return SettingsDetailScaffold(
-      title: '去广告',
-      description:
-          '播放时由本地代理读取 HLS 清单，删掉命中规则的广告分片。'
-          '规则只来自你自己的配置与本地规则库，不下载任何广告清单。',
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsSection(
           title: '开关',
@@ -52,10 +36,10 @@ class AdBlockPage extends StatelessWidget {
                   context,
                   key: const ValueKey('ad-block-enabled'),
                   icon: Icons.block,
-                  title: '启用广告过滤',
+                  title: '启用广告规则',
                   subtitle: state.adBlockEnabled
-                      ? '关闭时配置规则与规则库都不生效'
-                      : '已关闭：清单原样转发，代理不删除任何分片',
+                      ? '应用当前配置和本地规则库中的规则'
+                      : '配置与本地规则已停用，不影响启发式开关',
                   value: state.adBlockEnabled,
                   onChanged: state.setAdBlockEnabled,
                 ),
@@ -64,9 +48,7 @@ class AdBlockPage extends StatelessWidget {
                   key: const ValueKey('ad-block-heuristic'),
                   icon: Icons.auto_fix_high_outlined,
                   title: '规则没命中时使用启发式清洗',
-                  subtitle:
-                      '默认关闭。启发式按少数派地址、短分组、广告标记推断，'
-                      '可能误删正片；只在规则一条都没命中时兜底。',
+                  subtitle: '单独开启，默认关闭。按少数派地址、短分组和广告标记推断，可能误删正片。',
                   value: state.adBlockHeuristicEnabled,
                   onChanged: state.setAdBlockHeuristicEnabled,
                 ),
@@ -75,8 +57,8 @@ class AdBlockPage extends StatelessWidget {
           ],
         ),
         SettingsSection(
-          title: '规则',
-          description: '清单里的 ads 与 hlsRules 仍然生效；规则库用来放你自己维护的规则集。',
+          title: '规则来源',
+          description: '当前配置：$configHosts 个广告主机 · $configRules 条 HLS 规则',
           children: [
             SettingsRowList(
               children: [
@@ -85,9 +67,7 @@ class AdBlockPage extends StatelessWidget {
                   icon: Icons.rule_folder_outlined,
                   title: '本地规则库',
                   subtitleKey: const ValueKey('ad-block-rule-library-summary'),
-                  subtitle:
-                      '$configHosts 个配置广告主机 · $configRules 条配置 HLS 规则 · '
-                      '规则库 ${library.entries.length} 组（$enabledCount 组启用）',
+                  subtitle: '${library.entries.length} 组规则 · $enabledCount 组启用',
                   onTap: () => _openRuleLibrary(context, library),
                 ),
                 if (library.loadError != null)
@@ -144,6 +124,7 @@ class AdBlockPage extends StatelessWidget {
       MaterialPageRoute<void>(
         builder: (_) => AdRuleLibraryPage(
           store: library,
+          candidateStore: state.importedAdRuleCandidates,
           effectiveRules: (entries) => resolveEffectiveRules(
             config: state.config,
             library: entries,

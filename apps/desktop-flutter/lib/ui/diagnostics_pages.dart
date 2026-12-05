@@ -64,10 +64,11 @@ import 'toast.dart';
 ///
 /// 分类只影响**显示**：切换分类不写 `settings.json`，不进 `AppState`。
 ///
-/// 六个类别按**用途**划分，不再有「高级设置」这类兜底页（它原先的 19 个控件
+/// 七个类别按**用途**划分，不再有「高级设置」这类兜底页（它原先的 19 个控件
 /// 把站点、网络、工具与隐私混在一个入口下面，播放参数要三级才到）：
 /// 偏好 = 外观与日常；播放 = 看片时的行为；弹幕 = 显示参数与弹幕库；
-/// 站点与内容 = 源与搜索；连接与服务 = 外部账号与出站请求；维护 = 本机运行与排查。
+/// 去广告 = 播放过滤及规则；站点与内容 = 源与搜索；
+/// 连接与服务 = 外部账号与出站请求；维护 = 本机运行与排查。
 /// 于是任意设置**最多两级可达**。
 ///
 /// 「弹幕」为什么单独成类：它原先只有「播放 → 弹幕源」一行，管的是地址；
@@ -77,6 +78,7 @@ const List<SettingsCategory> kSettingsCategories = [
   SettingsCategory(SettingsCategory.preferences, '偏好', Icons.tune_outlined),
   SettingsCategory(SettingsCategory.playback, '播放', Icons.play_circle_outline),
   SettingsCategory(SettingsCategory.danmaku, '弹幕', Icons.comment_outlined),
+  SettingsCategory(SettingsCategory.adBlock, '去广告', Icons.shield_outlined),
   SettingsCategory(SettingsCategory.sites, '站点与内容', Icons.public_outlined),
   SettingsCategory(SettingsCategory.connections, '连接与服务', Icons.hub_outlined),
   SettingsCategory(SettingsCategory.maintenance, '维护', Icons.build_outlined),
@@ -89,6 +91,7 @@ class SettingsCategory {
   static const String preferences = 'preferences';
   static const String playback = 'playback';
   static const String danmaku = 'danmaku';
+  static const String adBlock = 'ad-block';
   static const String sites = 'sites';
   static const String connections = 'connections';
   static const String maintenance = 'maintenance';
@@ -485,24 +488,6 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
           onTap: () => _push(context, PanCheckPage(state: state)),
         ),
         _switch(
-          key: const ValueKey('settings-ad-block'),
-          icon: Icons.block,
-          title: '启用配置中的广告规则',
-          subtitle:
-              '${state.config?.ads.length ?? 0} 个广告主机 · '
-              '${state.config?.hlsRules.length ?? 0} 条 HLS 规则；规则为空时无效果',
-          value: state.adBlockEnabled,
-          onChanged: state.setAdBlockEnabled,
-        ),
-        SettingsNavRow(
-          key: const ValueKey('settings-ad-block-open'),
-          icon: Icons.shield_outlined,
-          title: '去广告',
-          subtitleKey: const ValueKey('settings-ad-block-summary'),
-          subtitle: _adBlockSummary(state),
-          onTap: () => _push(context, AdBlockPage(state: state)),
-        ),
-        _switch(
           key: const ValueKey('settings-parse-failover'),
           icon: Icons.swap_calls,
           title: '解析接口失败时尝试其他接口',
@@ -732,6 +717,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
       SettingsCategory.preferences: preferences,
       SettingsCategory.playback: playback,
       SettingsCategory.danmaku: danmaku,
+      SettingsCategory.adBlock: () => AdBlockSettings(state: state),
       SettingsCategory.sites: sites,
       SettingsCategory.connections: connections,
       SettingsCategory.maintenance: maintenance,
@@ -839,15 +825,6 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
   }
 
   String _onOff(bool value) => value ? '开' : '关';
-
-  /// 「去广告」一行的摘要：只写用户要判断的两件事——开没开、有没有规则。
-  String _adBlockSummary(AppState state) {
-    if (!state.adBlockEnabled) return '已关闭';
-    final library = state.adRuleLibrary;
-    final enabled = library.entries.where((entry) => entry.enabled).length;
-    return '规则 ${library.entries.length} 组（$enabled 启用）'
-        '${state.adBlockHeuristicEnabled ? ' · 启发式开' : ''}';
-  }
 
   /// 直播回退开关的一句话摘要（副标题用）。
   String _liveSummary() {

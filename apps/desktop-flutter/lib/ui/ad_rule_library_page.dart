@@ -15,6 +15,8 @@ import 'package:flutter/services.dart';
 
 import '../core/ad_rule_library.dart';
 import '../core/ad_rules.dart';
+import '../core/imported_ad_rule_candidates.dart';
+import 'imported_ad_rule_candidates_dialog.dart';
 import 'common.dart';
 import 'settings_layout.dart';
 import 'tokens.dart';
@@ -39,10 +41,12 @@ class AdRuleLibraryPage extends StatefulWidget {
   const AdRuleLibraryPage({
     super.key,
     required this.store,
+    this.candidateStore,
     this.effectiveRules,
   });
 
   final AdRuleLibraryStore store;
+  final ImportedAdRuleCandidateStore? candidateStore;
 
   /// 预览用的「当前生效规则」来源。
   ///
@@ -59,6 +63,120 @@ class _AdRuleLibraryPageState extends State<AdRuleLibraryPage> {
 
   /// 最近一次「备份原文件并重新开始」的备份路径；展示出来让人能找回原文。
   String? _backupPath;
+  bool _batchMode = false;
+  final Set<String> _selectedIds = {};
+
+  void _setBatchMode(bool active) => setState(() {
+    _batchMode = active;
+    _selectedIds.clear();
+  });
+
+  void _setBatchEnabled(bool enabled) {
+    if (_selectedIds.isEmpty) return;
+    final count = _selectedIds.length;
+    if (!_store.setEnabledAll(_selectedIds, enabled)) {
+      _toast('批量操作失败，规则库未改动，请检查文件权限后重试。');
+      return;
+    }
+    setState(() {});
+    _toast('已${enabled ? '启用' : '停用'} $count 个规则集');
+  }
+
+  Future<void> _deleteSelected() async {
+    if (_selectedIds.isEmpty) return;
+    final ids = Set<String>.of(_selectedIds);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('批量删除规则集？'),
+        content: Text('将删除选中的 ${ids.length} 个规则集，此操作无法撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('ad-rule-batch-confirm-delete'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    if (!_store.removeAll(ids)) {
+      _toast('批量删除失败，规则库未改动，请检查文件权限后重试。');
+      return;
+    }
+    setState(() {
+      _selectedIds.removeAll(ids);
+      if (_store.entries.isEmpty) _batchMode = false;
+    });
+    _toast('已删除 ${ids.length} 个规则集');
+  }
+
+  Widget _batchActions(List<AdRuleEntry> entries, bool locked) {
+    final allSelected = entries.every(
+      (entry) => _selectedIds.contains(entry.id),
+    );
+    final canAct = !locked && _selectedIds.isNotEmpty;
+    return SettingsActions(
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Checkbox(
+              key: const ValueKey('ad-rule-batch-select-all'),
+              tristate: true,
+              value: _selectedIds.isEmpty ? false : (allSelected ? true : null),
+              semanticLabel: allSelected ? '取消全选' : '全选',
+              onChanged: locked
+                  ? null
+                  : (_) => setState(() {
+                      _selectedIds.clear();
+                      if (!allSelected) {
+                        _selectedIds.addAll(entries.map((entry) => entry.id));
+                      }
+                    }),
+            ),
+            Text(allSelected ? '取消全选' : '全选'),
+            const SizedBox(width: AppSpace.sm),
+            Text('已选 ${_selectedIds.length} / ${entries.length}'),
+          ],
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('ad-rule-batch-enable'),
+          onPressed: canAct ? () => _setBatchEnabled(true) : null,
+          icon: const Icon(Icons.check_circle_outline),
+          label: const Text('批量启用'),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('ad-rule-batch-disable'),
+          onPressed: canAct ? () => _setBatchEnabled(false) : null,
+          icon: const Icon(Icons.block_outlined),
+          label: const Text('批量停用'),
+        ),
+        OutlinedButton.icon(
+          key: const ValueKey('ad-rule-batch-delete'),
+          onPressed: canAct ? _deleteSelected : null,
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.error,
+          ),
+          icon: const Icon(Icons.delete_outline),
+          label: const Text('批量删除'),
+        ),
+        TextButton(
+          key: const ValueKey('ad-rule-batch-exit'),
+          onPressed: () => _setBatchMode(false),
+          child: const Text('完成'),
+        ),
+      ],
+    );
+  }
 
   /// 是否接入了「播放期生效规则」解析器。
   ///
@@ -175,6 +293,17 @@ class _AdRuleLibraryPageState extends State<AdRuleLibraryPage> {
     setState(() {});
   }
 
+  Future<void> _reviewCandidates() async {
+    final candidates = widget.candidateStore;
+    if (candidates == null) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) =>
+          ImportedAdRuleCandidatesDialog(store: candidates, library: _store),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _export() async {
     final text = _store.exportJson();
     await Clipboard.setData(ClipboardData(text: text));
@@ -205,7 +334,14 @@ class _AdRuleLibraryPageState extends State<AdRuleLibraryPage> {
     final enabledCount = entries.where((entry) => entry.enabled).length;
     return Scaffold(
       key: const ValueKey<String>('ad-rule-library-page'),
-      appBar: AppBar(title: const Text('本地广告规则库')),
+      appBar: AppBar(
+        title: const Text('本地广告规则库'),
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        forceMaterialTransparency: true,
+      ),
       body: ListView(
         padding: formPagePadding(context),
         children: [
@@ -252,30 +388,52 @@ class _AdRuleLibraryPageState extends State<AdRuleLibraryPage> {
                 ? null
                 : '共 $entriesCount 条，其中启用 $enabledCount 条。',
             children: [
-              SettingsActions(
-                children: [
-                  FilledButton.icon(
-                    onPressed: locked ? null : _addEntry,
-                    icon: const Icon(Icons.add),
-                    label: const Text('新增规则集'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: locked ? null : _import,
-                    icon: const Icon(Icons.file_download_outlined),
-                    label: const Text('导入 JSON'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _export,
-                    icon: const Icon(Icons.copy_all_outlined),
-                    label: const Text('导出到剪贴板'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _preview,
-                    icon: const Icon(Icons.play_circle_outline),
-                    label: const Text('样本预览'),
-                  ),
-                ],
-              ),
+              if (_batchMode)
+                _batchActions(entries, locked)
+              else
+                SettingsActions(
+                  children: [
+                    FilledButton.icon(
+                      onPressed: locked ? null : _addEntry,
+                      icon: const Icon(Icons.add),
+                      label: const Text('新增规则集'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: locked ? null : _import,
+                      icon: const Icon(Icons.file_download_outlined),
+                      label: const Text('导入 JSON'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _export,
+                      icon: const Icon(Icons.copy_all_outlined),
+                      label: const Text('导出到剪贴板'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _preview,
+                      icon: const Icon(Icons.play_circle_outline),
+                      label: const Text('样本预览'),
+                    ),
+                    if (widget.candidateStore case final candidates?)
+                      OutlinedButton.icon(
+                        key: const ValueKey('ad-rule-candidates-open'),
+                        onPressed: _reviewCandidates,
+                        icon: Icon(
+                          candidates.writable
+                              ? Icons.playlist_add_check_outlined
+                              : Icons.warning_amber_rounded,
+                        ),
+                        label: Text('订阅规则候选（${candidates.pending.length}）'),
+                      ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('ad-rule-batch-enter'),
+                      onPressed: locked || entries.isEmpty
+                          ? null
+                          : () => _setBatchMode(true),
+                      icon: const Icon(Icons.checklist_outlined),
+                      label: const Text('批量管理'),
+                    ),
+                  ],
+                ),
               const SizedBox(height: AppSpace.lg),
               if (entries.isEmpty)
                 const EmptyState(
@@ -288,6 +446,16 @@ class _AdRuleLibraryPageState extends State<AdRuleLibraryPage> {
                   _EntryTile(
                     entry: entry,
                     locked: locked,
+                    selected: _batchMode
+                        ? _selectedIds.contains(entry.id)
+                        : null,
+                    onSelect: (selected) => setState(() {
+                      if (selected) {
+                        _selectedIds.add(entry.id);
+                      } else {
+                        _selectedIds.remove(entry.id);
+                      }
+                    }),
                     onToggle: (value) => _toggle(entry, value),
                     onEdit: () => _editEntry(entry),
                     onDelete: () => _deleteEntry(entry),
@@ -304,6 +472,8 @@ class _EntryTile extends StatelessWidget {
   const _EntryTile({
     required this.entry,
     required this.locked,
+    required this.selected,
+    required this.onSelect,
     required this.onToggle,
     required this.onEdit,
     required this.onDelete,
@@ -313,6 +483,8 @@ class _EntryTile extends StatelessWidget {
 
   /// 读错状态下停用一切写入控件（回调传 null，开关置灰）。
   final bool locked;
+  final bool? selected;
+  final ValueChanged<bool> onSelect;
   final ValueChanged<bool> onToggle;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
@@ -324,7 +496,7 @@ class _EntryTile extends StatelessWidget {
     final id = entry.id;
     final title = entry.name.isEmpty ? id : entry.name;
     final sourceLabel = entry.source == kAdRuleSourceImported ? '导入' : '手写';
-    return Card(
+    return SettingsGlassCard(
       key: ValueKey<String>('ad-rule-entry-$id'),
       margin: const EdgeInsets.only(bottom: AppSpace.sm),
       child: Padding(
@@ -334,11 +506,19 @@ class _EntryTile extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Switch(
-              key: ValueKey<String>('ad-rule-enabled-$id'),
-              value: entry.enabled,
-              onChanged: locked ? null : onToggle,
-            ),
+            if (selected != null)
+              Checkbox(
+                key: ValueKey<String>('ad-rule-select-$id'),
+                value: selected,
+                semanticLabel: '选择 $title',
+                onChanged: locked ? null : (value) => onSelect(value ?? false),
+              )
+            else
+              Switch(
+                key: ValueKey<String>('ad-rule-enabled-$id'),
+                value: entry.enabled,
+                onChanged: locked ? null : onToggle,
+              ),
             const SizedBox(width: AppSpace.sm),
             Expanded(
               child: Column(
@@ -363,18 +543,27 @@ class _EntryTile extends StatelessWidget {
                 ],
               ),
             ),
-            IconButton(
-              key: ValueKey<String>('ad-rule-edit-$id'),
-              tooltip: '编辑',
-              onPressed: locked ? null : onEdit,
-              icon: const Icon(Icons.edit_outlined),
-            ),
-            IconButton(
-              key: ValueKey<String>('ad-rule-delete-$id'),
-              tooltip: '删除',
-              onPressed: locked ? null : onDelete,
-              icon: const Icon(Icons.delete_outline),
-            ),
+            if (selected != null)
+              Text(
+                entry.enabled ? '已启用' : '已停用',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              )
+            else ...[
+              IconButton(
+                key: ValueKey<String>('ad-rule-edit-$id'),
+                tooltip: '编辑',
+                onPressed: locked ? null : onEdit,
+                icon: const Icon(Icons.edit_outlined),
+              ),
+              IconButton(
+                key: ValueKey<String>('ad-rule-delete-$id'),
+                tooltip: '删除',
+                onPressed: locked ? null : onDelete,
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
           ],
         ),
       ),

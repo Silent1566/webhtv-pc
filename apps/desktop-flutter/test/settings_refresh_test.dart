@@ -12,17 +12,16 @@ import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/settings_navigation.dart';
 
-// 五个分类（偏好 / 播放 / 站点与内容 / 连接与服务 / 维护）——「高级设置」整页
-// 已删除，它的行散进了这五类，所以这里按新落点逐类列出入口。
+// 「高级设置」原有入口的当前分类归属。
 const _categoryEntries = <String, List<String>>{
   'playback': ['settings-player-buttons', 'settings-osd-open'],
+  'ad-block': ['ad-block-enabled', 'ad-block-rule-library-open'],
   'sites': [
     'settings-site-health-open',
     'settings-group-rules-open',
     'settings-injected-sites-open',
     'settings-local-sources-open',
     'settings-pan-check-open',
-    'settings-ad-block',
   ],
   'connections': [
     'settings-ai-open',
