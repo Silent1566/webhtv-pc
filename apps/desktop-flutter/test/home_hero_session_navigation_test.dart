@@ -21,6 +21,23 @@ import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/home_hd_art_fixture.dart';
 
+PlaybackHistory _history(int index, {int? tmdbId, String mediaType = 'tv'}) =>
+    PlaybackHistory(
+      id: index + 1,
+      siteKey: 'site',
+      vodId: 'v$index',
+      vodName: '作品$index',
+      vodPic: 'https://fixture.example/poster$index.jpg',
+      flag: 'line',
+      episodeName: '第1集',
+      episodeId: 'entry$index',
+      positionMs: 60000,
+      durationMs: 600000,
+      updatedAt: 1000 - index,
+      tmdbId: tmdbId ?? index + 1,
+      mediaType: mediaType,
+    );
+
 class _NavigationState extends AppState {
   _NavigationState(Directory directory, this.metadata)
     : super(
@@ -37,24 +54,8 @@ class _NavigationState extends AppState {
       );
 
   final TmdbService metadata;
-  final rows = [
-    for (var index = 0; index < 13; index++)
-      PlaybackHistory(
-        id: index + 1,
-        siteKey: 'site',
-        vodId: 'v$index',
-        vodName: '作品$index',
-        vodPic: 'https://fixture.example/poster$index.jpg',
-        flag: 'line',
-        episodeName: '第1集',
-        episodeId: 'entry$index',
-        positionMs: 60000,
-        durationMs: 600000,
-        updatedAt: 1000 - index,
-        tmdbId: index + 1,
-        mediaType: 'tv',
-      ),
-  ];
+  Future<TmdbItem?> Function(PlaybackHistory)? historyMatcher;
+  final rows = [for (var index = 0; index < 13; index++) _history(index)];
 
   @override
   TmdbService get tmdbService => metadata;
@@ -70,7 +71,7 @@ class _NavigationState extends AppState {
   Future<TmdbItem?> historyTmdbItem(
     PlaybackHistory row, {
     bool Function()? isCurrent,
-  }) async => null;
+  }) async => historyMatcher?.call(row);
 
   @override
   Future<Vod?> historyVod(PlaybackHistory row) async => null;
@@ -109,6 +110,166 @@ void main() {
     metadata.close();
     directory.deleteSync(recursive: true);
   });
+
+  testWidgets('自动切到第二张后元数据重验不回第一张，下一次轮播仍正常', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Widget home() => MaterialApp(
+      theme: buildAppTheme(Brightness.dark),
+      home: Scaffold(
+        body: HomePage(
+          state: state,
+          onOpenBrowse: () {},
+          onOpenHistory: () {},
+          onOpenFollowing: () {},
+          onImportConfig: () {},
+          onSearch: (_) {},
+          heroImageLoader: loadHdHeroFixture,
+        ),
+      ),
+    );
+    await tester.pumpWidget(home());
+    await tester.pumpAndSettle();
+    final heroFinder = find.byType(HomeHero);
+    final backdropFinder = find.byType(HomeBackdrop);
+    final original = tester.widget<HomeHero>(heroFinder).items;
+    expect(original.length, 12);
+    await tester.pump(homeHeroInterval);
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(tester.widget<HomeBackdrop>(backdropFinder).index, 1);
+    expect(find.text(original[1].title).first, findsOneWidget);
+    state.homeHeroSession.invalidateMetadata();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    final after = tester.widget<HomeBackdrop>(backdropFinder);
+    expect(after.items[after.index].key, original[1].key);
+    expect(
+      find.descendant(of: heroFinder, matching: find.text(original[1].title)),
+      findsOneWidget,
+    );
+    await tester.pump(homeHeroInterval);
+    await tester.pumpAndSettle();
+    final next = tester.widget<HomeBackdrop>(backdropFinder);
+    expect(next.items[next.index].key, original[2].key);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  for (final change in [
+    (
+      name: '同类型首次补齐',
+      oldId: 0,
+      oldType: 'tv',
+      newId: 2,
+      newType: 'tv',
+      keep: true,
+    ),
+    (
+      name: '未知类型首次补齐',
+      oldId: 0,
+      oldType: '',
+      newId: 2,
+      newType: 'tv',
+      keep: true,
+    ),
+    (
+      name: '已匹配身份改为另一作品',
+      oldId: 2,
+      oldType: 'tv',
+      newId: 100,
+      newType: 'tv',
+      keep: false,
+    ),
+    (
+      name: '已声明类型发生冲突',
+      oldId: 0,
+      oldType: 'tv',
+      newId: 2,
+      newType: 'movie',
+      keep: false,
+    ),
+  ]) {
+    testWidgets('自动第二张身份更新：${change.name}', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      state.rows[1] = _history(
+        1,
+        tmdbId: change.oldId,
+        mediaType: change.oldType,
+      );
+      state.historyMatcher = (row) async => const TmdbItem(
+        tmdbId: 2,
+        mediaType: TmdbMediaType.tv,
+        title: '刮削作品1',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: state,
+              builder: (_, _) => HomePage(
+                state: state,
+                onOpenBrowse: () {},
+                onOpenHistory: () {},
+                onOpenFollowing: () {},
+                onImportConfig: () {},
+                onSearch: (_) {},
+                heroImageLoader: loadHdHeroFixture,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final heroFinder = find.byType(HomeHero);
+      final backdropFinder = find.byType(HomeBackdrop);
+      final original = tester.widget<HomeHero>(heroFinder).items;
+      expect(original, hasLength(12));
+      expect(original[1].history!.tmdbId, change.oldId);
+      await tester.pump(homeHeroInterval);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(tester.widget<HomeBackdrop>(backdropFinder).index, 1);
+      state.rows[1] = _history(
+        1,
+        tmdbId: change.newId,
+        mediaType: change.newType,
+      );
+      state.notifyListeners();
+      await tester.pump(const Duration(seconds: 1));
+      final pending = tester.widget<HomeBackdrop>(backdropFinder);
+      expect(
+        pending.items[pending.index].key == original[1].key,
+        change.keep,
+        reason: '首次匹配保留当前作品，真正改绑或类型冲突不能沿用旧身份的画面',
+      );
+      await tester.pumpAndSettle();
+      final completed = tester.widget<HomeBackdrop>(backdropFinder);
+      expect(
+        completed.items[completed.index].key == original[1].key,
+        change.keep,
+      );
+      if (change.keep) {
+        final current = completed.items[completed.index];
+        expect(current.history!.tmdbId, change.newId);
+        expect(current.history!.mediaType, change.newType);
+        expect(
+          find.descendant(of: heroFinder, matching: find.text(current.title)),
+          findsOneWidget,
+        );
+        await tester.pump(homeHeroInterval);
+        await tester.pumpAndSettle();
+        final next = tester.widget<HomeBackdrop>(backdropFinder);
+        expect(
+          next.items[next.index].key,
+          original[2].key,
+          reason: '保持当前位置不能停止后续自动轮播',
+        );
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('同次运行切走再返回立即恢复12张和第8张，下一张从第9张继续', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);

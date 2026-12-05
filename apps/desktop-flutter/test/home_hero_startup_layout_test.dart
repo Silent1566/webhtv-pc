@@ -13,6 +13,7 @@ import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/home_hero_art.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_route.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/storage.dart';
@@ -34,6 +35,15 @@ class _StartupState extends AppState {
     'config':dir.path,'data':dir.path,'cache':dir.path,'state':dir.path,
   }),log:MemoryOnlyLogService());
   final TmdbService metadata;
+  TmdbConfig? imageConfig;
+  @override TmdbConfig get tmdbConfig=>imageConfig ?? super.tmdbConfig;
+  void useImageRoute(String route) {
+    imageConfig=tmdbConfig.copyWith(
+      imageBase:tmdbImageBaseOf(route,'w342'),
+      backdropBase:tmdbImageBaseOf(route,tmdbDefaultBackdropSize),
+    );
+    notifyListeners();
+  }
   @override bool get externalMetaEnabled=>false;
   @override TmdbService get tmdbService=>metadata;
   @override List<PlaybackHistory> recentHistory({int limit=100,String? sourceKey})=>const[
@@ -76,7 +86,7 @@ void main(){
     delayed=Completer<HomeHeroArtEvidence?>.sync();
     imageLoaderCompleted=Completer<void>();
     imageLoadStarted=false;
-    metadata=TmdbService(config:()=>const TmdbConfig(apiKey:'fixture',
+    metadata=TmdbService(config:()=>state.imageConfig?.copyWith(apiKey:'fixture') ?? const TmdbConfig(apiKey:'fixture',
       imageBase:'https://fixture.example/posters',backdropBase:'https://fixture.example/backdrops'),client:MockClient((_)async=>http.Response(
       jsonEncode({'id':42,'name':'启动剧集','poster_path':'/poster.jpg',
         'backdrop_path':'/startup-backdrop.jpg','overview':'启动剧情','first_air_date':'2026-01-01'}),
@@ -111,7 +121,7 @@ void main(){
       ImageConfiguration.empty,
     );
     await tester.pumpWidget(MaterialApp(theme:buildAppTheme(Brightness.dark),
-      home:Scaffold(body:RepaintBoundary(key:_captureRoot,child:HomePage(state:state,onOpenBrowse:(){},onOpenHistory:(){},
+      home:Scaffold(body:RepaintBoundary(key:_captureRoot,child:ListenableBuilder(listenable:state,builder:(_,_)=>HomePage(state:state,onOpenBrowse:(){},onOpenHistory:(){},
         onOpenFollowing:(){},onImportConfig:(){},onSearch:(_){},
         heroImageLoader:(provider,configuration){
           imageLoadStarted=true;
@@ -120,7 +130,7 @@ void main(){
           return result;
         });
         },
-      )))));
+      ))))));
     if(settle) {
       await tester.pumpAndSettle();
       await restored(tester);
@@ -168,7 +178,13 @@ void main(){
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('重启离线时首帧同高占位，异步本地宽图不等网络也不退回轨道', (tester)async{
+  Future<void> cachedHeroHandoff(
+    WidgetTester tester, {
+    bool verified = false,
+    bool sameImage = false,
+    bool reroute = false,
+  }) async {
+    if (reroute) state.useImageRoute(tmdbImageAutoCandidates.first);
     // 与生产scope相同，但不调用任何页面私有方法：这个摘要只绑定当前来源/字段/header。
     final scope=sha256.convert(utf8.encode(jsonEncode([
       state.activeSourceKey,state.metaPipeline.toJson(),state.externalMetaEnabled,
@@ -176,10 +192,14 @@ void main(){
       state.tmdbConfig.enabled,state.tmdbConfig.imageBase,state.tmdbConfig.backdropBase,
       state.tmdbConfig.enabledSites,state.tmdbConfig.disabledSites,state.tmdbConfig.allowedSites,
     ]))).toString();
-    const url='https://fixture.example/saved-startup-backdrop.jpg';
+    final url = reroute
+        ? '${state.tmdbConfig.backdropBase}/startup-backdrop.jpg'
+        : sameImage
+        ? 'https://fixture.example/backdrops/startup-backdrop.jpg'
+        : 'https://fixture.example/saved-startup-backdrop.jpg';
     await tester.runAsync(() async {
-    await loadHdHeroFixture(const NetworkImage(url),ImageConfiguration.empty);
-    final stream=const NetworkImage(url).resolve(ImageConfiguration.empty);
+    await loadHdHeroFixture(NetworkImage(url),ImageConfiguration.empty);
+    final stream=NetworkImage(url).resolve(ImageConfiguration.empty);
     final imageReady=Completer<ImageInfo>();
     late ImageStreamListener listener;
     listener=ImageStreamListener((info,_){if(!imageReady.isCompleted)imageReady.complete(info);});
@@ -251,18 +271,72 @@ void main(){
     final rendered=tester.widget<RawImage>(rawImage.first);
     expect(rendered.image,isNotNull,reason:'离线真实本地像素必须已经交给背景组件');
     expect(rendered.image!.width,1920);
-    expect(tester.widget<Image>(bgImage).image,isA<FileImage>());
-    await captureStartup(tester,'offline-cached-first-frame');
+    final displayedProvider = tester.widget<Image>(bgImage).image;
+    final displayedElement = tester.element(bgImage);
+    expect(displayedProvider,isA<FileImage>());
+    if (!verified && !reroute) await captureStartup(tester,'offline-cached-first-frame');
+    if (reroute) {
+      for (final route in tmdbImageAutoCandidates.skip(1)) {
+        state.useImageRoute(route);
+        await tester.pump();
+        expect(find.byType(HomeHero),findsOneWidget);
+        expect(placeholder,findsNothing,reason:'自动换线不能重新显示正在准备精选推荐');
+        expect(tester.widget<Image>(bgImage).image,displayedProvider);
+        expect(tester.element(bgImage),same(displayedElement));
+        expect(tester.widget<RawImage>(rawImage.first).image,isNotNull);
+        expect(tester.getTopLeft(rail()).dy,placeholderRailY);
+        await tester.pumpAndSettle();
+        expect(find.byType(HomeHero),findsOneWidget);
+        expect(placeholder,findsNothing);
+      }
+      expect(state.log.entries.where((entry)=>entry.scope=='home' &&
+        entry.message.contains('event=cache_restore')).length,1);
+    }
     await tester.pumpAndSettle();
     final before=tester.getTopLeft(rail()).dy;
-    delayed.complete(null);
+    if (sameImage) {
+      // Qualification can outlive a decoded network frame under cache pressure.
+      cachedImage.evict(const NetworkImage(
+        'https://fixture.example/backdrops/startup-backdrop.jpg',
+      ));
+    }
+    delayed.complete(verified
+        ? const HomeHeroArtEvidence(width: 1920, height: 1080)
+        : null);
     await tester.runAsync(() => imageLoaderCompleted.future.timeout(const Duration(seconds:5)));
     await tester.pump();
     await tester.pumpAndSettle();
-    expect(tester.widget<HomeHero>(find.byType(HomeHero)).items.single.title,'上次缓存的剧集');
+    expect(find.byType(HomeHero), findsOneWidget,
+        reason: '已显示的本地宽图不能因后台同图验证而退回加载占位');
+    expect(placeholder, findsNothing);
+    final refreshed = tester.widget<HomeHero>(find.byType(HomeHero));
+    expect(refreshed.items.single.backdrop,
+        verified && !sameImage
+            ? 'https://fixture.example/backdrops/startup-backdrop.jpg'
+            : hero.items.single.backdrop,
+        reason: '同图保留已显示的本地宽图，只有来源不同才替换');
+    expect(refreshed.items.single.title,
+        verified ? '启动剧集' : '上次缓存的剧集',
+        reason: '后台元数据仍能更新，不能为避免图片闪烁而冻结文案');
     expect(tester.getTopLeft(rail()).dy,before);
+    if (!verified || sameImage) {
+      expect(tester.widget<Image>(bgImage).image, displayedProvider);
+      expect(tester.element(bgImage), same(displayedElement),
+          reason: '同图交接不应重新挂载已经显示的图像');
+      expect(tester.widget<RawImage>(rawImage.first).image, isNotNull,
+          reason: '验证完成后真实本地图像帧仍保持可见');
+    }
     await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }
+
+  testWidgets('重启离线时首帧同高占位，异步本地宽图不等网络也不退回轨道',
+      cachedHeroHandoff);
+  testWidgets('本地宽图已经显示后，自动线路连续切换不清空图帧或退回启动占位',
+      (tester) => cachedHeroHandoff(tester, reroute: true, verified: true, sameImage: true));
+  testWidgets('缓存宽图已显示后，同图后台验证成功不能重新加载或回退占位',
+      (tester) => cachedHeroHandoff(tester, verified: true, sameImage: true));
+  testWidgets('缓存宽图已显示后，不同来源的已验证宽图仍可更新',
+      (tester) => cachedHeroHandoff(tester, verified: true));
 
   testWidgets('页面显示成功后自动保存图片本体，不只测试手工预置快照', (tester)async{
     final cacheDir=Directory('${dir.path}/home-hero-startup-v1')..createSync(recursive:true);
