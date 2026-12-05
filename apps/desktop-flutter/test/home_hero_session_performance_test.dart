@@ -15,6 +15,7 @@ import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_route.dart';
 import 'package:webhtv_pc/core/tmdb_home_recommendation.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -53,6 +54,8 @@ class _State extends AppState {
   final TmdbService metadata;
   bool maximal = false;
   bool richRecommendations = false;
+  TmdbConfig? effectiveImageConfig;
+  TmdbConfig? storedImageConfig;
   int historyVodReads = 0;
   int followingVodReads = 0;
   Future<TmdbItem?> Function(PlaybackHistory, bool Function()?)? historyMatcher;
@@ -108,7 +111,12 @@ class _State extends AppState {
 
   @override
   TmdbConfig get tmdbConfig =>
-      maximal ? const TmdbConfig(apiKey: 'fixture-home-key') : metadata.config;
+      effectiveImageConfig ??
+      (maximal
+          ? const TmdbConfig(apiKey: 'fixture-home-key')
+          : metadata.config);
+  @override
+  TmdbConfig get tmdbUserConfig => storedImageConfig ?? tmdbConfig;
   @override
   DetailRecommendationDependencies get recommendationDependencies =>
       dependencies;
@@ -275,7 +283,7 @@ void main() {
     await tester.pump();
   }
 
-  String scope() => sha256
+  String scope({bool automatic = false}) => sha256
       .convert(
         utf8.encode(
           jsonEncode([
@@ -285,8 +293,8 @@ void main() {
             state.metaOverrides.toJson(),
             state.liveSiteKeywords,
             state.tmdbConfig.enabled,
-            state.tmdbConfig.imageBase,
-            state.tmdbConfig.backdropBase,
+            automatic ? tmdbAutoRoute : state.tmdbConfig.imageBase,
+            automatic ? tmdbAutoRoute : state.tmdbConfig.backdropBase,
             state.tmdbConfig.enabledSites,
             state.tmdbConfig.disabledSites,
             state.tmdbConfig.allowedSites,
@@ -294,7 +302,7 @@ void main() {
         ),
       )
       .toString();
-  Future<void> seed(WidgetTester tester) async {
+  Future<void> seed(WidgetTester tester, {bool automatic = false}) async {
     await tester.runAsync(() async {
       final recorder = ui.PictureRecorder();
       ui.Canvas(recorder)
@@ -310,8 +318,10 @@ void main() {
         title: 'offline',
         bytes: Uint8List.sublistView(bytes!),
       );
-      await HomeHeroStartupCache(directory: dir).save(scope(), [entry]);
-      await HomeHeroStartupCache.session(directory: dir).save(scope(), [entry]);
+      await HomeHeroStartupCache(directory: dir)
+          .save(scope(automatic: automatic), [entry]);
+      await HomeHeroStartupCache.session(directory: dir)
+          .save(scope(automatic: automatic), [entry]);
       image.dispose();
       picture.dispose();
     });
@@ -445,6 +455,106 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  Future<void> restoreCache(WidgetTester tester) async {
+    final before = events('cache_restore');
+    await tester.runAsync(() async => session.project(headerRules: const []));
+    final deadline = Stopwatch()..start();
+    while (events('cache_restore') == before &&
+        deadline.elapsed < const Duration(seconds: 5)) {
+      await tester.runAsync(() => Future<void>(() {}));
+      await tester.pump();
+    }
+    expect(events('cache_restore'), before + 1);
+    await tester.pumpAndSettle();
+  }
+
+  for (final legacyCache in [true, false]) {
+    testWidgets(
+      'automatic image route changes keep restored heroes and avoid reloads (legacy=$legacyCache)',
+      (tester) async {
+        state.storedImageConfig = state.tmdbConfig.copyWith(
+          imageBase: tmdbAutoRoute,
+          backdropBase: tmdbAutoRoute,
+        );
+        void useRoute(String route) {
+          state.effectiveImageConfig = state.tmdbConfig.copyWith(
+            imageBase: tmdbImageBaseOf(route, 'w342'),
+            backdropBase: tmdbImageBaseOf(route, tmdbDefaultBackdropSize),
+          );
+        }
+
+        useRoute(tmdbImageAutoCandidates.first);
+        await seed(tester, automatic: !legacyCache);
+        useRoute(tmdbImageAutoCandidates.last);
+        await restoreCache(tester);
+        final displayed = session
+            .project(headerRules: const [])
+            .heroItems
+            .single;
+        expect(displayed.title, 'offline');
+        var scans = events('scan_start');
+        var checksBefore = checks.length;
+        for (final route in tmdbImageAutoCandidates) {
+          useRoute(route);
+          final projection = session.project(headerRules: const []);
+          expect(
+            projection.heroItems,
+            hasLength(1),
+            reason:
+                'automatic transport changes must not clear displayed heroes',
+          );
+          expect(projection.heroItems.single.backdrop, displayed.backdrop);
+          await readBarrier(tester);
+          expect(
+            events('cache_restore'),
+            1,
+            reason: 'a CDN switch must not restart disk restoration',
+          );
+          await tester.pumpAndSettle();
+          expect(
+            events('scan_start'),
+            greaterThan(scans),
+            reason:
+                'unavailable network artwork must retry after a route change',
+          );
+          expect(checks.length, greaterThan(checksBefore));
+          checksBefore = checks.length;
+          scans = events('scan_start');
+        }
+        state.source = 'b';
+        final changedSource = await tester.runAsync(
+          () async => session.project(headerRules: const []),
+        );
+        expect(
+          changedSource!.heroItems,
+          isEmpty,
+          reason: 'a real source change must still reject the old scope',
+        );
+        await readBarrier(tester);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets('manual image configuration still invalidates restored heroes', (
+    tester,
+  ) async {
+    await seed(tester);
+    await restoreCache(tester);
+    expect(session.project(headerRules: const []).heroItems, hasLength(1));
+    state.effectiveImageConfig = state.tmdbConfig.copyWith(
+      imageBase: 'https://manual.example/w342',
+      backdropBase: 'https://manual.example/w1280',
+    );
+    state.storedImageConfig = state.effectiveImageConfig;
+    final projection = await tester.runAsync(
+      () async => session.project(headerRules: const []),
+    );
+    expect(projection!.heroItems, isEmpty);
+    await readBarrier(tester);
+    expect(events('cache_restore'), 2);
+  });
 
   testWidgets('a covered Home hero stops its in-flight candidate scan', (
     tester,

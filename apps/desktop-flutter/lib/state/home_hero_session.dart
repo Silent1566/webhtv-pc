@@ -33,7 +33,9 @@ import '../core/meta_source.dart';
 import '../core/protocol.dart' show HeaderRule;
 import '../core/push_parser.dart';
 import '../core/skip_segments.dart';
+import '../core/tmdb_config.dart' show tmdbDefaultBackdropSize, tmdbImageBaseOf;
 import '../core/tmdb_identity.dart';
+import '../core/tmdb_route.dart';
 import '../services/home_art_service.dart';
 import '../services/home_hero_startup_cache.dart';
 import '../services/recommendation_feedback_store.dart';
@@ -207,6 +209,7 @@ class HomeHeroSession extends ChangeNotifier {
   bool _listeningFeedback = false;
   bool _recommendationsStarted = false;
   String _contextKey = '';
+  String _imageRouteKey = '';
   String _recommendationRequestKey = '';
   int _recommendationGeneration = 0;
   DateTime? _recommendationFinishedAt;
@@ -1322,7 +1325,20 @@ class HomeHeroSession extends ChangeNotifier {
     return HomeFeed(hero: hero, rails: withRecommendations.rails);
   }
 
-  String _startupScopeFor(List<HeaderRule> rules) {
+  String _startupScopeFor(List<HeaderRule> rules, {String? legacyImageRoute}) {
+    final config = _state.tmdbConfig;
+    final autoImage = tmdbIsAutoRoute(_state.tmdbUserConfig.imageBase);
+    final imageBase = legacyImageRoute != null
+        ? tmdbImageBaseOf(legacyImageRoute, 'w342')
+        : autoImage
+        ? tmdbAutoRoute
+        : config.imageBase;
+    final backdropBase = legacyImageRoute != null
+        ? tmdbImageBaseOf(legacyImageRoute, tmdbDefaultBackdropSize)
+        : autoImage
+        ? tmdbAutoRoute
+        : config.backdropBase;
+    // 自动线路是传输状态，不是内容配置；换 CDN 不能清空已显示的推荐。
     // 只落盘摘要，不把API密钥、cookie或配置地址写进快照索引。
     return sha256
         .convert(
@@ -1334,8 +1350,8 @@ class HomeHeroSession extends ChangeNotifier {
               _state.metaOverrides.toJson(),
               _state.liveSiteKeywords,
               _state.tmdbConfig.enabled,
-              _state.tmdbConfig.imageBase,
-              _state.tmdbConfig.backdropBase,
+              imageBase,
+              backdropBase,
               _state.tmdbConfig.enabledSites,
               _state.tmdbConfig.disabledSites,
               _state.tmdbConfig.allowedSites,
@@ -1347,7 +1363,8 @@ class HomeHeroSession extends ChangeNotifier {
         .toString();
   }
 
-  void _restoreStartup(String scope) {
+  void _restoreStartup(List<HeaderRule> rules) {
+    final scope = _startupScopeFor(rules);
     if (_startupScope == scope && !_startupRestoreRetry) return;
     if (_startupScope != scope) {
       _startupEncoder.clear();
@@ -1363,11 +1380,27 @@ class HomeHeroSession extends ChangeNotifier {
     _startupSaveKey = '';
     _sessionSaveKey = '';
     final restoreClock = Stopwatch()..start();
+    final legacyScopes = tmdbIsAutoRoute(_state.tmdbUserConfig.imageBase)
+        ? [
+            for (final route in tmdbImageAutoCandidates)
+              _startupScopeFor(rules, legacyImageRoute: route),
+          ]
+        : const <String>[];
+    Future<List<CachedHomeHero>> readCache(HomeHeroStartupCache cache) async {
+      for (final candidateScope in [scope, ...legacyScopes]) {
+        final snapshots = await cache.readAsync(candidateScope);
+        if (_disposed || generation != _startupRestoreGeneration) {
+          return const [];
+        }
+        if (snapshots.isNotEmpty) return snapshots;
+      }
+      return const [];
+    }
+
     unawaited(
-      Future.wait([
-        _startupCache.readAsync(scope),
-        _sessionCache.readAsync(scope),
-      ]).then((snapshots) {
+      Future.wait([readCache(_startupCache), readCache(_sessionCache)]).then((
+        snapshots,
+      ) {
         if (_disposed || generation != _startupRestoreGeneration) return;
         _startupRestorePending = false;
         _startupSnapshots = snapshots[0];
@@ -1423,15 +1456,21 @@ class HomeHeroSession extends ChangeNotifier {
       final fresh =
           (_preferLocalArt ? _localArtFor(raw) : null) ??
           _heroQualified[raw.key];
+      // 同图验证不切回网络，避免已解码的本地宽图重新进入加载态。
+      final cachedArt = Uri.file(snapshot.filePath).toString();
       add(
         fresh != null
-            ? _withArt(raw).copyWith(backdrop: fresh)
+            ? _withArt(raw).copyWith(
+                backdrop: _sameHeroImage(fresh, snapshot.sourceUrl)
+                    ? cachedArt
+                    : fresh,
+              )
             : raw.copyWith(
                 title: snapshot.title,
                 subtitle: snapshot.subtitle,
                 overview: snapshot.overview,
                 tags: snapshot.tags,
-                backdrop: Uri.file(snapshot.filePath).toString(),
+                backdrop: cachedArt,
               ),
       );
     }
@@ -1440,7 +1479,7 @@ class HomeHeroSession extends ChangeNotifier {
       final raw = byKey[old.key];
       if (raw == null ||
           _failedStartupKeys.contains(old.key) ||
-          _startupBindingKey(old) != _startupBindingKey(raw)) {
+          !_sameDisplayedHeroBinding(old, raw)) {
         continue;
       }
       final fresh =
@@ -1490,11 +1529,42 @@ class HomeHeroSession extends ChangeNotifier {
     return displayed;
   }
 
-  /// 磁盘副本只认「同一个作品绑定键 + 同一个图地址」，否则宁可回网络。
+  bool _sameDisplayedHeroBinding(HomeItem old, HomeItem current) {
+    if (_startupBindingKey(old) == _startupBindingKey(current)) return true;
+    final before = old.history;
+    final after = current.history;
+    // 首次匹配只是补齐同一播放记录的身份，复查期间仍沿用已显示的画面。
+    return old.key == current.key &&
+        before != null &&
+        after != null &&
+        before.tmdbId <= 0 &&
+        after.tmdbId > 0 &&
+        (before.mediaType.isEmpty || before.mediaType == after.mediaType);
+  }
+
+  bool _sameHeroImage(String? a, String b) {
+    if (a == null) return false;
+    if (a == b) return true;
+    String imageKey(String url) {
+      for (final route in tmdbImageAutoCandidates) {
+        final prefix = '$route/t/p/';
+        if (url.startsWith(prefix)) {
+          return 'tmdb:${url.substring(prefix.length)}';
+        }
+      }
+      return url;
+    }
+
+    return imageKey(a) == imageKey(b);
+  }
+
+  /// 同一作品、尺寸和图片可跨内置 CDN 复用磁盘副本，真正换图仍走网络。
   String? _localArtFor(HomeItem item) {
     final snapshot = _sessionByBinding[_startupBindingKey(item)];
     if (snapshot == null) return null;
-    if (snapshot.sourceUrl != _heroQualified[item.key]) return null;
+    if (!_sameHeroImage(_heroQualified[item.key], snapshot.sourceUrl)) {
+      return null;
+    }
     if (!File(snapshot.filePath).existsSync()) return null;
     return Uri.file(snapshot.filePath).toString();
   }
@@ -1570,8 +1640,14 @@ class HomeHeroSession extends ChangeNotifier {
         _sessionByBinding = {
           for (final snapshot in snapshots) snapshot.key: snapshot,
         };
-        if (saved.length != picks.length || saved.any((candidate) =>
-            !(_sessionByBinding[candidate.key]?.matchesMetadata(candidate) ?? false))) {
+        if (saved.length != picks.length ||
+            saved.any(
+              (candidate) =>
+                  !(_sessionByBinding[candidate.key]?.matchesMetadata(
+                        candidate,
+                      ) ??
+                      false),
+            )) {
           _sessionSaveKey = '';
         }
         _state.log.info(
@@ -1676,7 +1752,7 @@ class HomeHeroSession extends ChangeNotifier {
   void _ensureHdHero(List<HomeItem> candidates, List<HeaderRule> rules) {
     if (!_pageVisible) return;
     final state = _state;
-    _restoreStartup(_startupScopeFor(rules));
+    _restoreStartup(rules);
     final scope = jsonEncode([_startupScope, state.tmdbConfigRevision]);
     final signatures = <String, String>{
       for (final item in candidates)
@@ -1861,8 +1937,17 @@ class HomeHeroSession extends ChangeNotifier {
           ),
         )
         .toString();
-    if (_contextKey == key) return;
+    final config = _state.tmdbConfig;
+    final imageRouteKey = jsonEncode([config.imageBase, config.backdropBase]);
+    if (_contextKey == key) {
+      if (_imageRouteKey != imageRouteKey) {
+        _imageRouteKey = imageRouteKey;
+        _resetImageMetadata();
+      }
+      return;
+    }
     _contextKey = key;
+    _imageRouteKey = imageRouteKey;
     _recommendationGeneration++;
     _resetRecommendationPaging();
     _recommendationsStarted = false;
@@ -1879,6 +1964,12 @@ class HomeHeroSession extends ChangeNotifier {
     _air?.dispose();
     _air = null;
     _airTimes = const [];
+    _resetImageMetadata();
+  }
+
+  // 只刷新图片解析和资格；线路变化不撤掉已有内容、分页或本地快照。
+  void _resetImageMetadata() {
+    _railMetaPending.clear();
     _resumeMetaGeneration++;
     _followingMetaGeneration++;
     _recommendationMetaGeneration++;
@@ -1889,6 +1980,7 @@ class HomeHeroSession extends ChangeNotifier {
     _followingMeta.clear();
     _art.clear();
     _heroCandidateMeta.clear();
+    _heroScanKey = '';
     _heroScanScope = '';
     _metaCheckedAt = _clock();
   }
