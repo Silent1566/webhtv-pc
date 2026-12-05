@@ -322,7 +322,7 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
         SettingsNavRow(
           key: const ValueKey('settings-navigation-playback-open'),
           icon: Icons.swap_horiz,
-          title: '导航站播放与自动换源',
+          title: '导航站播放与找源',
           subtitle: navigationPlaybackSummary(state),
           onTap: () =>
               _push(context, NavigationPlaybackSettingsPage(state: state)),

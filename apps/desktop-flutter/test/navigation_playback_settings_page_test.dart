@@ -54,9 +54,9 @@ void main() {
     'playback options use concise actions instead of implementation history',
     () {
       expect(NavigationPlaybackMode.values.map(navigationPlaybackModeLabel), [
-        '换源',
+        '手动找源',
         '按源设置',
-        '自动换源',
+        '自动找源',
         '直接搜索',
       ]);
     },
@@ -87,7 +87,11 @@ void main() {
     temp.deleteSync(recursive: true);
   });
   Finder key(String id) => find.byKey(ValueKey(id));
-  Future<void> open(WidgetTester tester, {bool config = true}) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool config = true,
+    Brightness brightness = Brightness.dark,
+  }) async {
     tester.view.physicalSize = const Size(900, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -96,7 +100,7 @@ void main() {
     }
     await tester.pumpWidget(
       MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
+        theme: buildAppTheme(brightness),
         home: Scaffold(
           body: ListenableBuilder(
             listenable: state,
@@ -110,9 +114,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(key('settings-navigation-playback-open'), findsOneWidget);
+    expect(find.text('导航站播放与找源'), findsOneWidget);
     await tester.tap(key('settings-navigation-playback-open'));
     await tester.pumpAndSettle();
     expect(key('navigation-playback-settings-page'), findsOneWidget);
+    expect(find.text('导航站播放与找源'), findsOneWidget);
+    expect(find.text('自动找源'), findsOneWidget);
+    expect(find.text('自动找源来源'), findsOneWidget);
+    expect(
+      find.textContaining('自动找源不受原导航站换源开关限制，目标来源仍须满足资格要求。'),
+      findsOneWidget,
+    );
   }
 
   Future<void> tap(WidgetTester tester, String id) async {
@@ -189,7 +201,7 @@ void main() {
       }
       await tap(tester, 'navigation-mode');
       await tester.runAsync(() async {
-        await tester.tap(find.text('换源').last);
+        await tester.tap(find.text('手动找源').last);
         await tester.pumpAndSettle();
       });
       await tester.pumpAndSettle();
@@ -389,6 +401,13 @@ void main() {
   testWidgets(
     'settings omit timeout and priority wait and persist source quota',
     (tester) async {
+      await tester.runAsync(
+        () => state.setNavigationPlaybackSettings(
+          state.navigationPlaybackSettings.copyWith(
+            mode: NavigationPlaybackMode.sourceAware,
+          ),
+        ),
+      );
       await open(tester);
       expect(key('navigation-wait'), findsNothing);
       expect(key('navigation-timeout'), findsNothing);
@@ -412,6 +431,81 @@ void main() {
       );
     },
   );
+  testWidgets(
+    'mode options recommend discovery without migrating explicit choices',
+    (tester) async {
+      for (final mode in NavigationPlaybackMode.values) {
+        await tester.runAsync(
+          () => state.setNavigationPlaybackSettings(
+            state.navigationPlaybackSettings.copyWith(mode: mode),
+          ),
+        );
+        await open(tester);
+        final dropdown = tester.widget<DropdownButton<NavigationPlaybackMode>>(
+          find.byType(DropdownButton<NavigationPlaybackMode>),
+        );
+        expect(dropdown.value, mode);
+        expect(dropdown.items!.map((item) => item.value), [
+          NavigationPlaybackMode.autoPlay,
+          NavigationPlaybackMode.legacy,
+          NavigationPlaybackMode.search,
+          NavigationPlaybackMode.sourceAware,
+        ]);
+        expect(dropdown.items!.map((item) => (item.child as Text).data), [
+          '自动找源（推荐）',
+          '手动找源',
+          '直接搜索',
+          '按源设置（兼容）',
+        ]);
+        expect(state.navigationPlaybackSettings.mode, mode);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'mode keyboard control remains accessible in short narrow ${brightness.name}',
+      (tester) async {
+        await tester.runAsync(
+          () => state.setNavigationPlaybackSettings(
+            state.navigationPlaybackSettings.copyWith(
+              mode: NavigationPlaybackMode.sourceAware,
+            ),
+          ),
+        );
+        await open(tester, brightness: brightness);
+        tester.view.physicalSize = const Size(480, 320);
+        await tester.pumpAndSettle();
+        final modeFocus = tester
+            .widgetList<Focus>(
+              find.descendant(
+                of: key('navigation-mode'),
+                matching: find.byType(Focus),
+              ),
+            )
+            .firstWhere((focus) => focus.focusNode != null)
+            .focusNode!;
+        modeFocus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(find.text('自动找源（推荐）'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.runAsync(() async {
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+        });
+        await tester.pumpAndSettle();
+        expect(
+          state.navigationPlaybackSettings.mode,
+          NavigationPlaybackMode.search,
+        );
+        expect(find.text('直接搜索').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
   testWidgets('all four mechanisms persist exact modes', (tester) async {
     await open(tester);
     for (final mode in NavigationPlaybackMode.values) {
@@ -419,9 +513,9 @@ void main() {
       await tester.runAsync(() async {
         await tester.tap(
           find.text(switch (mode) {
-            NavigationPlaybackMode.legacy => '换源',
-            NavigationPlaybackMode.sourceAware => '按源设置',
-            NavigationPlaybackMode.autoPlay => '自动换源',
+            NavigationPlaybackMode.legacy => '手动找源',
+            NavigationPlaybackMode.sourceAware => '按源设置（兼容）',
+            NavigationPlaybackMode.autoPlay => '自动找源（推荐）',
             NavigationPlaybackMode.search => '直接搜索',
           }).last,
         );
@@ -429,13 +523,16 @@ void main() {
       });
       await tester.pumpAndSettle();
       expect(state.navigationPlaybackSettings.mode, mode);
+      final saved =
+          jsonDecode(File(state.paths.settingsPath).readAsStringSync()) as Map;
+      expect(saved['ui']['navigationPlayback']['mode'], mode.name);
       expect(
         find.text(switch (mode) {
-          NavigationPlaybackMode.legacy => '打开详情，手动搜索并选择播放来源。',
+          NavigationPlaybackMode.legacy => '打开详情后手动查找并选择来源，不主动搜索。',
           NavigationPlaybackMode.sourceAware =>
-            '打开详情，按导航站的换源设置在后台收集来源；不自动播放，也不自动转到搜索。',
-          NavigationPlaybackMode.autoPlay => '打开详情并在后台收集来源；不自动播放，也不自动转到搜索。',
-          NavigationPlaybackMode.search => '按片名搜索，由你选择来源；保留已选的季度和集数。',
+            '按站点属性处理：导航源按片名搜索，由你选择播放来源；普通播放源照常进入详情播放。',
+          NavigationPlaybackMode.autoPlay => '打开详情后自动查找来源，找到线路逐条显示；点击播放或选集才播放。',
+          NavigationPlaybackMode.search => '按片名打开搜索结果，由你选择来源；保留季度和集数。',
         }),
         findsOneWidget,
       );
@@ -697,7 +794,7 @@ void main() {
       await tap(tester, 'navigation-all-sources');
       expect(state.navigationPlaybackSelection.allSources, isFalse);
       expect(state.navigationPlaybackSelection.selectedSiteKeys, isEmpty);
-      expect(find.textContaining('未选自动换源来源，本轮不会自动匹配'), findsOneWidget);
+      expect(find.textContaining('未选自动找源来源，本轮不会自动匹配'), findsOneWidget);
       expect(find.textContaining('来源不允许自动换源'), findsOneWidget);
       expect(
         tester
@@ -910,6 +1007,13 @@ void main() {
   testWidgets('failed mode and source saves retain accepted visible values', (
     tester,
   ) async {
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.sourceAware,
+        ),
+      ),
+    );
     await open(tester);
     final path = state.paths.settingsPath;
     expect(path, startsWith(temp.path));
@@ -927,7 +1031,7 @@ void main() {
       NavigationPlaybackMode.sourceAware,
     );
     expect(find.text('直接搜索'), findsNothing);
-    expect(find.text('按源设置'), findsOneWidget);
+    expect(find.text('按源设置（兼容）'), findsOneWidget);
     await tap(tester, 'navigation-all-sources');
     expect(state.navigationPlaybackSelection.allSources, isTrue);
     expect(

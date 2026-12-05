@@ -109,10 +109,10 @@ void main() {
     expect(settings.toString(), isNot(contains('waitForHigherPriority')));
   });
 
-  test('defaults select source-aware detail mode with all sources', () {
+  test('defaults select automatic source discovery with all sources', () {
     final settings = NavigationPlaybackSettings();
 
-    expect(settings.mode, NavigationPlaybackMode.sourceAware);
+    expect(settings.mode, NavigationPlaybackMode.autoPlay);
     expect(settings.maxMatchedSources, 3);
     expect(settings.toJson().containsKey('waitForHigherPriority'), isFalse);
     expect(settings.forConfig('config:1').allSources, isTrue);
@@ -129,11 +129,93 @@ void main() {
       },
     });
 
-    expect(settings.mode, NavigationPlaybackMode.sourceAware);
+    expect(settings.mode, NavigationPlaybackMode.autoPlay);
     expect(settings.maxMatchedSources, 3);
     expect(settings.toJson().containsKey('waitForHigherPriority'), isFalse);
     expect(settings.forConfig('bad scope').allSources, isTrue);
     expect(settings.forConfig('bad scope').selectedSiteKeys, isEmpty);
+  });
+
+  test('missing or malformed settings select automatic source discovery', () {
+    for (final raw in [null, false, 1, 'bad', [], <String, Object?>{}]) {
+      expect(
+        NavigationPlaybackSettings.fromJson(raw).mode,
+        NavigationPlaybackMode.autoPlay,
+        reason: 'settings: $raw',
+      );
+    }
+  });
+
+  test(
+    'invalid modes default independently of source and quality preferences',
+    () {
+      for (final invalid in [null, false, 0, 1.5, '', 'unknown', {}, []]) {
+        final settings = NavigationPlaybackSettings.fromJson({
+          'mode': invalid,
+          'maxMatchedSources': 7,
+          'preferCompleteSources': false,
+          'minEpisodeCompletenessPercent': 95,
+          'byConfig': {
+            'config:1': {
+              'scope': 'custom',
+              'selectedSiteKeys': ['b'],
+              'prioritySiteKeys': ['b', 'a'],
+            },
+          },
+        });
+        expect(
+          settings.mode,
+          NavigationPlaybackMode.autoPlay,
+          reason: '$invalid',
+        );
+        expect(settings.maxMatchedSources, 7);
+        expect(settings.preferCompleteSources, isFalse);
+        expect(settings.minEpisodeCompletenessPercent, 95);
+        expect(settings.forConfig('config:1').allSources, isFalse);
+        expect(settings.forConfig('config:1').selectedSiteKeys, {'b'});
+        expect(settings.forConfig('config:1').prioritySiteKeys, ['b', 'a']);
+      }
+    },
+  );
+
+  test('explicit saved mode strings survive older preference payloads', () {
+    const modes = {
+      'legacy': NavigationPlaybackMode.legacy,
+      'sourceAware': NavigationPlaybackMode.sourceAware,
+      'autoPlay': NavigationPlaybackMode.autoPlay,
+      'search': NavigationPlaybackMode.search,
+    };
+    for (final version in [null, 1, 2]) {
+      for (final entry in modes.entries) {
+        final settings = NavigationPlaybackSettings.fromJson({
+          'version': ?version,
+          'mode': entry.key,
+          'maxMatchedSources': 7,
+          'preferCompleteSources': false,
+          'minEpisodeCompletenessPercent': 95,
+          'byConfig': {
+            'config:1': {
+              'scope': 'custom',
+              'selectedSiteKeys': ['b'],
+              'prioritySiteKeys': ['b', 'a'],
+            },
+          },
+        });
+        expect(settings.mode, entry.value);
+        expect(settings.maxMatchedSources, 7);
+        expect(settings.preferCompleteSources, isFalse);
+        expect(settings.minEpisodeCompletenessPercent, 95);
+        expect(settings.forConfig('config:1').allSources, isFalse);
+        expect(settings.forConfig('config:1').selectedSiteKeys, {'b'});
+        expect(settings.forConfig('config:1').prioritySiteKeys, ['b', 'a']);
+        expect(settings.toJson()['mode'], entry.key);
+        expect(settings.toJson()['version'], 2);
+        expect(
+          NavigationPlaybackSettings.fromJson(settings.toJson()),
+          settings,
+        );
+      }
+    }
   });
 
   test('all four modes and source count bounds survive JSON round trips', () {

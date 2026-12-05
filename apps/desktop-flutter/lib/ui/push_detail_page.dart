@@ -165,18 +165,9 @@ Future<void> openSearchRoute(
   if (text.isEmpty) return Future<void>.value();
   return Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        appBar: AppBar(
-          title: Text('搜索：$text'),
-          backgroundColor: Colors.transparent,
-          flexibleSpace: const IgnorePointer(
-            child: GlassPane(
-              borderRadius: BorderRadius.zero,
-              child: SizedBox.expand(),
-            ),
-          ),
-        ),
-        body: SearchPage(state: state, initialKeyword: text),
+      builder: (_) => SearchRoutePage(
+        title: '搜索：$text',
+        child: SearchPage(state: state, initialKeyword: text),
       ),
     ),
   );

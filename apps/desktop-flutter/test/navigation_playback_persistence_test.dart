@@ -22,20 +22,94 @@ void main() {
       jsonDecode(File(path).readAsStringSync()) as Map<String, Object?>;
 
   test(
-    'new and malformed preference files load source-aware defaults',
+    'new preference files use automatic source discovery without writing',
     () async {
-      final missing = UiPreferencesStore(path: path);
-      await missing.load();
-      expect(missing.navigationPlayback, NavigationPlaybackSettings());
+      final store = UiPreferencesStore(path: path);
+      expect(store.navigationPlayback.mode, NavigationPlaybackMode.autoPlay);
+      await store.load();
+      expect(store.navigationPlayback.mode, NavigationPlaybackMode.autoPlay);
+      expect(File(path).existsSync(), isFalse);
+    },
+  );
 
-      File(path).writeAsStringSync(
-        jsonEncode({
+  test(
+    'absent or malformed saved modes use automatic source discovery',
+    () async {
+      for (final root in [
+        <String, Object?>{},
+        {'ui': <String, Object?>{}},
+        {
           'ui': {'navigationPlayback': 'invalid'},
-        }),
-      );
-      final malformed = UiPreferencesStore(path: path);
-      await malformed.load();
-      expect(malformed.navigationPlayback, NavigationPlaybackSettings());
+        },
+        {
+          'ui': {'navigationPlayback': <String, Object?>{}},
+        },
+        {
+          'ui': {
+            'navigationPlayback': {'mode': null},
+          },
+        },
+        {
+          'ui': {
+            'navigationPlayback': {'mode': false},
+          },
+        },
+        {
+          'ui': {
+            'navigationPlayback': {'mode': 'unknown'},
+          },
+        },
+      ]) {
+        final bytes = jsonEncode(root);
+        File(path).writeAsStringSync(bytes);
+        final store = UiPreferencesStore(path: path);
+        await store.load();
+        expect(store.navigationPlayback.mode, NavigationPlaybackMode.autoPlay);
+        expect(File(path).readAsStringSync(), bytes);
+      }
+    },
+  );
+
+  test(
+    'explicit source-aware settings survive old disk payloads and UI writes',
+    () async {
+      for (final version in [null, 1, 2]) {
+        final saved = {
+          'version': ?version,
+          'mode': 'sourceAware',
+          'maxMatchedSources': 7,
+          'preferCompleteSources': false,
+          'minEpisodeCompletenessPercent': 95,
+          'byConfig': {
+            'config:1': {
+              'scope': 'custom',
+              'selectedSiteKeys': ['b'],
+              'prioritySiteKeys': ['b', 'a'],
+            },
+          },
+        };
+        final bytes = jsonEncode({
+          'ui': {'navigationPlayback': saved},
+        });
+        File(path).writeAsStringSync(bytes);
+        final store = UiPreferencesStore(path: path);
+        await store.load();
+        final accepted = store.navigationPlayback;
+        expect(accepted.mode, NavigationPlaybackMode.sourceAware);
+        expect(accepted.maxMatchedSources, 7);
+        expect(accepted.preferCompleteSources, isFalse);
+        expect(accepted.minEpisodeCompletenessPercent, 95);
+        expect(accepted.forConfig('config:1').allSources, isFalse);
+        expect(accepted.forConfig('config:1').selectedSiteKeys, {'b'});
+        expect(accepted.forConfig('config:1').prioritySiteKeys, ['b', 'a']);
+        expect(File(path).readAsStringSync(), bytes);
+        expect(await store.rememberThemeMode('light'), isTrue);
+        expect((readRoot()['ui'] as Map)['navigationPlayback'], saved);
+        expect(await store.rememberNavigationPlayback(accepted), isTrue);
+        final reloaded = UiPreferencesStore(path: path);
+        await reloaded.load();
+        expect(reloaded.navigationPlayback, accepted);
+      }
     },
   );
 
@@ -175,6 +249,7 @@ void main() {
     );
     temporary.createSync();
     final pending = accepted.copyWith(mode: NavigationPlaybackMode.autoPlay);
+    expect(pending, isNot(accepted));
 
     expect(await store.rememberNavigationPlayback(pending), isFalse);
     expect(store.navigationPlayback, accepted);
@@ -310,8 +385,9 @@ void main() {
     final store = UiPreferencesStore(path: path);
     await store.load();
     final first = NavigationPlaybackSettings(
-      mode: NavigationPlaybackMode.autoPlay,
+      mode: NavigationPlaybackMode.legacy,
     );
+    expect(first, isNot(store.navigationPlayback));
     final second = NavigationPlaybackSettings(
       mode: NavigationPlaybackMode.search,
     );

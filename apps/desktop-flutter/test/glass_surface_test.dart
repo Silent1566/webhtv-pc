@@ -1858,6 +1858,8 @@ void main() {
       if (stem == 'light-dialog') {
         expect(panel.width, 560 + 2 * AppSpace.xl);
         expect(panel.center, _viewport.center(Offset.zero));
+      } else if (stem == 'light-sheet') {
+        expect(panel, const Rect.fromLTWH(160, 432, 1120, 468));
       } else {
         expect(panel, _glowSheetRect);
       }

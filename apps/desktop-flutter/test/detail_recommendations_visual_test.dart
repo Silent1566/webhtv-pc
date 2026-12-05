@@ -508,17 +508,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(tmdb.hasMatch, isTrue, reason: '截图前提：合成条目已匹配到 TMDB 作品');
     expect(tmdb.episodesBySeason.keys.toSet(), {1});
+    tester
+        .state<ScrollableState>(find.byType(Scrollable).first)
+        .position
+        .jumpTo(360);
+    await tester.pump();
     final cards = _fallbackCards();
-    // 卡片在满屏 hero 之下：先滚到「两张卡都整块落在视口内」再截。
-    for (var attempt = 0; attempt < 60; attempt++) {
-      if (cards.evaluate().isNotEmpty) {
-        final rect = tester.getRect(cards.first);
-        if (rect.top >= 120 && rect.bottom <= 760) break;
-      }
-      await tester.drag(find.byType(Scrollable).first, const Offset(0, -120));
-      await tester.pump();
-    }
     expect(cards, findsNWidgets(2), reason: '两张 TMDB 剧集卡片');
+    await tester.ensureVisible(cards.first);
+    await tester.pump();
     final cardRect = tester.getRect(cards.first);
     expect(cardRect.top, greaterThanOrEqualTo(0));
     expect(cardRect.bottom, lessThanOrEqualTo(800));
@@ -526,17 +524,16 @@ void main() {
     expect(
       find.byWidgetPredicate(
         (widget) =>
-            widget is Tooltip && (widget.message ?? '').startsWith('播放（自动换源）'),
+            widget is Tooltip && (widget.message ?? '').startsWith('播放（自动选源）'),
       ),
       findsNWidgets(2),
       reason: '默认卡片动作按当前自动匹配规则点播',
     );
-    final selector = tester.widget<TmdbLineSelector>(
+    expect(
       find.byType(TmdbLineSelector),
+      findsNothing,
+      reason: '没有真实可播放线路时不应显示自动匹配线路条',
     );
-    expect(selector.lines.map((line) => line.flag), ['自动匹配']);
-    expect(selector.selectedFlag, '自动匹配');
-    expect(selector.lines.single.episodes, isEmpty);
     const captureAfter = bool.fromEnvironment(
       'NAVIGATION_FALLBACK_CAPTURE_AFTER',
     );
@@ -549,7 +546,7 @@ void main() {
         try {
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
           final file = File(
-            '../../.tools/navigation-fallback-default-line-after.png',
+            '../../.local/nav-line-evidence/navigation-fallback-after-v2.png',
           );
           await file.parent.create(recursive: true);
           await file.writeAsBytes(bytes!.buffer.asUint8List());

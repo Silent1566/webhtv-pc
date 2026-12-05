@@ -57,9 +57,9 @@ Widget aiSearchRouteHost(
   String keyword, {
   bool useExistingResults = true,
   ResumeSeed? resumeSeed,
-}) => SettingsRouteScaffold(
-  title: const Text('搜索'),
-  body: SearchPage(
+}) => SearchRoutePage(
+  title: '搜索',
+  child: SearchPage(
     state: state,
     initialKeyword: keyword,
     useExistingResults: useExistingResults,

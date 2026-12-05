@@ -123,7 +123,9 @@ class SourceState extends AppState with ExternalMetaOff {
 
   final Site? site;
   SiteService? detailService;
-  late final SiteService _emptyNavigationService = _Task6EmptyService(router: fixtureRouter);
+  late final SiteService _emptyNavigationService = _Task6EmptyService(
+    router: fixtureRouter,
+  );
   @override
   SiteService? get siteService => super.siteService ?? _emptyNavigationService;
   @override
@@ -1517,13 +1519,11 @@ void main() {
       findsNothing,
       reason: '换源之前没有任何可播放线路',
     );
-    await _revealInViewport(tester, find.byType(TmdbLineSelector));
-    final selector = tester.widget<TmdbLineSelector>(
+    expect(
       find.byType(TmdbLineSelector),
+      findsNothing,
+      reason: '没有真实可播放线路时不应显示自动匹配线路条',
     );
-    expect(selector.lines.map((line) => line.flag), ['自动匹配']);
-    expect(selector.selectedFlag, '自动匹配');
-    expect(selector.lines.single.episodes, isEmpty);
     expect(state.navigationPlayStarts, isEmpty, reason: '进入详情不能自动请求播放');
     expect(find.byType(PlayerPage), findsNothing);
     expect(find.byType(SearchPage), findsNothing);
@@ -1537,6 +1537,18 @@ void main() {
       findsNothing,
       reason: '没有站源身份就不该能写进追番',
     );
+    final manualSwap = find.byKey(const ValueKey('navigation-manual-finder'));
+    expect(manualSwap, findsOneWidget);
+    await _revealInViewport(tester, manualSwap);
+    await tester.tap(manualSwap);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
+    expect(state.navigationPlayStarts, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+    Navigator.of(
+      tester.element(find.byKey(const ValueKey('source-swap-sheet'))),
+    ).pop();
+    await tester.pumpAndSettle();
     // 默认卡片点播携带明确季集，不继承合成条目的历史进度。
     // 卡片 key = 前缀 + '-' + 下标；前缀本身以 '-' 结尾（base 是 nav- + 空 vodId）。
     final first = find.byKey(const ValueKey('tmdb-episode-card-nav--0'));
@@ -1547,11 +1559,16 @@ void main() {
             find.ancestor(of: first, matching: find.byType(Tooltip)).first,
           )
           .message,
-      startsWith('播放（自动换源）'),
+      startsWith('播放（自动选源）'),
     );
     await tester.tap(first);
     await tester.pumpAndSettle();
-    expect(state.navigationPlayStarts.single, contains('season=1 episode=1'));
+    expect(
+      state.navigationPlayStarts,
+      isEmpty,
+      reason: '没有来源时复用已结束的查找，不重建点播搜索',
+    );
+    expect(find.textContaining('未找到该集的匹配来源'), findsOneWidget);
     expect(
       tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
       isEmpty,
@@ -1570,6 +1587,15 @@ void main() {
         ),
       ),
     );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailPage(
+          state: state,
+          vod: Vod(vodId: '', vodName: '导航剧'),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     await _revealInViewport(tester, first);
     expect(find.byType(TmdbLineSelector), findsNothing);
@@ -1579,7 +1605,7 @@ void main() {
       find.byKey(const ValueKey('nav-source-swap-confirm')),
       findsOneWidget,
     );
-    expect(state.navigationPlayStarts, hasLength(1), reason: '手动模式不能自动匹配播放');
+    expect(state.navigationPlayStarts, isEmpty, reason: '手动模式不能自动匹配播放');
     await tester.tap(find.byKey(const ValueKey('nav-source-swap-confirm')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('source-swap-sheet')), findsOneWidget);
@@ -1643,7 +1669,9 @@ void main() {
     await tester.runAsync(state.bootstrap);
     await tester.runAsync(
       () => state.setNavigationPlaybackSettings(
-        state.navigationPlaybackSettings.copyWith(mode: NavigationPlaybackMode.legacy),
+        state.navigationPlaybackSettings.copyWith(
+          mode: NavigationPlaybackMode.legacy,
+        ),
       ),
     );
     await tmdb.loadForVod(
@@ -1702,10 +1730,7 @@ void main() {
     );
     await _revealInViewport(tester, _navCards());
     expect(_navCards(), findsNWidgets(2));
-    expect(
-      find.byKey(const ValueKey('tmdb-line-selector')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('tmdb-line-selector')), findsNothing);
   });
   const knownSeries = TmdbItem(
     tmdbId: 1399,
@@ -1909,13 +1934,11 @@ void main() {
         isEmpty,
         reason: 'Synthetic identity must not create match cache records',
       );
-      await _revealInViewport(tester, find.byType(TmdbLineSelector));
-      final selector = tester.widget<TmdbLineSelector>(
+      expect(
         find.byType(TmdbLineSelector),
+        findsNothing,
+        reason: '没有真实可播放线路时不显示自动匹配线路条',
       );
-      expect(selector.lines.map((line) => line.flag), ['自动匹配']);
-      expect(selector.selectedFlag, '自动匹配');
-      expect(selector.lines.single.episodes, isEmpty);
       expect(fixture.state.navigationPlayStarts, isEmpty);
       expect(find.byType(PlayerPage), findsNothing);
       expect(find.byType(SearchPage), findsNothing);
@@ -1954,9 +1977,19 @@ void main() {
       await _revealInViewport(tester, secondSeason);
       await tester.tap(secondSeason);
       await _pumpRounds(tester);
-      final playStart = fixture.state.navigationPlayStarts.single;
-      expect(playStart, contains('hasIdentity=true'));
-      expect(playStart, contains('season=2 episode=1'));
+      expect(
+        fixture.state.navigationPlayStarts,
+        isEmpty,
+        reason: '已结束的空查找不再为目标集重搜',
+      );
+      expect(find.textContaining('未找到该集的匹配来源'), findsOneWidget);
+      final discoveryStarts = fixture.state.log.entries.where(
+        (entry) =>
+            entry.scope == 'navigation' &&
+            entry.message.startsWith('event=matching_start '),
+      );
+      expect(discoveryStarts, hasLength(1));
+      expect(discoveryStarts.single.message, contains('hasIdentity=true'));
       expect(
         tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
         isEmpty,
