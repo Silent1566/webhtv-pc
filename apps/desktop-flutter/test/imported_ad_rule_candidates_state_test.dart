@@ -12,6 +12,8 @@ import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 
+import 'support/temp_dirs.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -111,7 +113,7 @@ void main() {
   tearDown(() async {
     state?.dispose();
     state = null;
-    await temp.delete(recursive: true);
+    await deleteTempDirBestEffort(temp);
   });
 
   test(

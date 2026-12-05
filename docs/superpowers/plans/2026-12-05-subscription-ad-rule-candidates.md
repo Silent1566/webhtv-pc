@@ -123,3 +123,9 @@ git diff --check
 - 两项真实 AppState 故障注入回归修复前均失败，修复后通过。Lead 独立执行专用回滚、phase9 备份、候选状态三文件共 60 项通过，验证字节、状态、内存视图与恢复快照清理。
 - 全量验证使用干净源码副本，避免本地历史截图和忽略目录临时测试污染；构建目录与临时产物不入库。
 - 最终交付前完整验证：干净源码副本 Flutter 11,539 项通过、56 项既有条件跳过（28m10s）；全量 dart analyze --fatal-infos 无问题；Python 契约 199 项完成、33 项按平台条件跳过，Phase 0 契约通过。日志位于 .local/validation-artifacts/beta-delivery/。
+
+## PR #168 Windows CI 修复
+
+- 首轮 Desktop CI 47512916846：Linux、Windows 0/1/3 与试验性 E2E 成功；Windows 2 仅有一个失败，events.json 记录候选损坏数据恢复测试的 tearDown 第 114 行抛 PathAccessException / errno 32，而不是业务断言失败。
+- 单点修复 run 1/3：候选状态测试复用既有 support/temp_dirs.dart 的 deleteTempDirBestEffort，dispose 之后以仓库标准处理 Windows 临时文件占用；不修改产品代码、断言、用例数量与 CI 门禁。
+- 本地三文件回归再次 60 项通过；修改文件静态分析、格式和 diff check 均通过。Windows 的最终结果由后续 PR 完整流水线验证。
