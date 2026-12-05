@@ -33,7 +33,7 @@ class OsdSettingsPage extends StatelessWidget {
                 contentPadding: EdgeInsets.zero,
                 title: Text(osdFlagLabel(id)),
                 subtitle: id == OsdFlag.traffic
-                    ? const Text('取自播放引擎的网络输入速率；取不到时显示 —')
+                    ? const Text('取自播放引擎或现有代理的下载速率；MDK 原生估计可能滞后，取不到时显示 —')
                     : null,
                 value: state.osdFlags[id] ?? false,
                 onChanged: (value) => state.setOsdFlag(id, value),
