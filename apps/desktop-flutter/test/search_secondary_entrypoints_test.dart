@@ -59,7 +59,14 @@ void main() {
       );
       expect(
         tester
-            .widget<Row>(find.byKey(const ValueKey('search-input-row')))
+            .widget<Row>(
+              find
+                  .ancestor(
+                    of: find.byKey(const ValueKey('search-input')),
+                    matching: find.byType(Row),
+                  )
+                  .first,
+            )
             .children
             .first,
         isA<BackButton>(),
@@ -164,7 +171,14 @@ void main() {
     );
     expect(
       tester
-          .widget<Row>(find.byKey(const ValueKey('search-input-row')))
+          .widget<Row>(
+            find
+                .ancestor(
+                  of: find.byKey(const ValueKey('search-input')),
+                  matching: find.byType(Row),
+                )
+                .first,
+          )
           .children
           .first,
       isA<BackButton>(),
@@ -242,7 +256,14 @@ void main() {
     );
     expect(
       tester
-          .widget<Row>(find.byKey(const ValueKey('search-input-row')))
+          .widget<Row>(
+            find
+                .ancestor(
+                  of: find.byKey(const ValueKey('search-input')),
+                  matching: find.byType(Row),
+                )
+                .first,
+          )
           .children
           .first,
       isA<BackButton>(),
