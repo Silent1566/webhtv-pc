@@ -357,6 +357,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   final FocusNode _playerFocus = FocusNode(debugLabel: 'player');
   final FocusNode _controlsFocus = FocusNode(debugLabel: 'player controls');
   bool _keyboardTraversingControls = false;
+  bool _accessibleNavigation = false;
   bool _livePanelOpen = false;
   LiveChannel? _linePanelChannel;
   bool _linePanelFollowsPlaying = false;
@@ -945,6 +946,16 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       _load();
       unawaited(_ensurePlayLines());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final accessible = MediaQuery.accessibleNavigationOf(context);
+    if (_accessibleNavigation != accessible) {
+      _accessibleNavigation = accessible;
+      _touchControls();
+    }
   }
 
   @override
@@ -7264,14 +7275,16 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     // 菜单打开期间不排隐藏计时器（`design/04` §5.4）。
     if (_contextMenuAnchor != null ||
         _hasLivePanels ||
-        _keepControlsForKeyboard) {
+        _keepControlsForKeyboard ||
+        _accessibleNavigation) {
       return;
     }
     _controlHideTimer = Timer(_idleHideDelay, () {
       if (!mounted) return;
       if (_contextMenuAnchor != null ||
           _hasLivePanels ||
-          _keepControlsForKeyboard) {
+          _keepControlsForKeyboard ||
+          _accessibleNavigation) {
         return;
       }
       setState(() => _controlsVisible = false);

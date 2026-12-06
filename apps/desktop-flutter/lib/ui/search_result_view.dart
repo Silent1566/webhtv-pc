@@ -13,6 +13,8 @@ library;
 
 import 'dart:async';
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../core/hot_rank_layout.dart';
@@ -59,6 +61,30 @@ class PosterCard extends StatelessWidget {
   });
 
   static const double _width = HotRankMetrics.posterWidth;
+
+  /// Reserve measured line boxes, including non-linear system text scaling.
+  static double captionExtent(BuildContext context, {int titleLines = 2}) {
+    final base = DefaultTextStyle.of(context).style;
+    double measure(TextStyle style, int lines) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: List.filled(lines, '国Mg').join('\n'),
+          style: style,
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final height = painter.height;
+      painter.dispose();
+      return height;
+    }
+
+    return math.max(
+      HotRankMetrics.captionIdeal,
+      measure(base, titleLines) +
+          measure(base.merge(Theme.of(context).textTheme.bodySmall), 1),
+    );
+  }
 
   final String title;
   final VoidCallback onTap;
@@ -108,7 +134,10 @@ class PosterCard extends StatelessWidget {
       // 卡片总高**固定**（用户 2026-10-14：「自动基于高宽计算… 刚好铺满」）：
       // 热门网格按 `mainAxisExtent` 恰好铺满，行高必须可预测；结果区（`Wrap`）
       // 里的卡片也因此各行列对齐，不再因有无副标题而高低不齐。
-      height: HotRankMetrics.cardHeight,
+      height:
+          posterHeight +
+          HotRankMetrics.posterGap +
+          captionExtent(context, titleLines: math.max(1, titleMaxLines)),
       child: InkWell(
         onTap: onTap,
         borderRadius: AppRadius.mdAll,
@@ -156,34 +185,26 @@ class PosterCard extends StatelessWidget {
                 ],
               ),
             ),
-            // 文字区吃掉剩余高度；放大字号时**只缩不放**，避免固定高的卡片溢出。
-            // `titleMaxLines <= 0` 时整块文字都不画：格子被压到连一行标题都
-            // 放不下时，画出来只会被裁掉半个字（热门网格的极矮窗口）。
-            if (titleMaxLines > 0) ...[
-              const SizedBox(height: AppSpace.xs),
-              Expanded(
-                child: MediaQuery.withClampedTextScaling(
-                  maxScaleFactor: 1.0,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: titleMaxLines,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      if (subtitle != null)
-                        Text(
-                          subtitle!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall,
-                        ),
-                    ],
+            const SizedBox(height: AppSpace.xs),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: math.max(1, titleMaxLines),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                ],
               ),
-            ],
+            ),
           ],
         ),
       ),

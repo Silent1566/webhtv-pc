@@ -62,7 +62,7 @@ class GlassTopBar extends StatelessWidget {
         child: child,
       );
       final samplesContent = backdrop == GlassTopBarBackdrop.content;
-      return SizedBox(
+      final bar = SizedBox(
         height: kGlassTopBarHeight,
         child: Padding(
           padding: const EdgeInsets.symmetric(
@@ -87,6 +87,22 @@ class GlassTopBar extends StatelessWidget {
                 ),
         ),
       );
+      return style == GlassTopBarStyle.integrated
+          ? Stack(
+              children: [
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ColoredBox(
+                      color: MediaQuery.highContrastOf(context)
+                          ? scheme.surface.withValues(alpha: 1)
+                          : Colors.transparent,
+                    ),
+                  ),
+                ),
+                bar,
+              ],
+            )
+          : bar;
     }
     const padding = EdgeInsets.symmetric(horizontal: AppSpace.xl);
     if (backdrop == GlassTopBarBackdrop.content) {

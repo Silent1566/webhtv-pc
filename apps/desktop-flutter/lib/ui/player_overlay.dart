@@ -65,7 +65,11 @@ Future<T?> showPlayerGlassSheet<T>({
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: Theme.of(context).colorScheme.onSurfaceVariant
-                        .withValues(alpha: .4),
+                        .withValues(
+                          alpha: Theme.of(context).brightness == Brightness.dark
+                              ? .51
+                              : .73,
+                        ),
                     borderRadius: AppRadius.smAll,
                   ),
                   child: const SizedBox(width: 32, height: 4),
@@ -128,7 +132,7 @@ class _PlayerGlassDropdownState<T> extends State<PlayerGlassDropdown<T>> {
     final decoration = widget.decoration;
     final current = items.where((item) => item.value == value).first;
     final button = PopupMenuButton<T>(
-      enabled: onChanged != null && !_menuOpen,
+      enabled: onChanged != null,
       onOpened: () => setState(() => _menuOpen = true),
       initialValue: value,
       onSelected: onChanged,

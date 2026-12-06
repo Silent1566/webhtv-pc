@@ -51,8 +51,7 @@ abstract final class HotRankMetrics {
   /// 行数按这个「最省卡高」算：它是「这一行还塞得下一个完整卡片」的门槛，
   /// 用理想卡高（254）算会少算一行——那正是这次要修的现象（用户窗口
   /// 1273×821 时 483 的可用高按 254 只够 1 行，实际 2 行放得下）。
-  static const double minCardHeight =
-      posterMinHeight + posterGap + captionMin;
+  static const double minCardHeight = posterMinHeight + posterGap + captionMin;
 
   /// 最高的卡片 = 海报上限 + 间隙 + 文字区理想高。
   static const double maxCardHeight =
@@ -62,8 +61,7 @@ abstract final class HotRankMetrics {
   ///
   /// 保留它作为「一屏放不下一行最省卡高、或者高度无限」时的退路；
   /// 搜索结果墙的 `PosterCard` 默认高也正是这个值，两块网格才对得齐。
-  static const double cardHeight =
-      posterIdealHeight + posterGap + captionIdeal;
+  static const double cardHeight = posterIdealHeight + posterGap + captionIdeal;
 
   /// 同一行两张海报之间的**视觉列缝**上限（格子宽 − 海报宽 + 格间距）。
   ///
@@ -178,8 +176,47 @@ class HotRankLayout {
     required int poolSize,
     double posterWidth = HotRankMetrics.posterWidth,
     double spacing = HotRankMetrics.spacing,
+    double? captionExtent,
   }) {
     final maxColumns = _fitCount(availableWidth, posterWidth, spacing);
+    if (captionExtent != null) {
+      final caption = math.max(HotRankMetrics.captionIdeal, captionExtent);
+      final minHeight =
+          HotRankMetrics.posterMinHeight + HotRankMetrics.posterGap + caption;
+      final fitRows = _fitCount(availableHeight, minHeight, spacing);
+      final capacity = maxColumns * fitRows;
+      final count = poolSize <= 0
+          ? 0
+          : poolSize >= capacity
+          ? capacity
+          : math.max(
+              math.min(poolSize, maxColumns),
+              (poolSize ~/ maxColumns) * maxColumns,
+            );
+      final rows = math.max(1, (count / maxColumns).ceil());
+      final available = availableHeight.isFinite && availableHeight > 0
+          ? (availableHeight - (rows - 1) * spacing) / rows
+          : HotRankMetrics.posterIdealHeight +
+                HotRankMetrics.posterGap +
+                caption;
+      final height = _clamp(
+        available,
+        minHeight,
+        HotRankMetrics.posterMaxHeight + HotRankMetrics.posterGap + caption,
+      );
+      final poster = height - HotRankMetrics.posterGap - caption;
+      return HotRankLayout(
+        columns: maxColumns,
+        rows: rows,
+        capacity: capacity,
+        itemCount: count,
+        poolSize: poolSize,
+        cardHeight: height,
+        posterHeight: poster,
+        captionHeight: caption,
+        titleLines: 2,
+      );
+    }
     final heightKnown = availableHeight.isFinite && availableHeight > 0;
     // 高度无限（或给 0 / 负数）时只画一行：行数没有上界就没有「铺满」可言。
     final fitRows = heightKnown
@@ -257,8 +294,7 @@ class HotRankLayout {
     );
     final rowLow = math.max(
       1,
-      ((availableHeight + spacing) /
-              (HotRankMetrics.maxCardHeight + spacing))
+      ((availableHeight + spacing) / (HotRankMetrics.maxCardHeight + spacing))
           .ceil(),
     );
     var bestColumns = 0;
@@ -272,7 +308,8 @@ class HotRankLayout {
           cardHeight > HotRankMetrics.maxCardHeight) {
         continue;
       }
-      final better = bestColumns == 0 ||
+      final better =
+          bestColumns == 0 ||
           _exactPreferred(
             cardHeight: cardHeight,
             columns: columns,
@@ -376,14 +413,16 @@ class HotRankLayout {
 /// 为什么回绕而不是直接截断：换到池子尾部时剩余不足一批，截断会让这一批
 /// 变少、又出现「半行」；回绕保证每批条数恒定（名次角标用的是条目自带的
 /// 真实名次，不重新编号，所以回绕不会出现「两个 TOP1」）。
-List<T> hotRankWindow<T>(List<T> pool, {required int offset, required int count}) {
+List<T> hotRankWindow<T>(
+  List<T> pool, {
+  required int offset,
+  required int count,
+}) {
   if (pool.isEmpty || count <= 0) return const [];
   // 要满一池时直接整批返回、**忽略 offset**：这是「池子不比一屏大」的情形
   // （8 列而池子只有 5 条），此时 offset 无意义；保持原顺序才能让名次角标
   // 仍是升序的 TOP1..TOPn，而不是被轮转到中间去。
   if (count >= pool.length) return List<T>.of(pool);
   final start = ((offset % pool.length) + pool.length) % pool.length;
-  return [
-    for (var i = 0; i < count; i++) pool[(start + i) % pool.length],
-  ];
+  return [for (var i = 0; i < count; i++) pool[(start + i) % pool.length]];
 }

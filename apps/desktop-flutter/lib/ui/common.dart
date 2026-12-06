@@ -137,7 +137,8 @@ class EmptyState extends StatelessWidget {
     final theme = Theme.of(context);
     final note = message;
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
+        primary: false,
         padding: const EdgeInsets.all(AppSpace.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -318,8 +319,6 @@ class TagChip extends StatelessWidget {
 
     final text = Text(
       label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
       style: theme.textTheme.bodySmall?.copyWith(
         color: selectable
             ? (selected ? scheme.primary : scheme.onSurfaceVariant)
@@ -328,18 +327,16 @@ class TagChip extends StatelessWidget {
       ),
     );
 
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 14, color: scheme.primary),
-            const SizedBox(width: AppSpace.xs),
-          ],
-          text,
+    const padding = EdgeInsets.symmetric(horizontal: 11, vertical: 5);
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[
+          Icon(icon, size: 14, color: scheme.primary),
+          const SizedBox(width: AppSpace.xs),
         ],
-      ),
+        Flexible(child: text),
+      ],
     );
 
     // ---- 可选控件：选中态**永远**渲染，禁用时只降强调 ----
@@ -363,7 +360,7 @@ class TagChip extends StatelessWidget {
               onTap: onTap,
               borderRadius: AppRadius.pillAll,
               hoverColor: scheme.primary.withValues(alpha: dark ? 0.10 : 0.06),
-              child: content,
+              child: Padding(padding: padding, child: content),
             ),
           ),
         ),
@@ -373,23 +370,14 @@ class TagChip extends StatelessWidget {
     // ---- 静态标签：不可点，用填充底把它和可选控件区分开 ----
     return Container(
       key: value == null ? null : ValueKey(value),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+      padding: padding,
       decoration: BoxDecoration(
         color: emphasized
             ? scheme.primaryContainer
             : scheme.surfaceContainerHighest,
         borderRadius: AppRadius.pillAll,
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 14, color: scheme.primary),
-            const SizedBox(width: AppSpace.xs),
-          ],
-          text,
-        ],
-      ),
+      child: content,
     );
   }
 }
