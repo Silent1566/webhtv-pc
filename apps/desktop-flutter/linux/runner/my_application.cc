@@ -1,5 +1,7 @@
 #include "my_application.h"
 
+#include "mdk_log_shutdown.h"
+
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -21,6 +23,9 @@ static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  // destroy cannot be vetoed; its cleanup handler destroys the child FlView.
+  g_signal_connect(window, "destroy",
+                   G_CALLBACK(detach_mdk_log_before_view_destroy), nullptr);
 
   // window_manager hides a GtkHeaderBar without dropping GTK's resize border.
   // Without a header bar, its hidden style disables all X11 decorations.
