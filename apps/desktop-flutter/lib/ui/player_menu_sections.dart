@@ -66,6 +66,21 @@ extension _PlayerPageMenuSections on _PlayerPageState {
         title: '播放',
         items: [
           PlayerMenuItem(
+            id: 'player_core',
+            label: '播放核心：${_playerCore.label}',
+            icon: Icons.memory,
+            enabled: !_coreSwitching,
+            children: [
+              for (final core in PlayerCore.values)
+                PlayerMenuItem(
+                  id: 'player_core_${core.name}',
+                  label: core.label,
+                  selected: core == _playerCore,
+                  onSelect: act(() => unawaited(_switchPlayerCore(core))),
+                ),
+            ],
+          ),
+          PlayerMenuItem(
             id: 'play',
             label: _controller.isPlaying ? '暂停' : '播放',
             icon: _controller.isPlaying ? Icons.pause : Icons.play_arrow,

@@ -48,6 +48,7 @@ class MdkMediaInfo {
   const MdkMediaInfo({
     this.startTimeMs = 0,
     this.durationMs = 0,
+    this.bitRate,
     this.format,
     this.video = const [],
     this.audio = const [],
@@ -57,6 +58,7 @@ class MdkMediaInfo {
   /// Native callback timestamps include this origin; player.position does not.
   final int startTimeMs;
   final int durationMs;
+  final int? bitRate;
   final String? format;
   final List<MdkStreamInfo> video;
   final List<MdkStreamInfo> audio;
@@ -268,6 +270,7 @@ class FvpMdkEngine implements MdkEngine {
     return MdkMediaInfo(
       startTimeMs: info.startTime,
       durationMs: info.duration,
+      bitRate: info.bitRate,
       format: info.format,
       video: [
         for (final stream in info.video ?? const <fvp.VideoStreamInfo>[])

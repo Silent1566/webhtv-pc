@@ -211,12 +211,12 @@ void main() {
     expect((raw['player'] as Map)['playbackCore'], 'mdk');
   });
 
-  testWidgets('核心说明写明重新打开播放器后生效，且不声称已经切换成功', (tester) async {
+  testWidgets('核心说明写明仅改变后续默认值，并提示播放器内立即切换', (tester) async {
     await pumpPage(tester);
     expect(
-      find.textContaining('重新打开播放器'),
+      find.textContaining('此处设置后续播放的默认核心，不打断当前播放'),
       findsWidgets,
-      reason: '必须说明生效时机',
+      reason: '设置页只能描述后续默认值，不能暗示立即切换',
     );
 
     await selectCore(tester, PlayerCore.mdk);
@@ -224,9 +224,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.textContaining('重新打开播放器'),
+      find.textContaining('此处设置后续播放的默认核心，不打断当前播放'),
       findsWidgets,
-      reason: '选中 MDK 后生效时机的说明不得消失',
+      reason: '选择 MDK 后仍需说明设置页仅更改后续默认值',
     );
     expect(
       find.textContaining('系统解码'),
@@ -361,11 +361,7 @@ void main() {
       await tester.pumpAndSettle();
       if (coreMenuFocused()) break;
     }
-    expect(
-      coreMenuFocused(),
-      isTrue,
-      reason: '核心选择器必须进入 Tab 序',
-    );
+    expect(coreMenuFocused(), isTrue, reason: '核心选择器必须进入 Tab 序');
 
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -410,9 +406,8 @@ void main() {
           expect(image.width, 1024);
           expect(image.height, 640);
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          File(
-            '${output.path}/$phase-1024x640-$mode-top.png',
-          ).writeAsBytesSync(bytes!.buffer.asUint8List());
+          File('${output.path}/$phase-1024x640-$mode-top.png')
+              .writeAsBytesSync(bytes!.buffer.asUint8List());
         } finally {
           image.dispose();
         }
@@ -430,9 +425,8 @@ void main() {
         final image = await boundary.toImage(pixelRatio: 1);
         try {
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          File(
-            '${output.path}/$phase-1024x640-$mode-mpv-only-gated.png',
-          ).writeAsBytesSync(bytes!.buffer.asUint8List());
+          File('${output.path}/$phase-1024x640-$mode-mpv-only-gated.png')
+              .writeAsBytesSync(bytes!.buffer.asUint8List());
         } finally {
           image.dispose();
         }

@@ -177,6 +177,19 @@ void main() {
     return (ui?['osd'] as Map?)?.cast<String, Object?>() ?? const {};
   }
 
+  testWidgets('连接与服务保留出站代理但没有测速专用可信媒体入口', (tester) async {
+    await pumpSettings(tester, category: 'connections');
+    expect(
+      find.byKey(const ValueKey('settings-outbound-proxy-open')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('settings-trusted-media-open')),
+      findsNothing,
+    );
+    expect(find.text('可信媒体服务'), findsNothing);
+  });
+
   testWidgets('屏显区块存在，7 项开关齐全且中文名逐项正确', (tester) async {
     await openOsdPage(tester);
 
@@ -245,7 +258,7 @@ void main() {
     // 过时结论——那会让用户以为根本没有这个能力。
     expect(
       (traffic.subtitle! as Text).data,
-      '取自播放引擎的网络输入速率；取不到时显示 —',
+      '取自播放引擎或现有代理的下载速率；MDK 原生估计可能滞后，取不到时显示 —',
       reason: '副标题应说明数据来源与「取不到」的显示（精确文案）',
     );
     // 反向锁：副标题**不得**再写具体的 mpv 属性名。上一版写成

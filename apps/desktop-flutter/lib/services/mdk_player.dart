@@ -49,6 +49,7 @@ class MdkPlatformPlayer extends PlatformPlayer
   int? _openingGeneration;
   bool _disposed = false;
   bool _stoppedWithMedia = false;
+  bool _mediaOpen = false;
   final _renderedVideoFrames = StreamController<void>.broadcast();
   Timer? _ticker;
 
@@ -72,6 +73,25 @@ class MdkPlatformPlayer extends PlatformPlayer
 
   bool get hasVideo => _engineOrNull?.mediaInfo.video.isNotEmpty ?? false;
 
+  double? get networkBytesPerSecond {
+    if (_disposed ||
+        !_mediaOpen ||
+        _openingGeneration != null ||
+        state.completed) {
+      return null;
+    }
+    final uri = Uri.tryParse(_medias[_index].uri);
+    if (uri == null || uri.scheme.length <= 1 || uri.scheme == 'file') {
+      return null;
+    }
+    try {
+      final bitRate = _engineOrNull?.mediaInfo.bitRate;
+      return bitRate == null || bitRate < 0 ? null : bitRate / 8;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Stream<void> get onRenderedVideoFrame => _renderedVideoFrames.stream;
 
   MdkEngine _engine() {
@@ -90,6 +110,12 @@ class MdkPlatformPlayer extends PlatformPlayer
 
   void _onEngineState(MdkStateChange change) {
     if (_disposed || _openingGeneration != null) return;
+    if (change.current != MdkPlaybackState.paused) {
+      _mediaOpen =
+          change.current == MdkPlaybackState.playing &&
+          !_stoppedWithMedia &&
+          _medias.isNotEmpty;
+    }
     final playing = change.current == MdkPlaybackState.playing;
     if (state.playing == playing) return;
     state = state.copyWith(playing: playing);
@@ -267,6 +293,7 @@ class MdkPlatformPlayer extends PlatformPlayer
     final media = medias[index];
     final engine = _engine();
     _openingGeneration = generation;
+    _mediaOpen = false;
     _editedTimeline = null;
     _activeEditedClock = null;
     _lastClockSample = null;
@@ -343,6 +370,7 @@ class MdkPlatformPlayer extends PlatformPlayer
       _medias = medias;
       _index = index;
       _stoppedWithMedia = false;
+      _mediaOpen = true;
       state = state.copyWith(
         playlist: Playlist(medias, index: index),
         duration: Duration(milliseconds: durationMs),
@@ -568,6 +596,7 @@ class MdkPlatformPlayer extends PlatformPlayer
   @override
   Future<void> stop() async {
     if (_disposed) return;
+    _mediaOpen = false;
     _ticker?.cancel();
     _ticker = null;
     final generation = ++_generation;

@@ -1,5 +1,6 @@
 // ignore_for_file: invalid_use_of_protected_member
 
+import 'dart:async';
 import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
@@ -55,6 +56,36 @@ class _TextureMedia extends PlatformPlayer implements TexturePlaybackBackend {
     textureId.dispose();
     videoSize.dispose();
   }
+}
+
+class _OpeningMedia extends PlatformPlayer {
+  _OpeningMedia() : super(configuration: const PlayerConfiguration());
+
+  final initialized = Completer<void>();
+  final openStarted = Completer<void>();
+  final playRequests = <bool>[];
+  int failures = 0;
+  Future<void>? disposal;
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    playRequests.add(play);
+    if (failures > 0) {
+      failures--;
+      throw TimeoutException('initial load timeout');
+    }
+    state = state.copyWith(
+      duration: const Duration(seconds: 60),
+      playing: play,
+    );
+    durationController.add(state.duration);
+    playingController.add(play);
+    if (!openStarted.isCompleted) openStarted.complete();
+    await initialized.future;
+  }
+
+  @override
+  Future<void> dispose() => disposal ??= super.dispose();
 }
 
 void main() {
@@ -132,6 +163,121 @@ void main() {
       expect(backend.subtitleOffset, isNull);
     },
   );
+  test('open play false waits for initialization without autoplay', () async {
+    final backend = _OpeningMedia();
+    final controller = PlayerController(
+      player: Player(platformPlayer: backend),
+    );
+    final playing = <bool>[];
+    final subscription = backend.stream.playing.listen(playing.add);
+    addTearDown(() async {
+      controller.dispose();
+      await subscription.cancel();
+      await backend.dispose();
+    });
+    var completed = false;
+    final opening = controller
+        .open('https://example.invalid/paused.mp4', play: false)
+        .then((outcome) {
+          completed = true;
+          return outcome;
+        });
+    await backend.openStarted.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(completed, isFalse);
+    expect(controller.isLoading, isTrue);
+    expect(backend.playRequests, [false]);
+    backend.initialized.complete();
+    final outcome = await opening.timeout(const Duration(seconds: 1));
+    expect(outcome.succeeded, isTrue);
+    expect(controller.isLoading, isFalse);
+    expect(controller.isPlaying, isFalse);
+    expect(playing, isNot(contains(true)));
+  });
+
+  test('open defaults to autoplay after initialization', () async {
+    final backend = _OpeningMedia()..initialized.complete();
+    final controller = PlayerController(
+      player: Player(platformPlayer: backend),
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await backend.dispose();
+    });
+    final outcome = await controller.open(
+      'https://example.invalid/default.mp4',
+      awaitFirstFrame: false,
+    );
+    expect(outcome.succeeded, isTrue);
+    expect(backend.playRequests, [true]);
+    expect(controller.isPlaying, isTrue);
+  });
+
+  test('openWithRetry preserves paused intent for every attempt', () async {
+    final backend = _OpeningMedia()
+      ..failures = 1
+      ..initialized.complete();
+    final controller = PlayerController(
+      player: Player(platformPlayer: backend),
+    );
+    addTearDown(() async {
+      controller.dispose();
+      await backend.dispose();
+    });
+    final outcome = await controller.openWithRetry(
+      'https://example.invalid/retry.mp4',
+      play: false,
+    );
+    expect(outcome.succeeded, isTrue);
+    expect(backend.playRequests, [false, false]);
+    expect(controller.isPlaying, isFalse);
+  });
+
+  test(
+    'MDK paused open awaits prepare without sending a playing command',
+    () async {
+      final engine = FakeMdkEngine()
+        ..holdPrepare = true
+        ..info = const MdkMediaInfo(
+          durationMs: 60000,
+          video: [MdkStreamInfo(index: 0, width: 1280, height: 720)],
+        );
+      MdkEngineProvider.factory = () => engine;
+      final backend = MdkPlatformPlayer();
+      final controller = PlayerController(
+        player: Player(platformPlayer: backend),
+      );
+      final playing = <bool>[];
+      final subscription = backend.stream.playing.listen(playing.add);
+      addTearDown(() async {
+        controller.dispose();
+        await subscription.cancel();
+        await backend.dispose();
+        MdkEngineProvider.factory = FvpMdkEngine.create;
+      });
+      var completed = false;
+      final opening = controller
+          .open('https://example.invalid/mdk-paused.mp4', play: false)
+          .then((outcome) {
+            completed = true;
+            return outcome;
+          });
+      await Future<void>.delayed(Duration.zero);
+      expect(engine.pendingPrepares, hasLength(1));
+      expect(completed, isFalse);
+      expect(controller.isLoading, isTrue);
+      expect(engine.calls, isNot(contains('setPlaybackState:playing')));
+      engine.pendingPrepares.single.complete(0);
+      final outcome = await opening.timeout(const Duration(seconds: 1));
+      expect(outcome.succeeded, isTrue);
+      expect(controller.isLoading, isFalse);
+      expect(controller.isPlaying, isFalse);
+      expect(backend.state.playing, isFalse);
+      expect(engine.calls, isNot(contains('setPlaybackState:playing')));
+      expect(playing, isNot(contains(true)));
+    },
+  );
+
   test(
     'MDK diagnostic does not mistake clock progress for a rendered frame',
     () async {

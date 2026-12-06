@@ -73,9 +73,9 @@ class PlaybackOptionsPage extends StatelessWidget {
                       subtitle: Text(
                         mpvCore
                             ? 'MPV 内置解码，音频直通与多轨字幕由它负责；'
-                                  '改动在重新打开播放器后生效，不会打断当前播放。'
+                                  '此处设置后续播放的默认核心，不打断当前播放；也可在播放器内立即切换。'
                             : 'MDK 走系统解码，失败时回退软件解码；'
-                                  '改动在重新打开播放器后生效，不会打断当前播放。'
+                                  '此处设置后续播放的默认核心，不打断当前播放；也可在播放器内立即切换。'
                                   '下面的「仅 MPV」选项在 MDK 下置灰，取值保留。',
                       ),
                       trailing: SettingsDropdown<PlayerCore>(
@@ -335,7 +335,9 @@ class PlaybackOptionsPage extends StatelessWidget {
                         ? (mode) async {
                             if (mode == null) return;
                             await state.setPlayerOptions(
-                              state.playerOptions.copyWith(hdrPeakCompute: mode),
+                              state.playerOptions.copyWith(
+                                hdrPeakCompute: mode,
+                              ),
                             );
                           }
                         : null,

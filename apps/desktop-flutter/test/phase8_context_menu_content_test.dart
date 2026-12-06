@@ -254,7 +254,7 @@ void main() {
       await mouse.moveTo(Offset.zero);
     });
 
-    testWidgets('逐个展开每个分组：第 2 列的行数与内容表一致（共 51 项）', (tester) async {
+    testWidgets('逐个展开每个分组：第 2 列的行数与内容表一致（共 52 项）', (tester) async {
       await _openMenu(tester);
 
       // 计数口径是「该组飞出列的行数」：基线 44，加屏显样式 1 项、HDR 两项，
@@ -263,9 +263,9 @@ void main() {
       //
       // P2 的增减（相对 51）：弹幕三项从「轨道」挪进新的「弹幕」组 → 轨道
       // -3、弹幕 +3；「设置 → 弹幕库」子菜单删除 → 设置 -1。净 -1，即 50。
-      // 新增「显示片段高亮」开关后共 51。
+      // 新增「显示片段高亮」开关后共 51，再加「播放核心」入口共 52。
       const expected = <String, int>{
-        '播放': 11,
+        '播放': 12,
         '速度': 6,
         '字幕': 4,
         // 弹幕（开关 / 搜索弹幕… / 弹幕设置…）独立成组。
@@ -287,12 +287,13 @@ void main() {
       }
       expect(
         expected.values.reduce((a, b) => a + b),
-        51,
+        52,
         reason:
-            '十一个分组的项数之和必须是 51：P2 前是 51（基线 44 + 屏显样式 1 + '
+            '十一个分组的项数之和必须是 52：P2 前是 51（基线 44 + 屏显样式 1 + '
             'HDR 2 + 关键帧与缩略图 3 + 拖动暂停 1），'
             'P2 把弹幕三项从「轨道」挪进「弹幕」组（-3 +3），'
-            '并删除「设置 → 弹幕库」子菜单（-1），新增片段高亮开关（+1）',
+            '并删除「设置 → 弹幕库」子菜单（-1），新增片段高亮开关（+1），'
+            '新增播放核心入口（+1）',
       );
       for (final entry in expected.entries) {
         await _drill(tester, entry.key);
@@ -302,6 +303,17 @@ void main() {
           reason: '「${entry.key}」飞出列的行数不对',
         );
       }
+    });
+
+    testWidgets('「播放核心」展开 MPV 与 MDK，默认仅选中 MPV', (tester) async {
+      await _openMenu(tester);
+      await _drill(tester, '播放');
+      await _drill(tester, '播放核心：MPV');
+
+      final rows = _rowsAt(tester, 2);
+      expect(rows.map((row) => _labelOf(tester, row)), ['MPV', 'MDK']);
+      expect(rows.map((row) => _isChecked(tester, row)), [true, false]);
+      expect(rows.every((row) => !_isDisabled(tester, row)), isTrue);
     });
 
     // 死项检查现在要**走遍所有层级**：分组行把它们的孩子藏进了第 2 列，
@@ -610,11 +622,7 @@ void main() {
         for (final row in rows)
           if (_hasFlyout(tester, row)) _labelOf(tester, row),
       ];
-      expect(parents, [
-        '播放参数',
-        '字幕源',
-        '控制栏按钮',
-      ], reason: '设置组下的三棵子树必须都在，且顺序固定');
+      expect(parents, ['播放参数', '字幕源', '控制栏按钮'], reason: '设置组下的三棵子树必须都在，且顺序固定');
 
       // 至少一个**跳转项**：长文本表单留在专门页面（见 player_page 里的注释）。
       final leaves = [
@@ -860,11 +868,7 @@ void main() {
         findsNothing,
         reason: '「弹幕库」子菜单已被「弹幕 → 弹幕设置…」整页吸收，不得留在「设置」组',
       );
-      expect(
-        find.text('弹幕库'),
-        findsNothing,
-        reason: '「设置」组里不得再有「弹幕库」这一行',
-      );
+      expect(find.text('弹幕库'), findsNothing, reason: '「设置」组里不得再有「弹幕库」这一行');
     });
 
     // 本轮有意改落点：「弹幕设置…」不再直接 push 整页，而是先开页签式弹层；
