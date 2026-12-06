@@ -1681,6 +1681,44 @@ void main() {
       expect(calls, isEmpty);
     });
 
+    for (final scale in [1.0, 1.5, 2.0]) {
+      testWidgets('long source captions follow system scale $scale', (
+        tester,
+      ) async {
+        _useViewport(tester, 640, 720);
+        final snapshot = ValueNotifier<MultiSiteSearchOutcome?>(
+          _outcome(
+            keyword: '示例剧一个很长的标题验证字体缩放与完整文字区域',
+            entries: [
+              _entry(
+                'site-a',
+                vods: [_vod('long', name: '示例剧一个很长的标题验证字体缩放与完整文字区域')],
+              ),
+            ],
+            finished: true,
+          ),
+        );
+        await _openSheet(
+          tester,
+          snapshot: snapshot,
+          keyword: '示例剧一个很长的标题验证字体缩放与完整文字区域',
+          textScale: scale,
+          onProbe: (_) async => [_line('线路')],
+        );
+        final card = find.byType(PosterCard).first;
+        expect(card, findsOneWidget);
+        final caption = find
+            .descendant(of: card, matching: find.byType(Text))
+            .first;
+        expect(
+          MediaQuery.textScalerOf(tester.element(caption)).scale(14),
+          14 * scale,
+        );
+        expect(tester.getSize(card).height, greaterThanOrEqualTo(254));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('窄窗口与放大文字仍可全选并清除当前结果', (tester) async {
       _useViewport(tester, 800, 1000);
       await _openSheet(

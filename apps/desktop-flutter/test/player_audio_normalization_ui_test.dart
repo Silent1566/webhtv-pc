@@ -192,6 +192,12 @@ Future<void> _shiftN(WidgetTester tester) async {
   await tester.pump();
 }
 
+Future<void> _closeMenu(WidgetTester tester) async {
+  await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+  await tester.pump();
+  expect(find.byType(PlayerContextMenu), findsNothing);
+}
+
 /// 打开 设置 → 播放参数 里的「缓存」开关，触发一次**整表** mpv 参数写入。
 Future<void> _toggleCache(WidgetTester tester) async {
   if (find.byType(PlayerContextMenu).evaluate().isEmpty) {
@@ -255,7 +261,7 @@ void _pageTest(String description, Future<void> Function(WidgetTester) body) {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pump(Duration.zero);
     }
-  // skip 只收 bool；跳过理由见 support/libmpv_guard.dart。
+    // skip 只收 bool；跳过理由见 support/libmpv_guard.dart。
   }, skip: libmpvUnavailableReason != null);
 }
 
@@ -313,7 +319,7 @@ void main() {
       expect(f.media.writes, [('af', audioNormalizationAf)]);
       await _openVolume(tester);
       expect(_item(tester, 'audio_normalization').selected, isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await _closeMenu(tester);
       await _shiftN(tester);
       await _flush(tester);
       expect(f.state.playerOptions.audioNormalization, isFalse);
@@ -369,6 +375,11 @@ void main() {
       await _toggleCache(tester);
       await tester.pump();
       expect(f.state.playerOptions.cache, isFalse);
+      // 菜单持有焦点时隔离播放器快捷键；关闭并恢复焦点后才触发归一。
+      expect(find.byType(PlayerContextMenu), findsOneWidget);
+      await _shiftN(tester);
+      expect(f.state.playerOptions.audioNormalization, isFalse);
+      await _closeMenu(tester);
       await _shiftN(tester);
       expect(f.state.playerOptions.audioNormalization, isTrue);
       f.media.nonAfGate!.complete();

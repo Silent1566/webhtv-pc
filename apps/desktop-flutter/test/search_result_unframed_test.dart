@@ -83,6 +83,7 @@ Future<void> _mount(
   void Function(String, Vod)? onTapItem,
   Future<bool> Function(String)? onLoadMore,
   double? underlapViewportBottom,
+  double textScale = 1,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -91,6 +92,11 @@ Future<void> _mount(
   final theme = buildAppTheme(brightness);
   await tester.pumpWidget(
     MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(textScale)),
+        child: child!,
+      ),
       theme: theme.copyWith(
         platform: TargetPlatform.windows,
         textTheme: theme.textTheme.apply(fontFamily: _font),
@@ -174,6 +180,48 @@ Future<void> _capture(WidgetTester tester, String name) async {
 
 void main() {
   setUpAll(() => loadFixtureFonts(cjkFamily: _font));
+  for (final scale in [1.0, 1.5, 2.0]) {
+    testWidgets('long result title and subtitle scale $scale', (tester) async {
+      final outcome = MultiSiteSearchOutcome(
+        runId: 1,
+        keyword: '长标题',
+        totalSites: 1,
+        results: [
+          SiteSearchEntry(
+            siteKey: 'a',
+            siteName: '甲站',
+            result: SiteResult(
+              list: [
+                Vod(
+                  vodId: 'long',
+                  vodName: '很长的结果标题在系统字体放大后仍然保留两行',
+                  vodRemarks: '更新至第二十八集 · 完整版',
+                ),
+              ],
+            ),
+          ),
+        ],
+      )..finished = true;
+      await _mount(
+        tester,
+        outcome: outcome,
+        size: const Size(640, 720),
+        textScale: scale,
+      );
+      final card = find.byType(PosterCard).first;
+      final captions = find.descendant(of: card, matching: find.byType(Text));
+      expect(captions, findsNWidgets(2));
+      for (final element in captions.evaluate()) {
+        final paragraph = element.renderObject! as RenderParagraph;
+        expect(paragraph.textScaler.scale(14), 14 * scale);
+        expect(
+          paragraph.size.height,
+          paragraph.getMaxIntrinsicHeight(paragraph.size.width),
+        );
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('aggregate and site results have no page surface', (
     tester,

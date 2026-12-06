@@ -122,49 +122,52 @@ class SettingsNavRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: AppRadius.mdAll,
-        child: Padding(
-          // 水平不留内边距：同一列表里的 SwitchListTile 用 contentPadding: zero，
-          // 行若再缩进 8px，分隔线与悬停面的左右边缘就会和开关错开（锯齿轮廓）。
-          padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
-          child: Row(
-            children: [
-              Icon(icon, size: 20, color: scheme.onSurfaceVariant),
-              const SizedBox(width: AppSpace.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: theme.textTheme.bodyLarge),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: AppSpace.xs),
-                      Text(
-                        subtitle!,
-                        key: subtitleKey,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        // 与同一列表里的 SwitchListTile 副标题同号（ListTile 的
-                        // 副标题是 bodyMedium）：一个列表里两种副标题字号，读起来
-                        // 就是「有的行重、有的行轻」的无谓差异。
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
+    return Semantics(
+      button: true,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: AppRadius.mdAll,
+          child: Padding(
+            // 水平不留内边距：同一列表里的 SwitchListTile 用 contentPadding: zero，
+            // 行若再缩进 8px，分隔线与悬停面的左右边缘就会和开关错开（锯齿轮廓）。
+            padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+            child: Row(
+              children: [
+                Icon(icon, size: 20, color: scheme.onSurfaceVariant),
+                const SizedBox(width: AppSpace.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: theme.textTheme.bodyLarge),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: AppSpace.xs),
+                        Text(
+                          subtitle!,
+                          key: subtitleKey,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          // 与同一列表里的 SwitchListTile 副标题同号（ListTile 的
+                          // 副标题是 bodyMedium）：一个列表里两种副标题字号，读起来
+                          // 就是「有的行重、有的行轻」的无谓差异。
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: AppSpace.sm),
-              Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: scheme.onSurfaceVariant,
-              ),
-            ],
+                const SizedBox(width: AppSpace.sm),
+                Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -283,6 +286,7 @@ class _SettingsDropdownState<T> extends State<DropdownButton<T>> {
     final enabled = widget.onChanged != null && items.isNotEmpty;
     return MenuAnchor(
       childFocusNode: _focus,
+      crossAxisUnconstrained: false,
       onOpen: () => WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || items.isEmpty) return;
         final selectedIndex = items.indexWhere(
@@ -312,18 +316,25 @@ class _SettingsDropdownState<T> extends State<DropdownButton<T>> {
                   menu.open();
                 }
               },
-        child: Row(
-          mainAxisSize: widget.isExpanded ? MainAxisSize.max : MainAxisSize.min,
-          children: [
-            if (widget.isExpanded)
-              Expanded(
-                child: selected ?? widget.hint ?? const SizedBox.shrink(),
-              )
-            else
-              selected ?? widget.hint ?? const SizedBox.shrink(),
-            const SizedBox(width: AppSpace.xs),
-            const Icon(Icons.arrow_drop_down, size: 20),
-          ],
+        child: Semantics(
+          expanded: menu.isOpen,
+          child: Row(
+            mainAxisSize: widget.isExpanded
+                ? MainAxisSize.max
+                : MainAxisSize.min,
+            children: [
+              if (widget.isExpanded)
+                Expanded(
+                  child: selected ?? widget.hint ?? const SizedBox.shrink(),
+                )
+              else
+                Flexible(
+                  child: selected ?? widget.hint ?? const SizedBox.shrink(),
+                ),
+              const SizedBox(width: AppSpace.xs),
+              const Icon(Icons.arrow_drop_down, size: 20),
+            ],
+          ),
         ),
       ),
       menuChildren: [
@@ -351,7 +362,10 @@ class _SettingsDropdownState<T> extends State<DropdownButton<T>> {
                                 items[index].onTap?.call();
                                 widget.onChanged?.call(items[index].value);
                               },
-                        child: items[index].child,
+                        child: Semantics(
+                          selected: items[index].value == widget.value,
+                          child: items[index].child,
+                        ),
                       ),
                   ],
                 ),

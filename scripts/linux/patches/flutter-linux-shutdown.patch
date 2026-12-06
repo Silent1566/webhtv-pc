@@ -1,0 +1,227 @@
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -1035,6 +1035,11 @@
+ 
+   g_autoptr(GTask) task = g_task_new(self, cancellable, callback, user_data);
+ 
++  if (view_id == flutter::kFlutterImplicitViewId) {
++    g_task_return_boolean(task, TRUE);
++    return;
++  }
++
+   FlutterRemoveViewInfo info;
+   info.struct_size = sizeof(FlutterRemoveViewInfo);
+   info.view_id = view_id;
+--- a/engine/src/flutter/shell/platform/linux/fl_view.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view.cc
+@@ -545,6 +545,32 @@
+ 
+   // Realize the child widgets.
+   gtk_widget_realize(GTK_WIDGET(self->renderer));
++
++  if (self->engine != nullptr) {
++    FlTextInputHandler* handler = fl_engine_get_text_input_handler(self->engine);
++    if (handler != nullptr &&
++        fl_text_input_handler_get_widget(handler) == widget) {
++      fl_text_input_handler_set_widget(handler, widget);
++    }
++  }
++}
++
++// Implements GtkWidget::unrealize.
++static void fl_view_unrealize(GtkWidget* widget) {
++  FlView* self = FL_VIEW(widget);
++
++  if (self->engine != nullptr) {
++    FlTextInputHandler* handler = fl_engine_get_text_input_handler(self->engine);
++    if (handler != nullptr &&
++        fl_text_input_handler_get_widget(handler) == widget) {
++      // Detach before the native window loses its signal owner. Keep logical
++      // focus so realization can reattach if this view still owns input.
++      gtk_im_context_set_client_window(
++          fl_text_input_handler_get_im_context(handler), nullptr);
++    }
++  }
++
++  GTK_WIDGET_CLASS(fl_view_parent_class)->unrealize(widget);
+ }
+ 
+ static gboolean handle_key_event(FlView* self, GdkEventKey* key_event) {
+@@ -613,6 +639,7 @@
+ 
+   GtkWidgetClass* widget_class = GTK_WIDGET_CLASS(klass);
+   widget_class->realize = fl_view_realize;
++  widget_class->unrealize = fl_view_unrealize;
+   widget_class->focus_in_event = fl_view_focus_in_event;
+   widget_class->key_press_event = fl_view_key_press_event;
+   widget_class->key_release_event = fl_view_key_release_event;
+--- a/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
+@@ -759,6 +759,57 @@
+   g_main_loop_quit(static_cast<GMainLoop*>(user_data));
+ }
+ 
++TEST_F(FlEngineTest, RemoveImplicitView) {
++  g_autoptr(FlMockRenderable) renderable = fl_mock_renderable_new();
++  fl_engine_set_implicit_view(engine, FL_RENDERABLE(renderable));
++  fl_engine_get_embedder_api(engine)->RemoveView = MOCK_ENGINE_PROC(
++      RemoveView, ([](auto engine, const FlutterRemoveViewInfo* info) {
++        ADD_FAILURE() << "Implicit view must not reach embedder RemoveView";
++        return kInvalidArguments;
++      }));
++  bool completed = false;
++  fl_engine_remove_view(
++      engine, 0, nullptr,
++      [](GObject* object, GAsyncResult* result, gpointer user_data) {
++        g_autoptr(GError) error = nullptr;
++        EXPECT_TRUE(fl_engine_remove_view_finish(FL_ENGINE(object), result,
++                                                &error));
++        EXPECT_EQ(error, nullptr);
++        *static_cast<bool*>(user_data) = true;
++      },
++      &completed);
++  EXPECT_FALSE(completed);
++  g_autoptr(FlRenderable) removed = fl_engine_get_renderable(engine, 0);
++  EXPECT_EQ(removed, nullptr);
++  while (!completed) {
++    g_main_context_iteration(nullptr, TRUE);
++  }
++}
++
++TEST_F(FlEngineTest, RemoveImplicitViewCancelled) {
++  g_autoptr(GCancellable) cancellable = g_cancellable_new();
++  g_cancellable_cancel(cancellable);
++  fl_engine_get_embedder_api(engine)->RemoveView = MOCK_ENGINE_PROC(
++      RemoveView, ([](auto engine, const FlutterRemoveViewInfo* info) {
++        ADD_FAILURE() << "Implicit view must not reach embedder RemoveView";
++        return kInvalidArguments;
++      }));
++  bool completed = false;
++  fl_engine_remove_view(
++      engine, 0, cancellable,
++      [](GObject* object, GAsyncResult* result, gpointer user_data) {
++        g_autoptr(GError) error = nullptr;
++        EXPECT_FALSE(fl_engine_remove_view_finish(FL_ENGINE(object), result,
++                                                 &error));
++        EXPECT_TRUE(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED));
++        *static_cast<bool*>(user_data) = true;
++      },
++      &completed);
++  while (!completed) {
++    g_main_context_iteration(nullptr, TRUE);
++  }
++}
++
+ TEST_F(FlEngineTest, RemoveView) {
+   bool called = false;
+   fl_engine_get_embedder_api(engine)->RemoveView = MOCK_ENGINE_PROC(
+--- a/engine/src/flutter/shell/platform/linux/fl_view_test.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view_test.cc
+@@ -65,6 +65,88 @@
+   g_object_unref(view);
+ 
+   EXPECT_EQ(fl_text_input_handler_get_widget(handler), nullptr);
++}
++
++// Observe the real FlView vfunc without requiring a realized GL renderer.
++class ScopedParentUnrealize {
++ public:
++  explicit ScopedParentUnrealize(GtkWidget* widget)
++      : parent_(GTK_WIDGET_CLASS(
++            g_type_class_peek_parent(GTK_WIDGET_GET_CLASS(widget)))),
++        saved_(parent_->unrealize) {
++    parent_->unrealize = [](GtkWidget* widget) {
++      *static_cast<bool*>(g_object_get_data(
++          G_OBJECT(widget), "parent-unrealize-reached")) = true;
++    };
++  }
++  ~ScopedParentUnrealize() { parent_->unrealize = saved_; }
++
++ private:
++  GtkWidgetClass* parent_;
++  void (*saved_)(GtkWidget*);
++};
++
++TEST_F(FlViewTest, UnrealizeDetachesOnlyInputOwnerBeforeParent) {
++  for (int owner = 0; owner < 3; owner++) {
++    g_autoptr(FlView) view = fl_view_new(project);
++    g_object_ref_sink(view);
++    FlEngine* engine = fl_view_get_engine(view);
++    StartEngine(engine);
++    FlTextInputHandler* handler = fl_engine_get_text_input_handler(engine);
++    GtkIMContext* context = fl_text_input_handler_get_im_context(handler);
++    g_autoptr(GtkWidget) other = gtk_button_new();
++    g_object_ref_sink(other);
++    GtkWidget* expected_owner = owner == 0 ? GTK_WIDGET(view)
++                                         : owner == 1 ? other : nullptr;
++    fl_text_input_handler_set_widget(handler, expected_owner);
++    bool parent_reached = false;
++    g_object_set_data(G_OBJECT(view), "parent-unrealize-reached", &parent_reached);
++    {
++      flutter::testing::MockGtk mock;
++      if (owner == 0) {
++        EXPECT_CALL(mock, gtk_im_context_set_client_window(context, nullptr))
++            .Times(2)
++            .WillRepeatedly([&](GtkIMContext*, GdkWindow*) {
++              EXPECT_FALSE(parent_reached);
++            });
++      } else {
++        EXPECT_CALL(mock, gtk_im_context_set_client_window(testing::_, testing::_))
++            .Times(0);
++      }
++      ScopedParentUnrealize parent(GTK_WIDGET(view));
++      GTK_WIDGET_GET_CLASS(view)->unrealize(GTK_WIDGET(view));
++      parent_reached = false;
++      GTK_WIDGET_GET_CLASS(view)->unrealize(GTK_WIDGET(view));
++    }
++    EXPECT_TRUE(parent_reached);
++    EXPECT_EQ(fl_text_input_handler_get_widget(handler), expected_owner);
++    fl_text_input_handler_set_widget(handler, nullptr);
++  }
++}
++
++TEST_F(FlViewTest, UnrealizeWithoutStartedEngine) {
++  g_autoptr(FlView) view = fl_view_new(project);
++  g_object_ref_sink(view);
++  bool parent_reached = false;
++  g_object_set_data(G_OBJECT(view), "parent-unrealize-reached", &parent_reached);
++  ScopedParentUnrealize parent(GTK_WIDGET(view));
++  GTK_WIDGET_GET_CLASS(view)->unrealize(GTK_WIDGET(view));
++  EXPECT_TRUE(parent_reached);
++}
++
++TEST_F(FlViewTest, DisposePreservesOtherTextInputWidget) {
++  FlView* view = fl_view_new(project);
++  g_object_ref_sink(view);
++  g_autoptr(FlEngine) engine =
++      FL_ENGINE(g_object_ref(fl_view_get_engine(view)));
++  StartEngine(engine);
++  FlTextInputHandler* handler = fl_engine_get_text_input_handler(engine);
++  g_autoptr(GtkWidget) other = gtk_button_new();
++  g_object_ref_sink(other);
++  fl_text_input_handler_set_widget(handler, other);
++  g_object_unref(view);
++  EXPECT_EQ(fl_text_input_handler_get_widget(handler), other);
++  fl_text_input_handler_set_widget(handler, nullptr);
+ }
+ 
+ // FIXME(robert-ancell): Disabling this test as it requires the FlView
+@@ -194,17 +276,14 @@
+ 
+   FlView* secondary_view = fl_view_new_for_engine(engine);
+ 
+-  int64_t implicit_view_id = fl_view_get_id(implicit_view);
+   int64_t secondary_view_id = fl_view_get_id(secondary_view);
+ 
+   fl_gtk_widget_destroy(GTK_WIDGET(secondary_view));
+   fl_gtk_widget_destroy(GTK_WIDGET(implicit_view));
+ 
+-  EXPECT_EQ(removed_views->len, 2u);
++  EXPECT_EQ(removed_views->len, 1u);
+   EXPECT_EQ(GPOINTER_TO_INT(g_ptr_array_index(removed_views, 0)),
+             secondary_view_id);
+-  EXPECT_EQ(GPOINTER_TO_INT(g_ptr_array_index(removed_views, 1)),
+-            implicit_view_id);
+ }
+ 
+ // Check views deregistered with errors works.

@@ -118,11 +118,15 @@ class GlassSurface extends StatelessWidget {
   /// 亮色档的内衬垂直跨度：0.50（既有几何，冻结 —— 亮色像素逐字节不变）。
   static const double rimWashSpanLight = 0.50;
 
+  // 禁用采样而不拆掉包装层，避免系统偏好变化重建输入框等有状态子节点。
   Widget _sampleBackdrop({
     required bool enabled,
+    required bool highContrast,
     required ui.ImageFilter filter,
     required Widget child,
-  }) => enabled ? BackdropFilter(filter: filter, child: child) : child;
+  }) => enabled
+      ? BackdropFilter(enabled: !highContrast, filter: filter, child: child)
+      : child;
 
   BorderRadius get _resolvedRadius =>
       borderRadius ?? BorderRadius.all(Radius.circular(radius));
@@ -131,24 +135,29 @@ class GlassSurface extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final radius = _resolvedRadius;
+    final highContrast = MediaQuery.highContrastOf(context);
     final dark = scheme.brightness == Brightness.dark;
     // 亮底用更低的高光 alpha：纯白 rim 在昼间星表上会读成塑料边。
     final rimScale = dark ? 1.0 : 0.85;
     final resolvedBlur =
         blurSigma ?? (dark ? AppGlass.blurSigmaDark : AppGlass.blurSigmaLight);
-    final resolvedTint =
-        tintAlpha ?? (dark ? AppGlass.tintAlphaDark : AppGlass.tintAlphaLight);
-    final resolvedRim =
-        rimAlpha ?? (dark ? AppGlass.rimAlphaDark : AppGlass.rimAlphaLight);
+    final resolvedTint = highContrast
+        ? 1.0
+        : tintAlpha ??
+              (dark ? AppGlass.tintAlphaDark : AppGlass.tintAlphaLight);
+    final resolvedRim = highContrast
+        ? 0.0
+        : rimAlpha ?? (dark ? AppGlass.rimAlphaDark : AppGlass.rimAlphaLight);
     final resolvedWash =
         rimWash ??
         (dark ? GlassSurface.rimWashDark : GlassSurface.rimWashLight);
     final resolvedWashSpan =
         rimWashSpan ??
         (dark ? GlassSurface.rimWashSpanDark : GlassSurface.rimWashSpanLight);
-    final resolvedSheen =
-        sheenAlpha ??
-        (dark ? AppGlass.sheenAlphaDark : AppGlass.sheenAlphaLight);
+    final resolvedSheen = highContrast
+        ? 0.0
+        : sheenAlpha ??
+              (dark ? AppGlass.sheenAlphaDark : AppGlass.sheenAlphaLight);
     final resolvedSaturation =
         saturation ??
         (dark ? AppGlass.saturationDark : AppGlass.saturationLight);
@@ -158,6 +167,7 @@ class GlassSurface extends StatelessWidget {
       clipBehavior: clipBehavior,
       child: _sampleBackdrop(
         enabled: resolvedBlur > 0 || resolvedSaturation != 1,
+        highContrast: highContrast,
         filter: ui.ImageFilter.compose(
           outer: ui.ColorFilter.matrix(_saturationMatrix(resolvedSaturation)),
           inner: ui.ImageFilter.blur(

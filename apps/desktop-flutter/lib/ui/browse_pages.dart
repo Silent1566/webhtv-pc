@@ -69,6 +69,7 @@ import 'folder_browser_page.dart';
 import '../state/tmdb_state.dart';
 import 'ai_content/ai_recommendation_section.dart';
 import 'ai_settings_page.dart';
+import 'poster_caption_metrics.dart';
 import 'poster_image.dart';
 import 'async_action_feedback.dart';
 import 'browser_component_settings.dart';
@@ -168,10 +169,7 @@ class BrowsePage extends StatelessWidget {
 /// 跟着 `LayoutScale` 的密度档走（默认窗口 ≈ 185 / 11，1440p 全屏 ≈ 263 / 16）。
 const double _posterGridPadding = 16;
 
-/// 海报卡片文字区（标题 + 备注）的固定高度。
-///
-/// 给死高度而不是让它自适应：格子高度由「海报 2:3 + 本值」精确算出，文字区一旦
-/// 浮动，海报就会被压成非 2:3。
+/// 海报卡片文字区的常规密度下限。
 const double _posterCaptionHeight = 40;
 
 /// 顶部分类条（§17.1 分类区）：横向标签 + 选中下划线，**固定在网格上方**。
@@ -235,7 +233,12 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
         Material(
           type: MaterialType.transparency,
           child: Container(
-            height: 46,
+            height: math.max(
+              46,
+              MediaQuery.textScalerOf(context).scale(14) *
+                      (Theme.of(context).textTheme.bodyMedium?.height ?? 1) +
+                  8,
+            ),
             padding: EdgeInsets.only(
               left: widget.integratedHeader ? AppSpace.xs : AppSpace.sm,
               right: widget.integratedHeader ? AppSpace.lg : AppSpace.xs,
@@ -893,7 +896,7 @@ class _VodGrid extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final metrics = _gridMetrics(context, constraints.maxWidth);
+        final metrics = _gridMetrics(context, constraints.maxWidth, vods);
         return Stack(
           children: [
             NotificationListener<ScrollNotification>(
@@ -993,14 +996,22 @@ class _VodGrid extends StatelessWidget {
   static ({SliverGridDelegate delegate, int posterCacheWidth}) _gridMetrics(
     BuildContext context,
     double maxWidth,
+    List<Vod> vods,
   ) {
     final target = LayoutScale.cardWidth(context);
     final spacing = LayoutScale.gutter(context);
-    // 文字区不随密度档缩小：字号没变，缩它会溢出。
-    final caption = LayoutScale.caption(context, _posterCaptionHeight);
     final usable = maxWidth - _posterGridPadding * 2;
     final columns = LayoutScale.columnsFor(usable, target, spacing);
     final cellWidth = (usable - (columns - 1) * spacing) / columns;
+    final caption = posterCaptionExtent(
+      context,
+      width: cellWidth,
+      minimum: LayoutScale.caption(context, _posterCaptionHeight),
+      lineGap: _VodCard.captionLineGap,
+      captions: vods.map(
+        (vod) => (title: vod.vodName, subtitle: PosterBadge.textRemarkOf(vod)),
+      ),
+    );
     // cacheWidth 是物理像素：跟随当前 DPR，不照搬固定 2 倍，避免 1 倍屏多解码、
     // 高 DPI 屏欠采样。用 LayoutScale 推出的实际列宽，而非近似的目标卡宽。
     final posterCacheWidth = math.max(
@@ -1124,6 +1135,8 @@ class _BrowseBusyBar extends StatelessWidget {
 }
 
 class _VodCard extends StatelessWidget {
+  static const captionLineGap = 2.0;
+
   const _VodCard({
     super.key,
     required this.vod,
@@ -1183,37 +1196,26 @@ class _VodCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Expanded(
-            // 放大字号（无障碍）时只缩不放：文字区高度是固定值，不夹住就会溢出格子。
-            child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: 1.25,
-              child: Column(
-                children: [
+            child: Column(
+              children: [
+                Text(
+                  vod.vodName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: posterCaptionTitleStyle(theme),
+                ),
+                if (remark != null) ...[
+                  const SizedBox(height: captionLineGap),
                   Text(
-                    vod.vodName,
+                    remark,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontSize: 13,
-                      height: 1.2,
-                    ),
+                    style: posterCaptionSubtitleStyle(theme),
                   ),
-                  if (remark != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      remark,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontSize: 11,
-                        height: 1.2,
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
                 ],
-              ),
+              ],
             ),
           ),
         ],

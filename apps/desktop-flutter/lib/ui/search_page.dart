@@ -19,6 +19,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../core/navigation_playback_target.dart';
 import '../core/resume_matching.dart';
@@ -46,12 +47,36 @@ import 'shell_dock_insets.dart';
 import 'shell_navigation.dart';
 import 'tokens.dart';
 
-/// 热门推荐区的头部高度（标题行 24 + 间距 8 + 类目 tab 32）。
-///
-/// 必须是**与实际布局一致**的精确值：网格可用高度用
-/// `maxHeight - _hotHeaderHeight` 算，而头部又被强制放在这个高度的盒子里，
-/// 两边一致才能保证「列 × 行」恰好铺满而不是溢出或空一行。
-const double _hotHeaderHeight = 64;
+double _textHeight(BuildContext context, TextStyle? style) {
+  final painter = TextPainter(
+    text: TextSpan(
+      text: '热门推荐',
+      style: DefaultTextStyle.of(context).style.merge(style),
+    ),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout();
+  final height = painter.height;
+  painter.dispose();
+  return height;
+}
+
+double _hotHeadingHeight(BuildContext context) => math.max(
+  32,
+  math.max(
+        _textHeight(context, Theme.of(context).textTheme.titleSmall),
+        _textHeight(context, Theme.of(context).textTheme.labelLarge),
+      ) +
+      8,
+);
+
+double _hotTabsHeight(BuildContext context) => math.max(
+  32,
+  _textHeight(context, Theme.of(context).textTheme.labelLarge) + 10,
+);
+
+double _hotHeaderExtent(BuildContext context) =>
+    _hotHeadingHeight(context) + AppSpace.sm + _hotTabsHeight(context);
 
 /// Full-page host for pushed searches; shell-tab searches use [SearchPage] directly.
 class SearchRoutePage extends StatelessWidget {
@@ -417,7 +442,7 @@ class _SearchPageState extends State<SearchPage> {
   bool get _scopeScoped => _scopeSiteKey.isNotEmpty || _scopeGroup.isNotEmpty;
 
   /// 范围选择器（全部 / 当前站点 / 各分组）。
-  Widget _buildScopeButton() {
+  Widget _buildScopeButton(double maxWidth) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final selectedSite = _state.selectedSite;
@@ -430,7 +455,7 @@ class _SearchPageState extends State<SearchPage> {
       elevation: 0,
       key: const ValueKey('search-scope'),
       borderRadius: AppRadius.mdAll,
-      tooltip: '搜索范围',
+      tooltip: scoped ? '搜索范围：$_scopeLabel' : '搜索范围',
       position: PopupMenuPosition.under,
       onSelected: _onScopeSelected,
       itemBuilder: (context) => [
@@ -456,36 +481,41 @@ class _SearchPageState extends State<SearchPage> {
             child: Text('分组：$group'),
           ),
       ],
-      child: Ink(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpace.md + 1,
-          vertical: AppSpace.md + 1,
-        ),
-        decoration: scoped
-            ? BoxDecoration(
-                color: scheme.primaryContainer,
-                borderRadius: AppRadius.mdAll,
-              )
-            : null,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.filter_alt_outlined,
-              size: 18,
-              color: scoped ? scheme.primary : scheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: AppSpace.sm),
-            Text(
-              _scopeLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: scoped
-                  ? TextStyle(color: scheme.onPrimaryContainer)
-                  : null,
-            ),
-            const Icon(Icons.arrow_drop_down, size: 20),
-          ],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Ink(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpace.md + 1,
+            vertical: AppSpace.md + 1,
+          ),
+          decoration: scoped
+              ? BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: AppRadius.mdAll,
+                )
+              : null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.filter_alt_outlined,
+                size: 18,
+                color: scoped ? scheme.primary : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: AppSpace.sm),
+              Flexible(
+                child: Text(
+                  _scopeLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: scoped
+                      ? TextStyle(color: scheme.onPrimaryContainer)
+                      : null,
+                ),
+              ),
+              const Icon(Icons.arrow_drop_down, size: 20),
+            ],
+          ),
         ),
       ),
     );
@@ -632,111 +662,189 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _buildInputRow(bool searching, bool hasKeyword) {
-    return Row(
-      key: const ValueKey('search-input-row'),
-      children: [
-        if (_SearchRouteScope.canPopOf(context)) ...[
-          const BackButton(key: ValueKey('search-route-back')),
-          const SizedBox(width: AppSpace.sm),
-        ],
-        Expanded(
-          child: TextField(
-            key: const ValueKey('search-input'),
-            controller: _controller,
-            focusNode: _focusNode,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: '搜索影片',
-              hintText: '输入片名后回车,或点击搜索',
-              prefixIcon: const Icon(Icons.search),
-              suffixIcon: hasKeyword
-                  ? IconButton(
-                      key: const ValueKey('search-clear-input'),
-                      tooltip: '清空搜索',
-                      onPressed: _backToLanding,
-                      icon: const Icon(Icons.close),
-                    )
-                  : null,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final stacked =
+            constraints.maxWidth <
+            540 + 220 * scale + (searching ? 120 * scale : 0);
+        final input = Row(
+          children: [
+            if (_SearchRouteScope.canPopOf(context)) ...[
+              const BackButton(key: ValueKey('search-route-back')),
+              const SizedBox(width: AppSpace.sm),
+            ],
+            Expanded(
+              child: TextField(
+                key: const ValueKey('search-input'),
+                controller: _controller,
+                focusNode: _focusNode,
+                autofocus: true,
+                decoration: InputDecoration(
+                  labelText: '搜索影片',
+                  hintText: '输入片名后回车,或点击搜索',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: hasKeyword
+                      ? IconButton(
+                          key: const ValueKey('search-clear-input'),
+                          tooltip: '清空搜索',
+                          onPressed: _backToLanding,
+                          icon: const Icon(Icons.close),
+                        )
+                      : null,
+                ),
+                onSubmitted: (value) => _submit(value),
+                // 收起联想面板靠**点击外部**，而**不是**靠失焦。
+                //
+                // 为什么不能用 `_focusNode` 的失焦（实测缺陷，用户 2026-10-14：
+                // 「点击联想结果没有反应也没有输入到输入框中」）：点击面板里的
+                // `ListTile` 本身就会让输入框失焦，于是失焦处理先把面板卸载，
+                // 点击的抬起事件就再也落不到那个 ListTile 上——`onTap` 永远不会触发。
+                // 鼠标点击的按下/抬起跨越两帧，而 widget 测试的 down+up 在同一帧
+                // 内完成，所以这个缺陷能躲过 widget 测试。
+                onTapOutside: (_) {
+                  if (_suggestVisible) setState(() => _suggestVisible = false);
+                },
+              ),
             ),
-            onSubmitted: (value) => _submit(value),
-            // 收起联想面板靠**点击外部**，而**不是**靠失焦。
-            //
-            // 为什么不能用 `_focusNode` 的失焦（实测缺陷，用户 2026-10-14：
-            // 「点击联想结果没有反应也没有输入到输入框中」）：点击面板里的
-            // `ListTile` 本身就会让输入框失焦，于是失焦处理先把面板卸载，
-            // 点击的抬起事件就再也落不到那个 ListTile 上——`onTap` 永远不会触发。
-            // 鼠标点击的按下/抬起跨越两帧，而 widget 测试的 down+up 在同一帧
-            // 内完成，所以这个缺陷能躲过 widget 测试。
-            onTapOutside: (_) {
-              if (_suggestVisible) setState(() => _suggestVisible = false);
+          ],
+        );
+        final actions = <Widget>[
+          SpeechSearchButton(
+            onRecognized: (text) {
+              _controller.text = text;
+              _submit(text);
             },
           ),
-        ),
-        const SizedBox(width: AppSpace.md),
-        SpeechSearchButton(
-          onRecognized: (text) {
-            _controller.text = text;
-            _submit(text);
-          },
-        ),
-        IconButton(
-          key: const ValueKey('search-ai-recommendations'),
-          tooltip: 'AI关键词推荐',
-          onPressed: () => openAiBusiness(
-            context,
-            _state,
-            source: RecommendationSource.search,
-            keyword: _controller.text.trim(),
+          IconButton(
+            key: const ValueKey('search-ai-recommendations'),
+            tooltip: 'AI关键词推荐',
+            onPressed: () => openAiBusiness(
+              context,
+              _state,
+              source: RecommendationSource.search,
+              keyword: _controller.text.trim(),
+            ),
+            icon: const Icon(Icons.auto_awesome_outlined),
           ),
-          icon: const Icon(Icons.auto_awesome_outlined),
-        ),
-        _buildScopeButton(),
-        const SizedBox(width: AppSpace.md),
-        FilledButton.icon(
-          onPressed: searching ? null : _submit,
-          icon: const Icon(Icons.search),
-          label: const Text('搜索'),
-        ),
-        if (searching) ...[
-          const SizedBox(width: AppSpace.sm),
-          OutlinedButton.icon(
-            key: const ValueKey('search-cancel'),
-            onPressed: _state.cancelSearch,
-            icon: const Icon(Icons.cancel_outlined),
-            label: const Text('取消'),
+          _buildScopeButton(math.min(300 * scale, constraints.maxWidth / 2)),
+          const SizedBox(width: AppSpace.md),
+          FilledButton.icon(
+            onPressed: searching ? null : _submit,
+            icon: const Icon(Icons.search),
+            label: const Text('搜索'),
           ),
-        ],
-      ],
+          if (searching) ...[
+            const SizedBox(width: AppSpace.sm),
+            OutlinedButton.icon(
+              key: const ValueKey('search-cancel'),
+              onPressed: _state.cancelSearch,
+              icon: const Icon(Icons.cancel_outlined),
+              label: const Text('取消'),
+            ),
+          ],
+        ];
+        return Flex(
+          key: const ValueKey('search-input-row'),
+          direction: stacked ? Axis.vertical : Axis.horizontal,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(flex: stacked ? 0 : 1, fit: FlexFit.tight, child: input),
+            SizedBox(width: AppSpace.md, height: AppSpace.sm),
+            if (stacked)
+              SizedBox(
+                width: constraints.maxWidth,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: AppSpace.xs,
+                  runSpacing: AppSpace.xs,
+                  children: actions,
+                ),
+              )
+            else
+              Row(children: actions),
+          ],
+        );
+      },
     );
   }
 
   /// 未搜索时的落地页：历史 + 热门推荐（上游 SearchFragment 的主界面）。
   ///
-  /// 用 `Column` + `Expanded` 而不是整体 `ListView`：热门区要「按可用宽高恰好
-  /// 铺满」，就必须拿到**有限的**高度约束（`LayoutBuilder` 在无限高的滚动列表里
-  /// 只能得到 infinity）。因此历史区按自然高度、热门区吃掉剩下全部空间。
   Widget _buildLanding(double? viewportBottom) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpace.md,
-            vertical: AppSpace.sm,
-          ),
-          child: _buildHistorySection(),
-        ),
-        const SizedBox(height: AppSpace.lg),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpace.md,
-              vertical: AppSpace.sm,
+    const sectionPadding = EdgeInsets.symmetric(
+      horizontal: AppSpace.md,
+      vertical: AppSpace.sm,
+    );
+    final history = Padding(
+      padding: sectionPadding,
+      child: _buildHistorySection(),
+    );
+    if (_state.recentSearchKeywords.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          history,
+          const SizedBox(height: AppSpace.lg),
+          Expanded(
+            child: Padding(
+              padding: sectionPadding,
+              child: _buildHotSection(viewportBottom),
             ),
-            child: _buildHotSection(viewportBottom),
           ),
-        ),
-      ],
+        ],
+      );
+    }
+    final pool = _hotRanks[_hotTab] ?? const <SearchSuggestItem>[];
+    return ShellScrollUnderlap(
+      viewportBottom: viewportBottom,
+      builder: (context, constraints, leading) => CustomScrollView(
+        key: const ValueKey('search-landing-scroll'),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.only(top: leading, bottom: AppSpace.lg),
+              child: history,
+            ),
+          ),
+          SliverLayoutBuilder(
+            builder: (context, sliver) {
+              final available =
+                  constraints.maxHeight +
+                  leading -
+                  sliver.precedingScrollExtent -
+                  sectionPadding.vertical;
+              final layout = _resolveHotLayout(
+                context,
+                constraints.maxWidth - sectionPadding.horizontal,
+                available,
+                pool.length,
+              );
+              final window = _hotWindow(pool, layout);
+              return SliverPadding(
+                padding: sectionPadding.copyWith(
+                  bottom: AppSpace.sm + shellDockBottomInsetOf(context),
+                ),
+                sliver: SliverMainAxisGroup(
+                  slivers: [
+                    SliverToBoxAdapter(child: _buildHotHeader(layout)),
+                    if (window.isEmpty)
+                      SliverToBoxAdapter(child: _hotEmptyState(0))
+                    else
+                      SliverGrid.builder(
+                        gridDelegate: _hotGridDelegate(layout),
+                        itemCount: window.length,
+                        itemBuilder: (context, index) =>
+                            _hotCard(layout, window[index], index),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -815,26 +923,53 @@ class _SearchPageState extends State<SearchPage> {
   ///
   /// 点击语义**不是播放**：360kan 不是本应用可播放的站源，点卡片执行的是
   /// 「拿这个片名去各站点搜索」——与原来的词 chips 完全一致，只是换了呈现。
+  HotRankLayout _resolveHotLayout(
+    BuildContext context,
+    double width,
+    double height,
+    int poolSize,
+  ) {
+    final availableHeight = height - _hotHeaderExtent(context);
+    final caption = PosterCard.captionExtent(context);
+    return HotRankLayout.resolve(
+      availableWidth: width,
+      availableHeight: availableHeight,
+      poolSize: poolSize,
+      captionExtent:
+          caption > HotRankMetrics.captionIdeal ||
+              availableHeight < HotRankMetrics.minCardHeight
+          ? caption
+          : null,
+    );
+  }
+
+  List<SearchSuggestItem> _hotWindow(
+    List<SearchSuggestItem> pool,
+    HotRankLayout layout,
+  ) => hotRankWindow(
+    pool,
+    offset: _hotOffsets[_hotTab] ?? 0,
+    count: layout.itemCount,
+  );
+
   Widget _buildHotSection(double? viewportBottom) {
     final pool = _hotRanks[_hotTab] ?? const <SearchSuggestItem>[];
     return LayoutBuilder(
       builder: (context, constraints) {
-        final layout = HotRankLayout.resolve(
-          availableWidth: constraints.maxWidth,
-          // 头部（标题行 + 类目 tab）占固定高度，网格只能用剩下的。头部被强制成
-          // `_hotHeaderHeight`，这个减法才是精确的（否则多算/少算一行）。
-          availableHeight: constraints.maxHeight - _hotHeaderHeight,
-          poolSize: pool.length,
+        final layout = _resolveHotLayout(
+          context,
+          constraints.maxWidth,
+          constraints.maxHeight,
+          pool.length,
         );
-        final window = hotRankWindow(
-          pool,
-          offset: _hotOffsets[_hotTab] ?? 0,
-          count: layout.itemCount,
-        );
+        final window = _hotWindow(pool, layout);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SizedBox(height: _hotHeaderHeight, child: _buildHotHeader(layout)),
+            SizedBox(
+              height: _hotHeaderExtent(context),
+              child: _buildHotHeader(layout),
+            ),
             Expanded(
               child: ShellScrollUnderlap(
                 viewportBottom: viewportBottom,
@@ -856,7 +991,7 @@ class _SearchPageState extends State<SearchPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          height: 24,
+          height: _hotHeadingHeight(context),
           child: Row(
             children: [
               const Icon(Icons.local_fire_department_outlined, size: 18),
@@ -889,7 +1024,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
         const SizedBox(height: AppSpace.sm),
         SizedBox(
-          height: 32,
+          height: _hotTabsHeight(context),
           child: Row(
             children: [
               for (final category in HotRankCategory.values) ...[
@@ -919,19 +1054,10 @@ class _SearchPageState extends State<SearchPage> {
     List<SearchSuggestItem> window,
     double leading,
   ) {
-    final theme = Theme.of(context);
     if (window.isEmpty) {
       return Align(
         alignment: Alignment.topLeft,
-        child: Padding(
-          padding: EdgeInsets.only(top: AppSpace.sm + leading),
-          child: Text(
-            '热门榜单加载失败或为空（断网时可稍后重试）',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ),
+        child: _hotEmptyState(leading),
       );
     }
     return GridView.builder(
@@ -939,31 +1065,42 @@ class _SearchPageState extends State<SearchPage> {
         top: leading,
         bottom: shellDockBottomInsetOf(context),
       ),
-      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: layout.columns,
-        mainAxisExtent: layout.cardHeight,
-        crossAxisSpacing: HotRankMetrics.spacing,
-        mainAxisSpacing: HotRankMetrics.spacing,
-      ),
-      // 卡片宽仍是 140（`PosterCard` 自己定宽 + Column 的 crossAxisAlignment.start），
-      // 不拉满格子：格子比 140 宽出来的那点余量留在右侧，与结果区同宽同密度。
+      gridDelegate: _hotGridDelegate(layout),
       itemCount: window.length,
-      itemBuilder: (context, index) {
-        final item = window[index];
-        return PosterCard(
-          key: ValueKey('search-hot-${_hotTab.name}-$index'),
-          title: item.title,
-          imageUrl: item.cover,
-          subtitle: item.subtitle,
-          rank: item.rank,
-          score: item.score,
-          posterHeight: layout.posterHeight,
-          titleMaxLines: layout.titleLines,
-          onTap: () => _searchFrom(item.title),
-        );
-      },
+      itemBuilder: (context, index) => _hotCard(layout, window[index], index),
     );
   }
+
+  Widget _hotEmptyState(double leading) => Padding(
+    padding: EdgeInsets.only(top: AppSpace.sm + leading),
+    child: Text(
+      '热门榜单加载失败或为空（断网时可稍后重试）',
+      style: Theme.of(context).textTheme.bodySmall
+          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+    ),
+  );
+
+  SliverGridDelegateWithFixedCrossAxisCount _hotGridDelegate(
+    HotRankLayout layout,
+  ) => SliverGridDelegateWithFixedCrossAxisCount(
+    crossAxisCount: layout.columns,
+    mainAxisExtent: layout.cardHeight,
+    crossAxisSpacing: HotRankMetrics.spacing,
+    mainAxisSpacing: HotRankMetrics.spacing,
+  );
+
+  Widget _hotCard(HotRankLayout layout, SearchSuggestItem item, int index) =>
+      PosterCard(
+        key: ValueKey('search-hot-${_hotTab.name}-$index'),
+        title: item.title,
+        imageUrl: item.cover,
+        subtitle: item.subtitle,
+        rank: item.rank,
+        score: item.score,
+        posterHeight: layout.posterHeight,
+        titleMaxLines: layout.titleLines,
+        onTap: () => _searchFrom(item.title),
+      );
 
   /// 换一批：把窗口在候选池里前移一屏（`hotRankWindow` 会回绕）。
   void _shuffleHot(HotRankLayout layout) {

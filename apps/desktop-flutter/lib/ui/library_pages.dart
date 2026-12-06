@@ -18,6 +18,7 @@ import '../state/app_state.dart';
 import '../core/protocol.dart';
 import '../core/push_parser.dart';
 import 'glass_dialog.dart';
+import 'poster_caption_metrics.dart';
 import 'poster_image.dart';
 import 'browse_pages.dart';
 import 'common.dart';
@@ -46,16 +47,8 @@ const double _historyCardTargetWidth = 150;
 /// 历史卡片列间距（= 首页海报墙的列间距，见上）。
 const double _historyCardSpacing = 14;
 
-/// 历史卡片海报下方的文字区高度（片名 + 集名两行）。
-///
-/// 给死高度而不是让它自适应：格子高度由「海报 2:3 + 本值」精确算出，文字区
-/// 一旦浮动，海报就会被压成非 2:3（与首页 `_posterCaptionHeight` 同理）。
-const double _historyCaptionHeight = 40;
-
-/// 文字区允许的**最大**放大倍数（无障碍字号只缩不放）。
-///
-/// 与首页 `_VodCard` 同值同理由：文字区是固定高度，放大时不让步就会溢出格子。
-const double _historyTextScaleMax = 1.25;
+/// Caption reserve at ordinary text sizes, excluding the poster gap.
+const double _historyCaptionHeight = 44;
 
 /// 海报格度量：最近观看与收藏共用（`DESIGN.md` 的「内容网格」一套尺度）。
 ///
@@ -66,17 +59,63 @@ const double _historyTextScaleMax = 1.25;
 ///
 /// 与首页海报墙（`browse_pages.dart#_gridDelegate`）同一套算法：那份是文件
 /// 私有常量，改动时必须与 [_historyCardTargetWidth] 一起改。
-SliverGridDelegate _posterGridDelegate(double maxWidth) {
+SliverGridDelegate _posterGridDelegate(
+  BuildContext context,
+  double maxWidth,
+  Iterable<({String title, String? subtitle})> captions, {
+  double progressExtent = 0,
+}) {
   final usable = maxWidth - AppSpace.lg * 2;
   final columns = (usable / (_historyCardTargetWidth + _historyCardSpacing))
       .round()
       .clamp(2, 12);
   final cellWidth = (usable - (columns - 1) * _historyCardSpacing) / columns;
+  final caption = posterCaptionExtent(
+    context,
+    width: cellWidth,
+    minimum: _historyCaptionHeight - progressExtent,
+    captions: captions,
+  );
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
     crossAxisSpacing: _historyCardSpacing,
     mainAxisSpacing: AppSpace.sm,
-    mainAxisExtent: cellWidth * 1.5 + AppSpace.sm + _historyCaptionHeight,
+    mainAxisExtent: cellWidth * 1.5 + progressExtent + AppSpace.xs + caption,
+  );
+}
+
+class _HistoryToolbar extends StatelessWidget {
+  const _HistoryToolbar({required this.search, required this.actions});
+
+  final Widget search;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+      final wide = constraints.maxWidth >= 900 * scale;
+      return Flex(
+        direction: wide ? Axis.horizontal : Axis.vertical,
+        crossAxisAlignment: wide
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            flex: wide ? 1 : 0,
+            fit: wide ? FlexFit.tight : FlexFit.loose,
+            child: search,
+          ),
+          SizedBox(width: wide ? 12 : 0, height: wide ? 0 : 8),
+          Wrap(
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: actions,
+          ),
+        ],
+      );
+    },
   );
 }
 
@@ -364,27 +403,24 @@ class _HistoryPageState extends State<HistoryPage> {
                 padding: const EdgeInsets.all(12),
                 child: Material(
                   type: MaterialType.transparency,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            prefixIcon: Icon(Icons.search),
-                            hintText: '搜索片名或剧集名',
-                          ),
-                          onChanged: (value) => setState(() {
-                            final next = value.trim();
-                            _keyword = next;
-                            // 搜索词变化**不退出**模式，但多选态下必须清空已选
-                            // （否则会删到看不见的条目，`design/01` §3.2）。
-                            // `withKeyword` 在值未变时返回同一实例，所以这里
-                            // 无条件调用是安全的——它不会把用户刚勾的项清掉。
-                            _view = _view.withKeyword(next);
-                          }),
-                        ),
+                  child: _HistoryToolbar(
+                    search: TextField(
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search),
+                        hintText: '搜索片名或剧集名',
                       ),
-                      const SizedBox(width: 12),
+                      onChanged: (value) => setState(() {
+                        final next = value.trim();
+                        _keyword = next;
+                        // 搜索词变化**不退出**模式，但多选态下必须清空已选
+                        // （否则会删到看不见的条目，`design/01` §3.2）。
+                        // `withKeyword` 在值未变时返回同一实例，所以这里
+                        // 无条件调用是安全的——它不会把用户刚勾的项清掉。
+                        _view = _view.withKeyword(next);
+                      }),
+                    ),
+                    actions: [
                       // 工具栏按模式渲染（`design/01` §3.1）：
                       // 多选态下只留「取消」在工具栏，其余动作在下面的多选工具栏里。
                       if (_view.mode == HistoryViewMode.none) ...[
@@ -581,7 +617,17 @@ class _HistoryPageState extends State<HistoryPage> {
                                   AppSpace.lg + shellDockBottomInsetOf(context),
                                 ),
                                 gridDelegate: _posterGridDelegate(
+                                  context,
                                   constraints.maxWidth,
+                                  groups.map(
+                                    (group) => (
+                                      title: group.representative.vodName,
+                                      subtitle: _historySubtitle(
+                                        group.representative,
+                                      ),
+                                    ),
+                                  ),
+                                  progressExtent: 4,
                                 ),
                                 itemCount: groups.length,
                                 itemBuilder: (context, index) =>
@@ -595,6 +641,12 @@ class _HistoryPageState extends State<HistoryPage> {
         ),
       ),
     );
+  }
+
+  String _historySubtitle(HistoryGroupInput item) {
+    if (item.siteKey != pushSiteKey) return item.episodeName;
+    final label = pushEpisodeLabel(item.episodeName);
+    return label.isEmpty ? item.episodeName : label;
   }
 
   /// 单张历史卡片（对齐上游 `res/layout/adapter_vod.xml`）。
@@ -730,50 +782,26 @@ class _HistoryPageState extends State<HistoryPage> {
             ),
           ),
           const SizedBox(height: AppSpace.xs),
-          // 文字区与首页 `_VodCard` 同形：`Expanded` + 夹住缩放。
-          // `Expanded` 把文字区钉在固定高度上（格子高度已由 `mainAxisExtent`
-          // 算死），海报 2:3 不受文字影响。
-          //
-          // 字号/行高也**照抄首页 `_VodCard`**（13/1.2 与 11/1.2，而不是 M3 默认的
-          // 14/1.43 与 12/1.33）：这不是为了「好看」，是 1.25 倍 clamp 能不能成立
-          // 的算术前提——40px 文字区在 1.25 倍下只放得下 32px 的本征高度，
-          // M3 默认两行要 35.98px（×1.25 = 44.98px，溢出 5px，已实测）。
-          // 首页那套 28.8px（×1.25 = 36px）才留得住 4px 余量；两者不一致会让
-          // 「同一套尺度」名存实亡（`design/01` §2.2 第 1 条要求取值一致）。
           Expanded(
-            child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: _historyTextScaleMax,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    item.vodName,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontSize: 13,
-                      height: 1.2,
-                    ),
-                  ),
-                  Text(
-                    item.siteKey == pushSiteKey
-                        ? (pushEpisodeLabel(item.episodeName).isEmpty
-                              ? item.episodeName
-                              : pushEpisodeLabel(item.episodeName))
-                        : item.episodeName,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: 11,
-                      height: 1.2,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  item.vodName,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: posterCaptionTitleStyle(theme),
+                ),
+                Text(
+                  _historySubtitle(item),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: posterCaptionSubtitleStyle(theme),
+                ),
+              ],
             ),
           ),
         ],
@@ -1149,7 +1177,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                   AppSpace.lg + shellDockBottomInsetOf(context),
                             ),
                             gridDelegate: _posterGridDelegate(
+                              context,
                               constraints.maxWidth,
+                              items.map(
+                                (item) => (
+                                  title: item.title,
+                                  subtitle: _favoriteSubtitle(item),
+                                ),
+                              ),
                             ),
                             itemCount: items.length,
                             itemBuilder: (context, index) =>
@@ -1163,11 +1198,13 @@ class _FavoritesPageState extends State<FavoritesPage> {
     );
   }
 
+  String _favoriteSubtitle(FavoriteEntry item) =>
+      (item.subtitle ?? '').isEmpty ? _siteLabel(item.siteKey) : item.subtitle!;
+
   /// 单张收藏卡片：尺寸与文字排版**照抄**历史卡片（`_buildHistoryCard`），
   /// 这样两块海报墙在同一个窗口下不会出现两种格宽/字高。
   Widget _buildCard(BuildContext context, FavoriteEntry item) {
     final theme = Theme.of(context);
-    final siteLabel = _siteLabel(item.siteKey);
     final identity = '${item.kind}-${item.siteKey}-${item.targetId}';
     return InkWell(
       key: ValueKey('favorite-card-$identity'),
@@ -1202,7 +1239,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                       top: 6,
                       child: Align(
                         alignment: Alignment.centerLeft,
-                        child: _HistoryBadge(text: siteLabel),
+                        child: _HistoryBadge(text: _siteLabel(item.siteKey)),
                       ),
                     ),
                 ],
@@ -1211,35 +1248,25 @@ class _FavoritesPageState extends State<FavoritesPage> {
           ),
           const SizedBox(height: AppSpace.xs),
           Expanded(
-            child: MediaQuery.withClampedTextScaling(
-              maxScaleFactor: _historyTextScaleMax,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    item.title,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontSize: 13,
-                      height: 1.2,
-                    ),
-                  ),
-                  Text(
-                    (item.subtitle ?? '').isEmpty ? siteLabel : item.subtitle!,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontSize: 11,
-                      height: 1.2,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  item.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: posterCaptionTitleStyle(theme),
+                ),
+                Text(
+                  _favoriteSubtitle(item),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: posterCaptionSubtitleStyle(theme),
+                ),
+              ],
             ),
           ),
         ],

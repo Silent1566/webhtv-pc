@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "framework_revision": "6a19cca56475dbfba1478ee68d7bd0c2ef891da1",
+  "engine_revision": "af7e796e161ae0bb1ff0758c71a7105418bd9ded",
+  "patch": "scripts/linux/patches/flutter-linux-shutdown.patch",
+  "source_sha256": {
+    "engine/src/flutter/shell/platform/linux/fl_engine.cc": "1768f417b1a99b028842cbd5660bbedb659c41f45bfac86a087c68efd5f2dd1a",
+    "engine/src/flutter/shell/platform/linux/fl_engine_test.cc": "3b53bfb81992b1ab9dc02ad01ab0d9446d2dd20f0ba6bfd98d6658b42341aab7",
+    "engine/src/flutter/shell/platform/linux/fl_view.cc": "1e6b7a26c40eaf6af501bdab455ce0c07ebfc7c909aff535ef8d679b55022e66",
+    "engine/src/flutter/shell/platform/linux/fl_view_test.cc": "8181ecc0dbe36d96b9b3f7233d5bfffcf9cde36c9369f61c865304e6d6932c0d"
+  },
+  "resource_policy": {
+    "default_free_gib": 80,
+    "minimum_free_gib": 40,
+    "minimum_available_memory_gib": 16
+  },
+  "variants": [
+    "host_debug_unopt",
+    "host_release"
+  ],
+  "patch_sha256": "c8376ac8e4a93f8ddaf063adb93c14cbdd14a16a05a2bab13b3f8e85f1b7f156",
+  "deps_sha256": "495c99dafa4dab8e538c10679ef56242defa6d7f7c81aca5849057a582be12d5"
+}
