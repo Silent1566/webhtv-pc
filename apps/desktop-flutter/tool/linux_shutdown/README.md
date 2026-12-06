@@ -1,5 +1,8 @@
 # Linux GTK/Fcitx lifetime regression
 
+The separate local-media MDK playback shutdown test is documented in
+[PLAYBACK.md](PLAYBACK.md); it does not require Fcitx/pinyin.
+
 This is a **GTK-only lifecycle test**, not full patched-FlView/WebHTV integration.
 It does not build Flutter, edit the engine, install a module, change the host IME,
 or claim the implicit-view engine shutdown error is fixed.

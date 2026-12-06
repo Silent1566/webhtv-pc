@@ -1,5 +1,9 @@
 # Linux shutdown repair
 
+The separate [MDK global-log shutdown fix](mdk-log-shutdown.md) addresses the
+playback-after-exit SIGABRT in the application runner. It does not activate or
+change the Flutter/Fcitx candidate described here.
+
 ## Current acceptance state
 
 The user selected maintenance of minimal, version-locked Linux runtime patches
