@@ -89,6 +89,7 @@ class ExternalMetaService {
   }
   final Map<String, Future<ExternalDetail?>> _details = {};
   final Map<String, Future<ExternalPersonDetail?>> _people = {};
+  final Map<String, Future<List<TmdbVideo>>> _doubanVideoRequests = {};
 
   /// 跨源身份映射缓存（「来源|查询键」→ 身份或 null）。
   final Map<String, MetaIdentity?> _resolved = {};
@@ -97,6 +98,7 @@ class ExternalMetaService {
   MetaQuery? _activeQuery;
   int _generation = 0;
   int _commentsEpoch = 0;
+  int _videosEpoch = 0;
   bool _closed = false;
 
   bool get isEnabled => !_closed && (_enabled?.call() ?? true);
@@ -442,16 +444,20 @@ class ExternalMetaService {
     }
   }
 
-  void clearCache({bool preserveComments = false}) {
+  void clearCache({bool preserveComments = false, bool preserveVideos = false}) {
     if (const bool.fromEnvironment('WEBHTV_DETAIL_WORK_DIAGNOSTICS') &&
         _auditEvents < 24) {
       _auditEvents++;
       _note('[detail-meta-service-audit] event=clear '
           'generation=$_generation nextGeneration=${_generation + 1} '
-          'preserveComments=$preserveComments');
+          'preserveComments=$preserveComments preserveVideos=$preserveVideos');
     }
     _generation++;
     if (!preserveComments) _commentsEpoch++;
+    if (!preserveVideos) {
+      _videosEpoch++;
+      _doubanVideoRequests.clear();
+    }
     _resolved.clear();
     _details.clear();
     _people.clear();
@@ -899,6 +905,67 @@ class ExternalMetaService {
     final parsed = value is num ? value.toDouble() : double.tryParse('$value');
     if (parsed == null || !parsed.isFinite || parsed <= 0) return 0;
     return parsed > 10 ? 10 : parsed;
+  }
+
+  Future<List<TmdbVideo>> doubanVideos(
+    MetaQuery query, {
+    MetaIdentity? pinned,
+  }) {
+    final douban = _douban;
+    final epoch = _videosEpoch;
+    if (douban == null || !_doubanVideosCurrent(epoch)) {
+      return Future.value(const []);
+    }
+    final identity = pinned?.kind == MetaSourceKind.douban ? pinned : null;
+    final key = identity?.key ?? query.key;
+    final existing = _doubanVideoRequests[key];
+    if (existing != null) return existing;
+
+    late final Future<List<TmdbVideo>> pending;
+    pending = _loadDoubanVideos(douban, query, epoch, identity).whenComplete(
+      () {
+        if (identical(_doubanVideoRequests[key], pending)) {
+          _doubanVideoRequests.remove(key);
+        }
+      },
+    );
+    _doubanVideoRequests[key] = pending;
+    return pending;
+  }
+
+  bool _doubanVideosCurrent(int epoch) =>
+      isEnabled &&
+      epoch == _videosEpoch &&
+      pipeline.orderOf(MetaField.videos).contains(MetaSourceKind.douban);
+
+  Future<List<TmdbVideo>> _loadDoubanVideos(
+    DoubanRecommendationService douban,
+    MetaQuery query,
+    int epoch,
+    MetaIdentity? pinned,
+  ) async {
+    try {
+      final identity = pinned ??
+          MetaMatchRules.choose(await douban.searchMeta(query), query: query)
+              ?.identity;
+      if (identity == null || !_doubanVideosCurrent(epoch)) return const [];
+
+      final subject = await douban.metaSubject(identity.id, isTv: identity.isTv);
+      if (!_doubanVideosCurrent(epoch)) return const [];
+      final trailers = subject['trailers'];
+      if (trailers is! List) return const [];
+
+      final seen = <String>{};
+      final videos = <TmdbVideo>[];
+      for (final entry in trailers) {
+        final video = TmdbVideo.fromDoubanJson(entry, isTv: identity.isTv);
+        if (video != null && seen.add(video.identity)) videos.add(video);
+      }
+      return List.unmodifiable(videos);
+    } catch (_) {
+      _note('豆瓣相关视频获取失败', warn: true);
+      return const [];
+    }
   }
 
   /// 按标题直接取短评：**不依赖 TMDB 是否匹配**。

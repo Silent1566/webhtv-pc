@@ -321,6 +321,7 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       ),
       sourceName: sourceName,
       service: _state.tmdbService,
+      externalMeta: _state.externalMetaService,
       recommendationDependencies: _state.recommendationDependencies,
       onSearchTitle: (title) => _searchRecommendation(title),
       onSearchSource: (title, identity) =>

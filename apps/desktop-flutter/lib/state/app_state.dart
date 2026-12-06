@@ -2285,7 +2285,10 @@ class AppState extends ChangeNotifier
     final store = _uiPreferences;
     if (store == null) return false;
     final saved = await store.pinMetaOverride(vodId, identity);
-    _externalMetaService?.clearCache(preserveComments: true);
+    _externalMetaService?.clearCache(
+      preserveComments: true,
+      preserveVideos: true,
+    );
     _notifyIfAlive();
     return saved;
   }
@@ -2294,7 +2297,10 @@ class AppState extends ChangeNotifier
     final store = _uiPreferences;
     if (store == null) return false;
     final saved = await store.unpinMetaOverride(vodId);
-    _externalMetaService?.clearCache(preserveComments: true);
+    _externalMetaService?.clearCache(
+      preserveComments: true,
+      preserveVideos: true,
+    );
     _notifyIfAlive();
     return saved;
   }
@@ -2305,8 +2311,15 @@ class AppState extends ChangeNotifier
     final commentsChanged =
         metaPipeline.ruleOf(MetaField.comments) !=
         pipeline.ruleOf(MetaField.comments);
+    final videosChanged =
+        metaPipeline.ruleOf(MetaField.videos) !=
+        pipeline.ruleOf(MetaField.videos);
     final saved = store.rememberMetaPipeline(pipeline);
-    _externalMetaService?.clearCache(preserveComments: !commentsChanged);
+    _externalMetaService?.clearCache(
+      preserveComments: !commentsChanged,
+      preserveVideos: !videosChanged,
+    );
+    if (videosChanged) _reloadRelatedTmdbVideos();
     notifyListeners();
     return saved;
   }
@@ -2316,6 +2329,12 @@ class AppState extends ChangeNotifier
     if (store == null) return false;
     final saved = store.rememberExternalMetaEnabled(enabled);
     _externalMetaService?.clearCache();
+    final videos = metaPipeline.ruleOf(MetaField.videos);
+    if (videos.mode == MetaFieldMode.priority &&
+        videos.order.firstOrNull == MetaSourceKind.douban &&
+        videos.order.contains(MetaSourceKind.tmdb)) {
+      _reloadRelatedTmdbVideos();
+    }
     notifyListeners();
     return saved;
   }
@@ -5036,6 +5055,15 @@ class AppState extends ChangeNotifier
     }
   }
 
+  void _reloadRelatedTmdbVideos() {
+    final state = _tmdbState;
+    if (state != null) {
+      unawaited(
+        state.loadVideos(generation: state.generation, resetPriority: true),
+      );
+    }
+  }
+
   /// TMDB 状态（`04` §2.2）。首次访问时构造；未配置时构造出的实例
   /// 会进入 `disabled` 阶段，不发起任何请求。
   TmdbState get tmdb => _tmdbState ??= TmdbState(
@@ -5045,6 +5073,14 @@ class AppState extends ChangeNotifier
     seasonService: _ensureTmdbSeasonService(),
     enrichmentService: _ensureTmdbEnrichmentService(),
     isCurrentRun: () => _tmdbRunId == _detailRunId,
+    videosEnabled: () =>
+        metaPipeline.orderOf(MetaField.videos).contains(MetaSourceKind.tmdb),
+    deferVideoRequests: () {
+      final videos = metaPipeline.ruleOf(MetaField.videos);
+      return externalMetaEnabled &&
+          videos.mode == MetaFieldMode.priority &&
+          videos.order.firstOrNull == MetaSourceKind.douban;
+    },
     onMatched: _rememberDetailIdentity,
   );
 

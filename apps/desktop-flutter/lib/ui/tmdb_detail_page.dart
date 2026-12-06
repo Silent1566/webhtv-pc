@@ -16,16 +16,22 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/scheduler.dart';
 
 import '../core/app_error.dart';
 import '../core/detail_ratings.dart';
 import '../core/detail_recommendation.dart';
+import '../core/external_meta.dart';
+import '../core/meta_pipeline.dart';
+import '../core/meta_source.dart';
+import '../core/related_videos.dart';
 import '../core/playback_platform.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_media.dart';
 import '../services/detail_rating_service.dart';
+import '../services/external_meta_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/ui_preferences_store.dart';
 import '../state/detail_ratings_state.dart';
@@ -48,6 +54,7 @@ class TmdbDetailPage extends StatefulWidget {
     super.key,
     required this.service,
     required this.identity,
+    this.externalMeta,
     this.initialItem,
     this.onSearchSource,
     this.onOpenVideo,
@@ -64,6 +71,7 @@ class TmdbDetailPage extends StatefulWidget {
   });
 
   final TmdbService service;
+  final ExternalMetaService? externalMeta;
 
   /// 底部推荐行的依赖（AppState 注入）；为空时本页自建一份最小组件
   /// （仅 service + 默认缓存目录），保持既有构造调用方不用改。
@@ -141,6 +149,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   late bool _episodeGridMode = widget.initialViewMode == UiEpisodeViewMode.grid;
 
   int _generation = 0;
+  int _videoGeneration = 0;
+  MetaFieldRule? _videoRule;
   bool _disposed = false;
 
   @override
@@ -180,6 +190,18 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   }
 
   @override
+  void didUpdateWidget(covariant TmdbDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.identity != widget.identity ||
+        oldWidget.service != widget.service) {
+      unawaited(_load());
+    } else if (_data != null &&
+        (oldWidget.externalMeta != widget.externalMeta ||
+            !_sameVideoRule(_videoRule, _currentVideoRule))) {
+      unawaited(_loadVideos(_generation, _selectedSeason));
+    }
+  }
+
   @override
   void dispose() {
     _backdropReadiness.dispose();
@@ -191,16 +213,22 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     }
     _disposed = true;
     _generation++;
+    _videoGeneration++;
     super.dispose();
   }
 
   Future<void> _load() async {
     if (_disposed) return;
-    _generation++;
-    final generation = _generation;
+    final generation = ++_generation;
+    _videoGeneration++;
     setState(() {
       _phase = TmdbLoadPhase.loading;
       _error = null;
+      _data = widget.initialItem == null
+          ? null
+          : TmdbDetailData.fromItem(widget.initialItem!);
+      _episodeCards = const [];
+      _videos = const [];
     });
     try {
       final snapshot =
@@ -237,9 +265,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         _phase = TmdbLoadPhase.ready;
       });
       if (selected >= 0) {
-        await _loadEpisodes(generation, selected);
+        unawaited(_loadEpisodes(generation, selected));
       }
-      await _loadVideos(generation, selected);
+      unawaited(_loadVideos(generation, selected));
     } on TmdbCancelledException {
       if (_disposed || generation != _generation) return;
       setState(() => _phase = TmdbLoadPhase.idle);
@@ -289,19 +317,84 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     }
   }
 
-  Future<void> _loadVideos(int generation, int season) async {
-    final item = widget.initialItem;
-    if (item == null) return;
-    try {
-      final videos = await widget.service.videos(
-        item,
-        seasonNumber: season >= 0 ? season : null,
+  MetaFieldRule get _currentVideoRule {
+    final external = widget.externalMeta;
+    if (external == null) {
+      return const MetaFieldRule(
+        field: MetaField.videos,
+        mode: MetaFieldMode.priority,
+        order: [MetaSourceKind.tmdb],
       );
-      if (_disposed || generation != _generation) return;
-      setState(() => _videos = videos);
-    } catch (_) {
-      if (_disposed || generation != _generation) return;
-      setState(() => _videos = const []);
+    }
+    final rule = external.pipeline.ruleOf(MetaField.videos);
+    return external.isEnabled
+        ? rule
+        : rule.copyWith(
+            order: rule.order
+                .where((source) => source == MetaSourceKind.tmdb)
+                .toList(),
+          );
+  }
+
+  static bool _sameVideoRule(MetaFieldRule? a, MetaFieldRule b) =>
+      a != null && a.mode == b.mode && listEquals(a.order, b.order);
+
+  Future<void> _loadVideos(int generation, int season) async {
+    final data = _data;
+    if (data == null || _disposed || generation != _generation) return;
+    final request = ++_videoGeneration;
+    final rule = _currentVideoRule;
+    _videoRule = rule;
+    final external = widget.externalMeta;
+    final service = widget.service;
+    final item = TmdbItem(
+      tmdbId: widget.identity.tmdbId,
+      mediaType: widget.identity.mediaType,
+      title: data.title,
+    );
+    final query = MetaQuery(
+      title: data.title,
+      aliases: [data.originalTitle],
+      year: int.tryParse(data.yearLabel) ?? 0,
+      isTv: data.isTv,
+    );
+    var douban = const <TmdbVideo>[];
+    var tmdb = const <TmdbVideo>[];
+    bool current() =>
+        !_disposed && generation == _generation && request == _videoGeneration;
+    setState(() => _videos = const []);
+
+    Future<void> load(MetaSourceKind source) async {
+      if (!current()) return;
+      var videos = const <TmdbVideo>[];
+      try {
+        videos = switch (source) {
+          MetaSourceKind.douban =>
+            await external?.doubanVideos(query) ?? const [],
+          MetaSourceKind.tmdb => await service.videos(
+            item,
+            seasonNumber: season >= 0 ? season : null,
+          ),
+          _ => const [],
+        };
+      } catch (_) {
+        // 每个来源独立失败，不清除已取得的其他来源。
+      }
+      if (!current()) return;
+      if (source == MetaSourceKind.douban) douban = videos;
+      if (source == MetaSourceKind.tmdb) tmdb = videos;
+      setState(() {
+        _videos = selectRelatedVideos(rule, douban: douban, tmdb: tmdb);
+      });
+    }
+
+    if (rule.mode == MetaFieldMode.priority) {
+      for (final source in rule.order) {
+        await load(source);
+        if (!current() || _videos.isNotEmpty) break;
+      }
+    } else {
+      await Future.wait(rule.order.map(load));
     }
   }
 
@@ -315,7 +408,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       _selectedSeason = season;
       _episodeCards = const [];
     });
-    await _loadEpisodes(_generation, season);
+    unawaited(_loadEpisodes(_generation, season));
+    await _loadVideos(_generation, season);
   }
 
   /// 默认选中季度：优先第一个**正片**季度（特别篇不作为默认）。
@@ -520,6 +614,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
           onSearchSource: widget.onSearchSource,
           onOpenItem: _openItem,
           service: widget.service,
+          externalMeta: widget.externalMeta,
           item: TmdbItem(
             tmdbId: widget.identity.tmdbId,
             mediaType: widget.identity.mediaType,
@@ -583,6 +678,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       MaterialPageRoute<void>(
         builder: (_) => TmdbDetailPage(
           service: widget.service,
+          externalMeta: widget.externalMeta,
           identity: identity,
           initialItem: item,
           // 二级页沿用同一份评分服务与 Key：再 new 一个会让同一部作品查两次。

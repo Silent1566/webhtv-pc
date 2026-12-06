@@ -80,6 +80,66 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('相关视频默认豆瓣在前，可以拖动排序并全部停用', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('meta-video-settings');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final state = AppState(
+      paths: AppPaths.resolve(overrides: {
+        'config': dir.path,
+        'data': dir.path,
+        'cache': '${dir.path}/cache',
+        'state': '${dir.path}/state',
+      }),
+      log: LogService(),
+    );
+    addTearDown(state.dispose);
+    await tester.runAsync(state.bootstrap);
+    tester.view.physicalSize = const Size(1200, 6000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: MetaSourcesPage(state: state)));
+    await settle(tester);
+
+    final douban = find.byKey(const ValueKey('meta-source-videos-douban'));
+    final tmdb = find.byKey(const ValueKey('meta-source-videos-tmdb'));
+    Finder checkbox(Finder row) =>
+        find.descendant(of: row, matching: find.byType(Checkbox));
+    expect(find.text('相关视频'), findsOneWidget);
+    expect(tester.widget<Checkbox>(checkbox(douban)).value, isTrue);
+    expect(tester.widget<Checkbox>(checkbox(tmdb)).value, isTrue);
+    expect(tester.getTopLeft(douban).dy, lessThan(tester.getTopLeft(tmdb).dy));
+    expect(find.byKey(const ValueKey('meta-source-videos-bangumi')), findsNothing);
+
+    final handle = find.descendant(
+      of: douban,
+      matching: find.byType(ReorderableDragStartListener),
+    );
+    final drag = await tester.startGesture(tester.getCenter(handle));
+    await tester.pump();
+    for (var step = 0; step < 8; step++) {
+      await drag.moveBy(const Offset(0, 10));
+      await tester.pump(const Duration(milliseconds: 35));
+    }
+    await drag.up();
+    await tester.pump(const Duration(seconds: 1));
+    await settle(tester);
+    expect(state.metaPipeline.orderOf(MetaField.videos), [
+      MetaSourceKind.tmdb,
+      MetaSourceKind.douban,
+    ]);
+    await tester.tap(checkbox(tmdb));
+    await settle(tester);
+    await tester.tap(checkbox(douban));
+    await settle(tester);
+    expect(tester.widget<Checkbox>(checkbox(douban)).value, isFalse);
+    expect(tester.widget<Checkbox>(checkbox(tmdb)).value, isFalse);
+
+    final reloaded = UiPreferencesStore(path: '${state.paths.configDir}/settings.json');
+    await tester.runAsync(reloaded.load);
+    expect(reloaded.metaPipeline.orderOf(MetaField.videos), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('勾掉 Wikidata 后管线立即生效并落盘', (tester) async {
     final dir = Directory.systemTemp.createTempSync('meta-sources');
     addTearDown(() => dir.deleteSync(recursive: true));
