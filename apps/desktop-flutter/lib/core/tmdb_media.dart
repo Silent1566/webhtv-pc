@@ -278,8 +278,26 @@ class TmdbVideo {
     this.scope = TmdbVideoScope.tv,
     this.seasonNumber = 0,
     this.episodeNumber = 0,
-  });
+  }) : _doubanCover = null;
 
+  const TmdbVideo._douban({
+    required this.key,
+    required this.name,
+    required this.type,
+    required this.scope,
+    required this.publishedAt,
+    required String cover,
+  }) : id = key,
+       site = 'Douban',
+       _doubanCover = cover,
+       official = false,
+       size = 0,
+       iso6391 = '',
+       iso31661 = '',
+       seasonNumber = 0,
+       episodeNumber = 0;
+
+  final String? _doubanCover;
   final String id;
   final String key;
   final String site;
@@ -298,10 +316,13 @@ class TmdbVideo {
   String get identity => '$site|$key';
 
   /// 浏览器打开地址。
-  String get watchUrl => 'https://www.youtube.com/watch?v=$key';
+  String get watchUrl => _doubanCover == null
+      ? 'https://www.youtube.com/watch?v=$key'
+      : 'https://movie.douban.com/trailer/$key/';
 
   /// 缩略图地址。
-  String get thumbnailUrl => 'https://i.ytimg.com/vi/$key/hqdefault.jpg';
+  String get thumbnailUrl =>
+      _doubanCover ?? 'https://i.ytimg.com/vi/$key/hqdefault.jpg';
 
   String get scopeLabel => switch (scope) {
     TmdbVideoScope.movie => '电影',
@@ -327,6 +348,37 @@ class TmdbVideo {
       default:
         return type.isEmpty ? '视频' : type;
     }
+  }
+
+  static final _doubanId = RegExp(r'^[0-9]{1,18}$');
+
+  /// 豆瓣详情里的视频条目；用公开播放页，不缓存带时效的 MP4 地址。
+  static TmdbVideo? fromDoubanJson(Object? value, {required bool isTv}) {
+    if (value is! Map) return null;
+    final rawId = value['id'];
+    final id = rawId is int ? rawId.toString() : _asString(rawId) ?? '';
+    final title = (_asString(value['title']) ?? '').trim();
+    if (!_doubanId.hasMatch(id) || title.isEmpty) return null;
+    final type = switch (_asString(value['type_name'])) {
+      '片段' || '正片片段' => 'Clip',
+      '花絮' || '制作花絮' => 'Featurette',
+      '预告片' || null || '' => 'Trailer',
+      final other => other,
+    };
+    final cover = Uri.tryParse(_asString(value['cover_url']) ?? '');
+    final safeCover = cover != null &&
+        cover.scheme == 'https' &&
+        (cover.host == 'doubanio.com' || cover.host.endsWith('.doubanio.com')) &&
+        cover.userInfo.isEmpty &&
+        !cover.hasPort;
+    return TmdbVideo._douban(
+      key: id,
+      name: _limit(title, tmdbVideoMaxNameLength),
+      type: _limit(type, tmdbVideoMaxTypeLength),
+      scope: isTv ? TmdbVideoScope.tv : TmdbVideoScope.movie,
+      publishedAt: _limit(_asString(value['create_time']) ?? '', 32),
+      cover: safeCover ? cover.toString() : '',
+    );
   }
 
   /// 从 TMDB `videos.results[]` 条目构造。

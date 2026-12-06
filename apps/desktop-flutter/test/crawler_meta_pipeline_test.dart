@@ -32,7 +32,7 @@ void main() {
 
   test('exactly ten resource fields default to crawler source last', () {
     const unsupported = {
-      MetaField.rating, MetaField.photos, MetaField.comments,
+      MetaField.rating, MetaField.photos, MetaField.comments, MetaField.videos,
       MetaField.personBiography, MetaField.personPhotos,
     };
     for (final field in MetaField.values) {

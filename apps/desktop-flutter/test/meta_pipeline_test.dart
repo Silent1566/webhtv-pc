@@ -33,7 +33,10 @@ void main() {
       expect(MetaPipeline.supportsSource(field), sourceFields.contains(field));
       expect(MetaPipeline.supports(MetaSourceKind.source, field), sourceFields.contains(field));
       for (final kind in [MetaSourceKind.tmdb, MetaSourceKind.douban, MetaSourceKind.bangumi, MetaSourceKind.wikidata]) {
-        expect(MetaPipeline.supports(kind, field), isTrue);
+        expect(
+          MetaPipeline.supports(kind, field),
+          field != MetaField.videos || kind == MetaSourceKind.tmdb || kind == MetaSourceKind.douban,
+        );
       }
     }
     expect(MetaSourceKind.values[2], MetaSourceKind.imdb);

@@ -25,9 +25,11 @@ class SourceClient extends http.BaseClient {
   int status = 200;
   Completer<void>? gate;
   Map<String, Object?> Function(Uri)? response;
+  Future<void> Function(Uri)? beforeResponse;
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request.url);
+    await beforeResponse?.call(request.url);
     if (gate != null) await gate!.future;
     return http.StreamedResponse(
       Stream.value(
@@ -42,6 +44,8 @@ TmdbState sourceState(
   SourceClient client, {
   TmdbConfig Function()? config,
   bool Function()? current,
+  bool Function()? videosEnabled,
+  bool Function()? deferVideoRequests,
   TmdbMatchStore? store,
 }) {
   final effective = config ?? () => const TmdbConfig();
@@ -60,6 +64,8 @@ TmdbState sourceState(
       config: effective,
     ),
     isCurrentRun: current,
+    videosEnabled: videosEnabled,
+    deferVideoRequests: deferVideoRequests,
   );
 }
 
@@ -153,6 +159,243 @@ Vod sourceVod({
 );
 
 void main() {
+  test(
+    'retained same-work videos settle when the normal chain skips reload',
+    () async {
+      final client = SourceClient()
+        ..response = ((uri) => uri.path.endsWith('/videos')
+            ? {
+                'results': [
+                  {
+                    'id': 'v',
+                    'key': 'abcdefghijk',
+                    'site': 'YouTube',
+                    'name': 'retained',
+                    'type': 'Trailer',
+                  },
+                ],
+              }
+            : {'id': 42, 'title': 'Film', 'media_type': 'movie'});
+      final state = sourceState(
+        client,
+        config: () => const TmdbConfig(apiKey: 'key'),
+      );
+      addTearDown(state.dispose);
+      final vod = Vod.fromJson({'vod_id': 'same', 'vod_name': 'Film'})!;
+      final identity = TmdbIdentity.of(TmdbMediaType.movie, 42)!;
+      await state.loadForVod(vod, siteKey: 'site', knownIdentity: identity);
+      expect(state.videos.single.name, 'retained');
+      expect(state.videosPending, isFalse);
+      await state.loadForVod(vod, siteKey: 'site', knownIdentity: identity);
+      expect(
+        client.requests.where((u) => u.path.endsWith('/videos')),
+        hasLength(1),
+      );
+      expect(state.videosPending, isFalse);
+    },
+  );
+
+  test(
+    'priority reset and work generation revoke explicit fallback requests',
+    () async {
+      final client = SourceClient()..body = {'results': []};
+      final state = sourceState(
+        client,
+        config: () => const TmdbConfig(apiKey: 'key'),
+        deferVideoRequests: () => true,
+      );
+      addTearDown(state.dispose);
+      final vod = sourceVod(
+        complete: [
+          'core',
+          'credits',
+          'images',
+          'external_ids',
+          'recommendations',
+          'similar',
+        ],
+      );
+      await state.loadForVod(vod, siteKey: 's');
+      expect(state.videosPending, isFalse);
+      expect(state.videoRequestsDeferred, isTrue);
+      client.gate = Completer<void>();
+      client.body = {
+        'results': [
+          {
+            'id': 'old',
+            'key': 'abcdefghijk',
+            'site': 'YouTube',
+            'name': 'old',
+            'type': 'Trailer',
+          },
+        ],
+      };
+      final loading = state.loadVideos(
+        generation: state.generation,
+        allowFallback: true,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(state.videosPending, isTrue);
+      await state.loadVideos(generation: state.generation, resetPriority: true);
+      expect(state.videosPending, isFalse);
+      expect(state.videoRequestsDeferred, isTrue);
+      client.gate!.complete();
+      await loading;
+      expect(state.videos, isEmpty);
+      final oldGeneration = state.generation;
+      await state.loadForVod(vod, siteKey: 'other-site');
+      await state.loadVideos(generation: oldGeneration, allowFallback: true);
+      expect(state.videoRequestsDeferred, isTrue);
+      expect(client.requests, hasLength(1));
+    },
+  );
+
+  test('priority deferral leaves ordinary source details ready until explicit fallback', () async {
+    final client = SourceClient()..body = {'results': []};
+    final state = sourceState(
+      client,
+      config: () => const TmdbConfig(apiKey: 'key'),
+      deferVideoRequests: () => true,
+    );
+    addTearDown(state.dispose);
+    await state.loadForVod(
+      sourceVod(
+        complete: [
+          'core',
+          'credits',
+          'images',
+          'external_ids',
+          'recommendations',
+          'similar',
+        ],
+      ),
+      siteKey: 's',
+    );
+    expect(state.detail?['title'], '来源内嵌电影');
+    expect(client.requests, isEmpty);
+    await state.loadVideos(generation: state.generation, allowFallback: true);
+    expect(
+      client.requests.where((u) => u.path.endsWith('/videos')),
+      hasLength(1),
+    );
+  });
+
+  test('disabled video policy retains ordinary detail but avoids supplemental video requests', () async {
+    final client = SourceClient();
+    final state = sourceState(
+      client,
+      config: () => const TmdbConfig(apiKey: 'key'),
+      videosEnabled: () => false,
+    );
+    addTearDown(state.dispose);
+    await state.loadForVod(
+      sourceVod(
+        complete: [
+          'core',
+          'credits',
+          'images',
+          'external_ids',
+          'recommendations',
+          'similar',
+        ],
+      ),
+      siteKey: 's',
+    );
+    expect(state.detail?['title'], '来源内嵌电影');
+    expect(state.videos, isEmpty);
+    expect(
+      client.requests.where((uri) => uri.path.endsWith('/videos')),
+      isEmpty,
+    );
+    expect(
+      client.requests.where(
+        (uri) => (uri.queryParameters['append_to_response'] ?? '')
+            .split(',')
+            .contains('videos'),
+      ),
+      isEmpty,
+    );
+  });
+
+  test('video policy hides embedded source videos and re-enables them without requests', () async {
+    var enabled = false;
+    final client = SourceClient();
+    final state = sourceState(client, videosEnabled: () => enabled);
+    addTearDown(state.dispose);
+    await state.loadForVod(
+      sourceVod(
+        detail: {
+          ...sourceDetail(),
+          'videos': {
+            'results': [
+              {
+                'id': 'embedded',
+                'key': 'abcdefghijk',
+                'site': 'YouTube',
+                'name': '内嵌预告',
+                'type': 'Trailer',
+              },
+            ],
+          },
+        },
+      ),
+      siteKey: 's',
+    );
+    expect(state.videos, isEmpty);
+    enabled = true;
+    await state.loadVideos(generation: state.generation);
+    expect(state.videos.single.name, '内嵌预告');
+    expect(client.requests, isEmpty);
+    enabled = false;
+    expect(state.videos, isEmpty);
+  });
+
+  test('disabling videos invalidates in-flight responses even after quick re-enable', () async {
+    var enabled = false;
+    final client = SourceClient();
+    final state = sourceState(
+      client,
+      config: () => const TmdbConfig(apiKey: 'key'),
+      videosEnabled: () => enabled,
+    );
+    addTearDown(state.dispose);
+    await state.loadForVod(
+      sourceVod(
+        complete: [
+          'core',
+          'credits',
+          'images',
+          'external_ids',
+          'recommendations',
+          'similar',
+        ],
+      ),
+      siteKey: 's',
+    );
+    enabled = true;
+    client.gate = Completer<void>();
+    client.body = {
+      'results': [
+        {
+          'id': 'late',
+          'key': 'abcdefghijk',
+          'site': 'YouTube',
+          'name': '迟到视频',
+          'type': 'Trailer',
+        },
+      ],
+    };
+    final loading = state.loadVideos(generation: state.generation);
+    await Future<void>.delayed(Duration.zero);
+    expect(client.requests, isNotEmpty);
+    enabled = false;
+    await state.loadVideos(generation: state.generation);
+    enabled = true;
+    client.gate!.complete();
+    await loading;
+    expect(state.videos, isEmpty);
+  });
+
   for (final completeSeason in [true, false]) {
     test(
       'title and season video scopes remain separate with own episodes; complete=$completeSeason',

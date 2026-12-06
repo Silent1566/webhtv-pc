@@ -13,7 +13,7 @@ import 'meta_source.dart';
 /// 可单独配置的元数据字段。
 enum MetaField {
   title, overview, poster, backdrop, cast, crew, genres,
-  countries, languages, releaseDate, rating, photos, comments,
+  countries, languages, releaseDate, rating, photos, videos, comments,
   personBiography, personPhotos;
 
   String get label => switch (this) {
@@ -29,6 +29,7 @@ enum MetaField {
     MetaField.releaseDate => '首播/上映',
     MetaField.rating => '评分',
     MetaField.photos => '照片/剧照',
+    MetaField.videos => '相关视频',
     MetaField.comments => '评论',
     MetaField.personBiography => '人物简介',
     MetaField.personPhotos => '人物照片',
@@ -103,10 +104,10 @@ class MetaFieldRule {
     return MetaFieldRule(
       field: field,
       mode: mode,
-      // 作品与评分字段保留显式空顺序，避免重新启用用户停用的来源。
+      // 保留显式空顺序，避免重新启用用户已停用的来源。
       order: order.isEmpty &&
               !(rawOrder is List && rawOrder.isEmpty &&
-                  (MetaPipeline.supportsSource(field) || field == MetaField.rating))
+                  MetaPipeline._allowsEmptyOrder(field))
           ? fallback.order
           : order,
     );
@@ -173,6 +174,10 @@ class MetaPipeline {
           MetaSourceKind.bangumi,
           MetaSourceKind.imdb,
         ]),
+        MetaField.videos => _aggregate(field, const [
+          MetaSourceKind.douban,
+          MetaSourceKind.tmdb,
+        ]),
         MetaField.comments => _aggregate(field, const [
           MetaSourceKind.douban,
         ]),
@@ -205,9 +210,11 @@ class MetaPipeline {
   List<MetaSourceKind> orderOf(MetaField field) => ruleOf(field).order;
 
   /// 来源可用于哪些字段；IMDb 仅提供评分。
-  static bool supports(MetaSourceKind kind, MetaField field) => switch (kind) {
-    MetaSourceKind.imdb => field == MetaField.rating,
-    MetaSourceKind.source => defaults.ruleOf(field).order.contains(kind),
+  static bool supports(MetaSourceKind kind, MetaField field) => switch ((kind, field)) {
+    (MetaSourceKind.douban || MetaSourceKind.tmdb, MetaField.videos) => true,
+    (_, MetaField.videos) => false,
+    (MetaSourceKind.imdb, _) => field == MetaField.rating,
+    (MetaSourceKind.source, _) => defaults.ruleOf(field).order.contains(kind),
     _ => true,
   };
 
@@ -228,7 +235,10 @@ class MetaPipeline {
     return result;
   }
 
-  /// 勾选/取消一个来源；作品与评分字段允许全部停用，其余字段保留默认顺序。
+  static bool _allowsEmptyOrder(MetaField field) =>
+      supportsSource(field) || field == MetaField.rating || field == MetaField.videos;
+
+  /// 勾选/取消一个来源；不允许空顺序的字段在全部停用时恢复默认。
   MetaPipeline toggleSource(MetaField field, MetaSourceKind source) {
     if (!supports(source, field)) return this;
     final rule = ruleOf(field);
@@ -236,7 +246,7 @@ class MetaPipeline {
     if (!order.remove(source)) order.add(source);
     return withRule(
       rule.copyWith(
-        order: order.isEmpty && !supportsSource(field) && field != MetaField.rating
+        order: order.isEmpty && !_allowsEmptyOrder(field)
             ? defaults.ruleOf(field).order
             : order,
       ),
