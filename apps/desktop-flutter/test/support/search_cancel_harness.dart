@@ -26,6 +26,8 @@ class SearchCancelHarness {
   final observations = <Map<String, dynamic>>[];
   final gates = <String, HttpRequest>{};
   final _changes = StreamController<void>.broadcast(sync: true);
+  final _pendingRequests = <Future<void>>{};
+  var _closing = false;
 
   String get base => 'http://127.0.0.1:${server.port}';
   String get source => p.join(
@@ -43,19 +45,32 @@ class SearchCancelHarness {
     root = await Directory.systemTemp.createTemp('webhtv-search-cancel-');
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
-      if (request.uri.path.startsWith('/gate/')) {
-        gates[request.uri.path.substring(6)] = request;
-      } else {
-        final body = jsonDecode(
-          await utf8.decoder.bind(request).join(),
-        ) as Map<String, dynamic>;
-        if (request.uri.path == '/frame') frames.add(body);
-        if (request.uri.path == '/observed') observations.add(body);
-        if (request.uri.path == '/sent') sent.add(body['id'] as String);
-        request.response.write('{}');
-        await request.response.close();
+      final done = Completer<void>();
+      _pendingRequests.add(done.future);
+      try {
+        if (request.uri.path.startsWith('/gate/')) {
+          gates[request.uri.path.substring(6)] = request;
+        } else {
+          String text;
+          try {
+            text = await utf8.decoder.bind(request).join();
+          } on HttpException {
+            // Shutting down the child/server can interrupt a trailing POST.
+            if (!_closing) rethrow;
+            return;
+          }
+          final body = jsonDecode(text) as Map<String, dynamic>;
+          if (request.uri.path == '/frame') frames.add(body);
+          if (request.uri.path == '/observed') observations.add(body);
+          if (request.uri.path == '/sent') sent.add(body['id'] as String);
+          request.response.write('{}');
+          await request.response.close();
+        }
+        _changes.add(null);
+      } finally {
+        _pendingRequests.remove(done.future);
+        done.complete();
       }
-      _changes.add(null);
     });
     supervisor = SpiderHostSupervisor(
       workRoot: p.join(root.path, 'work'),
@@ -148,11 +163,13 @@ class SearchCancelHarness {
   }
 
   Future<void> close() async {
+    _closing = true;
     for (final id in gates.keys.toList()) {
       await reply(id);
     }
     await supervisor.shutdownAll().timeout(searchCancelBound);
     await server.close(force: true);
+    await Future.wait(_pendingRequests);
     await _changes.close();
     await root.delete(recursive: true);
   }

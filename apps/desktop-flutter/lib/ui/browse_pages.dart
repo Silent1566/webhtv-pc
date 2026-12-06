@@ -34,6 +34,7 @@ import '../core/external_detail_meta.dart';
 import '../core/external_meta.dart';
 import '../core/meta_source.dart';
 import '../core/meta_pipeline.dart';
+import '../core/related_videos.dart';
 import '../core/playback_platform.dart';
 import '../core/protocol.dart';
 import '../core/push_parser.dart';
@@ -2439,6 +2440,10 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 已经为哪一次请求取过短评（避免每帧重复抓）。
   String? _commentsKey;
+  String? _videosKey;
+  int _videosGeneration = 0;
+  List<TmdbVideo> _doubanVideos = const [];
+  bool _doubanVideosSettled = false;
 
   /// 额外来源的评分（豆瓣等）；TMDB 分由 headerData 自带，不重复。
   Map<MetaSourceKind, double> _extraRatings = const {};
@@ -2705,6 +2710,138 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted || item == null) return;
     await state.matchTmdbManual(item: item, sourceTitle: vod.vodName);
   }
+
+  MetaQuery _videoQuery(Vod vod) => MetaQuery(
+    title: vod.vodName.trim(),
+    year: firstYear(vod.vodYear ?? ''),
+    isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
+    imdbId: externalImdbId(_ownedTmdb?.detail).trim().isNotEmpty
+        ? externalImdbId(_ownedTmdb?.detail).trim()
+        : (_externalMeta?.imdbId ?? '').trim(),
+  );
+
+  bool get _skipDoubanVideos {
+    final rule = widget.state.metaPipeline.ruleOf(MetaField.videos);
+    return rule.mode == MetaFieldMode.priority &&
+        rule.order.contains(MetaSourceKind.tmdb) &&
+        rule.order.indexOf(MetaSourceKind.tmdb) <
+            rule.order.indexOf(MetaSourceKind.douban) &&
+        ((_ownedTmdb?.videos.isNotEmpty ?? false) ||
+            (_ownedTmdb?.videosPending ?? false) ||
+            (widget.state.detailPhase == LoadPhase.loading &&
+                (_ownedTmdb == null || _ownedTmdb?.phase == TmdbLoadPhase.idle)));
+  }
+
+  String _videoKey(Vod vod) {
+    final state = widget.state;
+    final query = _videoQuery(vod);
+    return jsonEncode([
+      _pageSourceKey ?? state.activeSourceKey,
+      _pageSite?.key,
+      vod.vodId,
+      query.key,
+      query.imdbId,
+      state.metaOverrides.of(vod.vodId)?.key,
+      identityHashCode(state.detailLoadTrace),
+      state.externalMetaEnabled,
+      state.metaPipeline.ruleOf(MetaField.videos).toJson(),
+      _ownedTmdb?.generation,
+      _skipDoubanVideos,
+    ]);
+  }
+
+  void _updateTmdbVideoFallback(Vod vod, {bool reset = false}) {
+    final tmdb = _ownedTmdb;
+    final rule = widget.state.metaPipeline.ruleOf(MetaField.videos);
+    if (tmdb == null ||
+        rule.mode != MetaFieldMode.priority ||
+        rule.order.firstOrNull != MetaSourceKind.douban ||
+        !rule.order.contains(MetaSourceKind.tmdb)) {
+      return;
+    }
+    if (!reset &&
+        (!_doubanVideosSettled ||
+            _doubanVideos.isNotEmpty ||
+            !tmdb.videoRequestsDeferred)) {
+      return;
+    }
+    final key = _videoKey(vod);
+    final generation = _videosGeneration;
+    final tmdbGeneration = tmdb.generation;
+    scheduleMicrotask(() {
+      if (!mounted ||
+          generation != _videosGeneration ||
+          key != _videoKey(_currentVod ?? widget.vod) ||
+          tmdb != _ownedTmdb ||
+          tmdbGeneration != tmdb.generation ||
+          (!reset && !tmdb.videoRequestsDeferred)) {
+        return;
+      }
+      unawaited(
+        tmdb.loadVideos(
+          generation: tmdbGeneration,
+          resetPriority: reset,
+          allowFallback: !reset,
+        ),
+      );
+    });
+  }
+
+  void _ensureVideos(Vod vod) {
+    final state = widget.state;
+    final key = _videoKey(vod);
+    if (_videosKey == key) {
+      _updateTmdbVideoFallback(vod);
+      return;
+    }
+    _videosKey = key;
+    final generation = ++_videosGeneration;
+    _doubanVideos = const [];
+    _doubanVideosSettled = false;
+    final rule = state.metaPipeline.ruleOf(MetaField.videos);
+    if (state.externalMetaEnabled) {
+      _updateTmdbVideoFallback(vod, reset: true);
+    }
+    if (!state.externalMetaEnabled ||
+        !rule.order.contains(MetaSourceKind.douban) ||
+        _skipDoubanVideos) {
+      return;
+    }
+    final query = _videoQuery(vod);
+    final pinned = state.metaOverrides.of(vod.vodId);
+    if (query.title.isEmpty && pinned?.kind != MetaSourceKind.douban) {
+      _doubanVideosSettled = true;
+      _updateTmdbVideoFallback(vod);
+      return;
+    }
+    unawaited(() async {
+      List<TmdbVideo> videos;
+      try {
+        videos = await state.externalMetaService.doubanVideos(
+          query,
+          pinned: pinned,
+        );
+      } catch (_) {
+        videos = const [];
+      }
+      if (!mounted ||
+          generation != _videosGeneration ||
+          key != _videoKey(_currentVod ?? widget.vod)) {
+        return;
+      }
+      setState(() {
+        _doubanVideos = videos;
+        _doubanVideosSettled = true;
+      });
+      _updateTmdbVideoFallback(vod);
+    }());
+  }
+
+  List<TmdbVideo> get _relatedVideos => selectRelatedVideos(
+    widget.state.metaPipeline.ruleOf(MetaField.videos),
+    douban: widget.state.externalMetaEnabled ? _doubanVideos : const [],
+    tmdb: _ownedTmdb?.videos ?? const [],
+  );
 
   /// 短评与 TMDB 匹配状态**无关**：TMDB 没有短评、豆瓣有，所以单独取。
   void _ensureComments(Vod vod) {
@@ -3022,6 +3159,9 @@ class _DetailPageState extends State<DetailPage> {
     _externalMetaGeneration++;
     _commentsGeneration++;
     _ratingsGeneration++;
+    _videosGeneration++;
+    _videosKey = null;
+    _doubanVideos = const [];
     _externalMeta = null;
     _externalFields = null;
     _externalMetaInputs = null;
@@ -3101,6 +3241,7 @@ class _DetailPageState extends State<DetailPage> {
     _commentsGeneration++;
     _reviewsGeneration++;
     _ratingsGeneration++;
+    _videosGeneration++;
     _ratingsController?.dispose();
     _ratingsController = null;
     widget.state.removeListener(_onStateChanged);
@@ -5279,6 +5420,7 @@ class _DetailPageState extends State<DetailPage> {
       _ensureExternalMeta(vod, owned ? tmdb : null);
       _ensureComments(vod);
       _ensureRatings(vod);
+      _ensureVideos(vod);
     });
     // 评分行站名固定：管线分替换老链路的同位值（[_chipsRatings]），只有评分行
     // 装不下的来源（Bangumi 等）才在后面追加——同一个站名不允许出现两次。
@@ -5737,7 +5879,7 @@ class _DetailPageState extends State<DetailPage> {
         // 新的底部推荐行接管"猜你喜欢 / 个性推荐"，旧的"相关推荐"海报墙
         // 不再重复渲染（同一批作品在页面上只出现一次）。
         recommendations: const [],
-        videos: matched == null ? const [] : tmdb.videos,
+        videos: _relatedVideos,
         onPersonTap: sourceOnly ? null : _openPerson,
         onRecommendationTap: _openItemDetail,
         onOpenVideo: widget.state.openExternalUrl,
@@ -6154,6 +6296,7 @@ class _DetailPageState extends State<DetailPage> {
       MaterialPageRoute<void>(
         builder: (_) => TmdbDetailPage(
           service: widget.state.tmdbService,
+          externalMeta: widget.state.externalMetaService,
           recommendationDependencies: widget.state.recommendationDependencies,
           ratingService: widget.state.detailRatingService,
           omdbApiKey: widget.state.tmdbConfig.omdbApiKey,
@@ -7002,6 +7145,7 @@ class _DetailPageState extends State<DetailPage> {
         context,
         card: card,
         sourceName: sourceName,
+        externalMeta: widget.state.externalMetaService,
         recommendationDependencies: widget.state.recommendationDependencies,
         onSearchTitle: _searchRecommendationTitle,
         onSearchSource: (title, identity) => Navigator.of(context).push(

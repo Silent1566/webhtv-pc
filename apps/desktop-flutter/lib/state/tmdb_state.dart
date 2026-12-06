@@ -39,6 +39,8 @@ class TmdbState extends ChangeNotifier {
     required TmdbSeasonService seasonService,
     required TmdbEnrichmentService enrichmentService,
     bool Function()? isCurrentRun,
+    bool Function()? videosEnabled,
+    bool Function()? deferVideoRequests,
     void Function(String siteKey, String vodId, TmdbItem item)? onMatched,
   }) : _config = config,
        _service = service,
@@ -46,6 +48,8 @@ class TmdbState extends ChangeNotifier {
        _seasonService = seasonService,
        _enrichmentService = enrichmentService,
        _isCurrentRun = isCurrentRun ?? _alwaysCurrent,
+       _videosEnabled = videosEnabled ?? _alwaysCurrent,
+       _deferVideoRequests = deferVideoRequests ?? (() => false),
        _onMatched = onMatched;
 
   static bool _alwaysCurrent() => true;
@@ -54,6 +58,8 @@ class TmdbState extends ChangeNotifier {
   ///
   /// 用于「返回列表 → 点另一部剧」时丢弃迟到的 TMDB 响应（`04` §2.2）。
   final bool Function() _isCurrentRun;
+  final bool Function() _videosEnabled;
+  final bool Function() _deferVideoRequests;
 
   /// 匹配命中后的回调（`AppState` 用它把身份回写到历史行）。
   ///
@@ -101,6 +107,10 @@ class TmdbState extends ChangeNotifier {
   List<TmdbPerson> _creators = const [];
   List<TmdbItem> _recommendations = const [];
   List<TmdbVideo> _videos = const [];
+  int _videosRequest = 0;
+  int _videoPipelineGeneration = -1;
+  bool _videoRequestInFlight = false;
+  int _videoFallbackGeneration = -1;
   List<String> _photos = const [];
   bool _busy = false;
 
@@ -153,7 +163,19 @@ class TmdbState extends ChangeNotifier {
   List<TmdbPerson> get cast => _cast;
   List<TmdbPerson> get creators => _creators;
   List<TmdbItem> get recommendations => _recommendations;
-  List<TmdbVideo> get videos => _videos;
+  List<TmdbVideo> get videos => _videosEnabled() ? _videos : const [];
+
+  bool get videosPending =>
+      _videosEnabled() &&
+      _valid(_generation) &&
+      (_videoRequestInFlight ||
+          (_videoPipelineGeneration == _generation &&
+              _phase != TmdbLoadPhase.disabled));
+
+  bool get videoRequestsDeferred =>
+      _videosEnabled() &&
+      _deferVideoRequests() &&
+      _videoFallbackGeneration != _generation;
   List<String> get photos => _photos;
   bool get busy => _busy;
   int get generation => _generation;
@@ -437,10 +459,14 @@ class TmdbState extends ChangeNotifier {
     bool keepTitleData = false,
     bool navSource = false,
     TmdbMatchRecord? manualRecord,
+    bool scheduleVideos = false,
   }) {
     if (_disposed) return _generation;
     _generation++;
     _metadataGeneration++;
+    _videoFallbackGeneration = -1;
+    _videoPipelineGeneration = scheduleVideos ? _generation : -1;
+    _videoRequestInFlight = false;
     _configId = configId;
     _siteKey = siteKey;
     _vodId = vodId;
@@ -766,103 +792,115 @@ class TmdbState extends ChangeNotifier {
       siteName: siteName,
       keepTitleData: sameTitle,
       manualRecord: manualRecord,
+      scheduleVideos: true,
       // 站点性质是「本次加载」的一部分：换到普通站点必须立刻变回非导航源，
       // 不能沿用上一次的导航源判定（那会让普通站点走进补卡路径）。
       navSource: navSource,
     );
     if (!_valid(generation)) return;
-    // 未配置 / 站点禁用：beginLoad 已进入 disabled，不得发起任何请求
-    if (_phase == TmdbLoadPhase.disabled) return;
+    try {
+      // 未配置 / 站点禁用：beginLoad 已进入 disabled，不得发起任何请求
+      if (_phase == TmdbLoadPhase.disabled) return;
 
-    final config = _config();
-    if (_sourcePayload != null) {
-      final missing = _sourceMissing(_sourceInitial);
+      final config = _config();
+      if (_sourcePayload != null) {
+        final missing = _sourceMissing({
+          for (final scope in _sourceInitial)
+            if (scope != 'videos' ||
+                (_videosEnabled() && !videoRequestsDeferred)) scope,
+        });
+        await loadDetail(
+          generation: generation,
+          tmdbSeasons: const [],
+          seasonCounts: const {},
+          allowHeuristicGuessing: config.heuristicSeasonGuessing,
+          reuseDetail: missing.isEmpty || !config.isReady,
+          sourceMissing: missing,
+        );
+        if (!_valid(generation)) return;
+        await loadEpisodes(generation: generation);
+        if (!_valid(generation)) return;
+        await loadVideos(generation: generation);
+        return;
+      }
+      if (seededIdentity == null) {
+        await loadMatch(
+          generation: generation,
+          sourceTitle: vod.vodName,
+          siteName: siteName,
+          // 对齐上游：自动匹配拿到的是整个 Vod，年份取 vod.year → vod.name → 关键词，
+          // 备注参与季度与分季变体判定。少传这几项，站源里的年份就只能靠标题串猜。
+          vodName: vod.vodName,
+          vodRemarks: vod.vodRemarks,
+          vodYear: vod.vodYear,
+        );
+      } else {
+        // 已知作品身份只用于本次加载，不写站源匹配缓存（合成条目没有 vodId）。
+        _matchResult = TmdbMatchHit(
+          TmdbMatchRecord(identity: seededIdentity, title: vod.vodName),
+        );
+      }
+      if (!_valid(generation) || !hasMatch) return;
+
+      // 身份变化 = 换了作品：站源条目没变（vodId/源标题都相同），匹配结论换成了
+      // 另一部，作品维度缓存却全属于上一部。不清就会立刻渲染旧作品（用户反馈
+      // 2026-11-12：详情页点「重新匹配」手动选一部后，海报/背景/简介/演职人员/
+      // 剧照/推荐/季集数仍是原来那部，只有匹配记录变了）。
+      var workScopedReuse = sameTitle;
+      final currentIdentity = identity;
+      if (previousIdentity != null &&
+          currentIdentity != null &&
+          previousIdentity != currentIdentity) {
+        _clearWorkScoped();
+        workScopedReuse = false;
+      }
+
+      // 详情已缓存且是同一作品 → 跳过详情请求，只重跑季度解析（零网络）。
+      final hasDetail = _detail != null && workScopedReuse;
       await loadDetail(
         generation: generation,
+        // 季集数以详情响应为权威（`loadDetail` 会从 `seasons[]` 回填）
         tmdbSeasons: const [],
         seasonCounts: const {},
         allowHeuristicGuessing: config.heuristicSeasonGuessing,
-        reuseDetail: missing.isEmpty || !config.isReady,
-        sourceMissing: missing,
+        reuseDetail: hasDetail,
+        expectedIdentity: seededIdentity,
       );
       if (!_valid(generation)) return;
-      await loadEpisodes(generation: generation);
-      if (!_valid(generation)) return;
-      await loadVideos(generation: generation);
-      return;
-    }
-    if (seededIdentity == null) {
-      await loadMatch(
-        generation: generation,
-        sourceTitle: vod.vodName,
-        siteName: siteName,
-        // 对齐上游：自动匹配拿到的是整个 Vod，年份取 vod.year → vod.name → 关键词，
-        // 备注参与季度与分季变体判定。少传这几项，站源里的年份就只能靠标题串猜。
-        vodName: vod.vodName,
-        vodRemarks: vod.vodRemarks,
-        vodYear: vod.vodYear,
-      );
-    } else {
-      // 已知作品身份只用于本次加载，不写站源匹配缓存（合成条目没有 vodId）。
-      _matchResult = TmdbMatchHit(
-        TmdbMatchRecord(identity: seededIdentity, title: vod.vodName),
-      );
-    }
-    if (!_valid(generation) || !hasMatch) return;
-
-    // 身份变化 = 换了作品：站源条目没变（vodId/源标题都相同），匹配结论换成了
-    // 另一部，作品维度缓存却全属于上一部。不清就会立刻渲染旧作品（用户反馈
-    // 2026-11-12：详情页点「重新匹配」手动选一部后，海报/背景/简介/演职人员/
-    // 剧照/推荐/季集数仍是原来那部，只有匹配记录变了）。
-    var workScopedReuse = sameTitle;
-    final currentIdentity = identity;
-    if (previousIdentity != null &&
-        currentIdentity != null &&
-        previousIdentity != currentIdentity) {
-      _clearWorkScoped();
-      workScopedReuse = false;
-    }
-
-    // 详情已缓存且是同一作品 → 跳过详情请求，只重跑季度解析（零网络）。
-    final hasDetail = _detail != null && workScopedReuse;
-    await loadDetail(
-      generation: generation,
-      // 季集数以详情响应为权威（`loadDetail` 会从 `seasons[]` 回填）
-      tmdbSeasons: const [],
-      seasonCounts: const {},
-      allowHeuristicGuessing: config.heuristicSeasonGuessing,
-      reuseDetail: hasDetail,
-      expectedIdentity: seededIdentity,
-    );
-    if (!_valid(generation)) return;
-    if (seededIdentity != null &&
-        (_detail == null || _phase == TmdbLoadPhase.failed)) {
-      _matchResult = null;
-      _detail = null;
-      _episodesBySeason = const {};
-      _seasonEpisodeCounts = const {};
-      notifyListeners();
-      return;
-    }
-
-    await loadEpisodes(generation: generation);
-    if (!_valid(generation)) return;
-    if (seededIdentity?.isTv == true) {
-      await ensureAllSeasonEpisodes(
-        generation: generation,
-        allowAnySource: true,
-      );
-      if (!_valid(generation)) return;
-      if (_episodesBySeason.isEmpty) {
+      if (seededIdentity != null &&
+          (_detail == null || _phase == TmdbLoadPhase.failed)) {
         _matchResult = null;
+        _detail = null;
+        _episodesBySeason = const {};
+        _seasonEpisodeCounts = const {};
         notifyListeners();
         return;
       }
-    }
 
-    // 相关视频也只在作品维度加载一次（换线路不重发）。
-    if (!hasDetail || _videos.isEmpty) {
-      await loadVideos(generation: generation);
+      await loadEpisodes(generation: generation);
+      if (!_valid(generation)) return;
+      if (seededIdentity?.isTv == true) {
+        await ensureAllSeasonEpisodes(
+          generation: generation,
+          allowAnySource: true,
+        );
+        if (!_valid(generation)) return;
+        if (_episodesBySeason.isEmpty) {
+          _matchResult = null;
+          notifyListeners();
+          return;
+        }
+      }
+
+      // 相关视频也只在作品维度加载一次（换线路不重发）。
+      if (!hasDetail || _videos.isEmpty || videoRequestsDeferred) {
+        await loadVideos(generation: generation);
+      }
+    } finally {
+      if (_valid(generation) && _videoPipelineGeneration == generation) {
+        _videoPipelineGeneration = -1;
+        notifyListeners();
+      }
     }
   }
 
@@ -1361,61 +1399,95 @@ class TmdbState extends ChangeNotifier {
   }
 
   /// 加载相关视频（失败不影响其他区块）。
-  Future<void> loadVideos({required int generation}) async {
+  Future<void> loadVideos({
+    required int generation,
+    bool allowFallback = false,
+    bool resetPriority = false,
+  }) async {
     if (!_valid(generation)) return;
-    final currentItem = item;
-    if (currentItem == null) return;
-    final source = _sourcePayload;
-    final detailVideos = source == null
-        ? const <TmdbVideo>[]
-        : TmdbVideo.listFrom(
-            _detail?['videos'],
-            scope: currentItem.isTv ? TmdbVideoScope.tv : TmdbVideoScope.movie,
-          );
-    final seasonVideos =
-        source == null || _selectedSeason < 0 || !currentItem.isTv
-        ? const <TmdbVideo>[]
-        : TmdbVideo.listFrom(
-            _sourceSeason(_selectedSeason)?['videos'],
-            scope: TmdbVideoScope.season,
-            seasonNumber: _selectedSeason,
-          );
-    final includeDetail =
-        source == null || _sourceMissing({'videos'}).isNotEmpty;
-    final includeSeason =
-        currentItem.isTv &&
-        _selectedSeason >= 0 &&
-        (source == null ||
-            _sourceMissing({'season_videos:$_selectedSeason'}).isNotEmpty);
-    if (source != null &&
-        (!_config().isReady || (!includeDetail && !includeSeason))) {
-      _videos = TmdbVideo.mergeAndRank([
-        ...detailVideos,
-        ...seasonVideos,
-      ], preferredLanguage: _config().language.split('-').first);
-      notifyListeners();
+    final request = ++_videosRequest;
+    if (resetPriority) _videoFallbackGeneration = -1;
+    if (allowFallback) _videoFallbackGeneration = generation;
+    if ((resetPriority || allowFallback) &&
+        _videoPipelineGeneration == generation &&
+        _phase != TmdbLoadPhase.disabled) {
       return;
     }
+    _videoPipelineGeneration = -1;
+    _videoRequestInFlight = true;
+    notifyListeners();
     try {
-      final videos = await _service.videos(
-        currentItem,
-        seasonNumber: _selectedSeason >= 0 && currentItem.isTv
-            ? _selectedSeason
-            : null,
-        includeDetail: includeDetail,
-        includeSeason: includeSeason,
-      );
-      if (!_valid(generation)) return;
-      _videos = TmdbVideo.mergeAndRank([
+      if (!_videosEnabled()) {
+        _videos = const [];
+        return;
+      }
+      final currentItem = item;
+      if (currentItem == null) return;
+      final source = _sourcePayload;
+      final detailVideos = source == null
+          ? const <TmdbVideo>[]
+          : TmdbVideo.listFrom(
+              _detail?['videos'],
+              scope: currentItem.isTv ? TmdbVideoScope.tv : TmdbVideoScope.movie,
+            );
+      final seasonVideos =
+          source == null || _selectedSeason < 0 || !currentItem.isTv
+          ? const <TmdbVideo>[]
+          : TmdbVideo.listFrom(
+              _sourceSeason(_selectedSeason)?['videos'],
+              scope: TmdbVideoScope.season,
+              seasonNumber: _selectedSeason,
+            );
+      final embedded = TmdbVideo.mergeAndRank([
         ...detailVideos,
         ...seasonVideos,
-        ...videos,
       ], preferredLanguage: _config().language.split('-').first);
-      notifyListeners();
-    } catch (_) {
-      if (!_valid(generation)) return;
-      _videos = [...detailVideos, ...seasonVideos];
-      notifyListeners();
+      final includeDetail =
+          source == null || _sourceMissing({'videos'}).isNotEmpty;
+      final includeSeason =
+          currentItem.isTv &&
+          _selectedSeason >= 0 &&
+          (source == null ||
+              _sourceMissing({'season_videos:$_selectedSeason'}).isNotEmpty);
+      if (videoRequestsDeferred ||
+          !_config().isReady ||
+          (source != null && !includeDetail && !includeSeason)) {
+        _videos = embedded;
+        return;
+      }
+      try {
+        final videos = await _service.videos(
+          currentItem,
+          seasonNumber: _selectedSeason >= 0 && currentItem.isTv
+              ? _selectedSeason
+              : null,
+          includeDetail: includeDetail,
+          includeSeason: includeSeason,
+        );
+        if (!_valid(generation) ||
+            request != _videosRequest ||
+            !_videosEnabled() ||
+            videoRequestsDeferred) {
+          return;
+        }
+        _videos = TmdbVideo.mergeAndRank([
+          ...embedded,
+          ...videos,
+        ], preferredLanguage: _config().language.split('-').first);
+      } catch (_) {
+        if (!_valid(generation) ||
+            request != _videosRequest ||
+            !_videosEnabled() ||
+            videoRequestsDeferred) {
+          return;
+        }
+        _videos = embedded;
+      }
+    } finally {
+      if (_valid(generation) && request == _videosRequest) {
+        _videoRequestInFlight = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1566,6 +1638,9 @@ class TmdbState extends ChangeNotifier {
     _generation++;
     _metadataGeneration++;
     _phase = TmdbLoadPhase.idle;
+    _videoFallbackGeneration = -1;
+    _videoPipelineGeneration = -1;
+    _videoRequestInFlight = false;
     _error = null;
     _matchResult = null;
     _detail = null;
