@@ -157,6 +157,28 @@ void main() {
     );
   });
 
+  test('Windows shader path list preserves directory backslashes', () async {
+    final paths = [
+      r'C:\Cache Dir\Anime4K_Clamp_Highlights.glsl',
+      r'\\server\cache;dir\Anime4K_Restore_CNN_S.glsl',
+    ];
+    String? written;
+    expect(
+      await writeAnime4kShaders(
+        paths,
+        windows: true,
+        write: (value) async => written = value,
+        read: () async => written!.replaceAll(r'\;', ';'),
+      ),
+      isTrue,
+    );
+    expect(
+      written,
+      r'C:\Cache Dir\Anime4K_Clamp_Highlights.glsl;'
+      r'\\server\cache\;dir\Anime4K_Restore_CNN_S.glsl',
+    );
+  });
+
   test('shader runtime errors are distinguished from network/audio errors', () {
     for (final message in [
       'Anime4K file missing',
@@ -181,7 +203,7 @@ void main() {
     }
   });
 
-  test('path list syntax escapes separators and backslashes without allowing arbitrary files', () {
+  test('path list escapes separators and rejects non-preset or relative paths', () {
     expect(
       buildAnime4kShaderArgument([
         '/cache/a:dir/Anime4K_Clamp_Highlights.glsl',

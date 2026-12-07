@@ -54,11 +54,7 @@ String buildAnime4kShaderArgument(List<String> paths, {required bool windows}) {
     }
   }
   return paths
-      .map(
-        (path) => path
-            .replaceAll(r'\', r'\\')
-            .replaceAll(separator, r'\' + separator),
-      )
+      .map((path) => path.replaceAll(separator, r'\' + separator))
       .join(separator);
 }
 
