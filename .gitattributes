@@ -1,2 +1,4 @@
 third_party/mpv-ffmpeg-LICENSES.txt text eol=lf
 apps/desktop-flutter/windows/window_manager-0.5.2-fullscreen.patch text eol=lf
+apps/desktop-flutter/assets/shaders/anime4k/*.glsl -text
+apps/desktop-flutter/assets/shaders/anime4k/Anime4K_Clamp_Highlights.glsl whitespace=cr-at-eol,-blank-at-eol

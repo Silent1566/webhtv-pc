@@ -18,6 +18,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'dart:io';
 
 import '../core/lut.dart';
+import '../core/anime4k.dart';
+import '../core/media_spec.dart';
 import '../core/mpv_properties.dart';
 import '../core/mpv_start_option.dart';
 import '../core/playback_diagnostics.dart';
@@ -428,6 +430,8 @@ class PlayerController extends ChangeNotifier {
   String? get lastPrefetchError => _lastPrefetchError;
 
   /// media-kit 在媒体打开后持续上报的真实媒体元数据。
+  bool _mediaSpecsReady = false;
+  int _mediaSpecsGeneration = 0;
   VideoParams _videoParams = const VideoParams();
   AudioParams _audioParams = const AudioParams();
   Tracks _tracks = const Tracks();
@@ -532,6 +536,64 @@ class PlayerController extends ChangeNotifier {
   String? get lastEngineError => _lastEngineError;
   int get playbackErrorRevision => _playbackErrorRevision;
   String? get playbackErrorMessage => _playbackErrorMessage;
+
+  /// Called before asynchronous URL resolution, not just before engine open.
+  void invalidateMediaSpecs({bool notify = true}) {
+    _mediaSpecsReady = false;
+    _mediaSpecsGeneration++;
+    if (notify) notifyListeners();
+  }
+
+  List<MediaSpecBadge> get currentMediaSpecs {
+    if (!_mediaSpecsReady || _disposed) return const [];
+    final current = _player.state;
+    final videoTracks = current.tracks.video
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    final audioTracks = current.tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    final videoId = current.track.video.id;
+    final audioId = current.track.audio.id;
+    final selectedVideo = videoTracks.where((t) => t.id == videoId).toList();
+    final selectedAudio = audioTracks.where((t) => t.id == audioId).toList();
+    final videoEnabled =
+        videoId != 'no' &&
+        (selectedVideo.length == 1 ||
+            (videoId == 'auto' && videoTracks.isNotEmpty));
+    final audioEnabled =
+        audioId != 'no' &&
+        (selectedAudio.length == 1 ||
+            (audioId == 'auto' && audioTracks.isNotEmpty));
+    final videoCodec = selectedVideo.length == 1
+        ? selectedVideo.single.codec
+        : videoId == 'auto' &&
+              videoTracks.length == 1 &&
+              (current.width != null ||
+                  current.videoParams.dw != null ||
+                  current.videoParams.w != null)
+        ? videoTracks.single.codec
+        : null;
+    final audioCodec = selectedAudio.length == 1
+        ? selectedAudio.single.codec
+        : audioId == 'auto' &&
+              audioTracks.length == 1 &&
+              current.audioParams.channels != null
+        ? audioTracks.single.codec
+        : null;
+    return measuredMediaSpecs(
+      width: videoEnabled
+          ? current.width ?? current.videoParams.dw ?? current.videoParams.w
+          : null,
+      height: videoEnabled
+          ? current.height ?? current.videoParams.dh ?? current.videoParams.h
+          : null,
+      videoCodec: videoEnabled ? videoCodec : null,
+      audioCodec: audioEnabled ? audioCodec : null,
+      channels: audioEnabled ? current.audioParams.channels : null,
+    );
+  }
+
   VideoParams get videoParams => _videoParams;
   AudioParams get audioParams => _audioParams;
   Tracks get tracks => _tracks;
@@ -748,22 +810,51 @@ class PlayerController extends ChangeNotifier {
   /// `tone-mapping=bogus` 回 `rc=-9`）不会抛异常。所以可验证的属性写完要
   /// 回读比对，把"静默没写进去"如实算成没生效。被丢弃与被内核拒绝的项都从
   /// [rejectedMpvProperties] 可读。
-  Future<bool> applyMpvProperties(Map<String, String> properties) async {
+  Future<void> _nativePropertyWriteQueue = Future<void>.value();
+
+  Future<bool> _enqueueNativePropertyWrite(Future<bool> Function() write) {
+    final operation = _nativePropertyWriteQueue.then<bool>((_) async {
+      if (_disposed) return false;
+      return write();
+    });
+    _nativePropertyWriteQueue = operation.then<void>(
+      (_) {},
+      onError: (Object _) {},
+    );
+    return operation;
+  }
+
+  Future<bool> applyMpvProperties(Map<String, String> properties) {
+    final snapshot = Map<String, String>.of(properties);
+    return _enqueueNativePropertyWrite(() => _applyMpvProperties(snapshot));
+  }
+
+  Future<bool> _applyMpvProperties(Map<String, String> properties) async {
     if (_disposed) return false;
     final platform = _player.platform;
     if (platform is! NativePlayer) return false;
     final filtered = filterMpvProperties(properties);
     final rejected = <MpvPropertyRejection>[...filtered.rejected];
     var applied = !filtered.hasRejections;
+    String? writingKey;
     try {
       for (final entry in filtered.accepted.entries) {
         if (_disposed) return false;
+        writingKey = entry.key;
+        if (entry.key == 'af') {
+          _audioFilterAttempt++;
+          _audioFiltersActive = entry.value.isNotEmpty;
+          if (_audioFiltersActive) _audioEnhancementFailureMessage = null;
+        }
         await platform.setProperty(entry.key, entry.value);
         final rule = mpvPropertyRule(entry.key);
         if (rule == null || !rule.verifiable) continue;
         final actual = await platform.getProperty(entry.key);
         if (_readbackMatches(entry.key, entry.value, actual)) continue;
         applied = false;
+        if (entry.key == 'af' && entry.value.isNotEmpty) {
+          await _clearAudioFilters(platform);
+        }
         rejected.add(
           MpvPropertyRejection(
             key: entry.key,
@@ -774,6 +865,7 @@ class PlayerController extends ChangeNotifier {
         );
       }
     } catch (error) {
+      if (writingKey == 'af') await _clearAudioFilters(platform);
       if (!_disposed) _lastEngineError = '$error';
       _rejectedMpvProperties = rejected;
       return false;
@@ -783,6 +875,136 @@ class PlayerController extends ChangeNotifier {
       debugPrint('mpv 属性未生效：${rejection.describe()}');
     }
     return applied;
+  }
+
+  bool _audioFiltersActive = false;
+  int _audioFilterAttempt = 0;
+  int? _audioFilterRecoveryAttempt;
+  String? _audioEnhancementFailureMessage;
+  int _audioEnhancementFailureRevision = 0;
+  String? get audioEnhancementFailureMessage => _audioEnhancementFailureMessage;
+  int get audioEnhancementFailureRevision => _audioEnhancementFailureRevision;
+
+  Future<bool> _clearAudioFilters(NativePlayer platform) async {
+    _audioFiltersActive = false;
+    try {
+      await platform.setProperty('af', '');
+      return (await platform.getProperty('af')).isEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _handleAudioFilterError(String message) {
+    if ((!_audioFiltersActive &&
+            _audioEnhancementFailureMessage == null &&
+            _audioFilterRecoveryAttempt == null) ||
+        !RegExp(
+          r'audio filter|dynaudnorm|equalizer|highpass',
+          caseSensitive: false,
+        ).hasMatch(message)) {
+      return false;
+    }
+    if (_audioFiltersActive &&
+        _audioFilterRecoveryAttempt != _audioFilterAttempt &&
+        _player.platform is NativePlayer) {
+      final attempt = _audioFilterAttempt;
+      _audioFilterRecoveryAttempt = attempt;
+      final platform = _player.platform as NativePlayer;
+      unawaited(() async {
+        var bypassed = false;
+        final restored = await _enqueueNativePropertyWrite(() async {
+          if (attempt != _audioFilterAttempt) {
+            bypassed = true;
+            return true;
+          }
+          try {
+            final format = await platform.getProperty(
+              'audio-out-params/format',
+            );
+            // Encoded passthrough cannot run PCM filters; retain them for the
+            // next decoded track instead of treating this as playback failure.
+            if (format.startsWith('spdif-')) {
+              bypassed = true;
+              return true;
+            }
+          } catch (_) {}
+          return _clearAudioFilters(platform);
+        });
+        if (_audioFilterRecoveryAttempt == attempt) {
+          _audioFilterRecoveryAttempt = null;
+        }
+        if (_disposed || bypassed || attempt != _audioFilterAttempt) return;
+        _audioEnhancementFailureMessage = restored
+            ? '音频增强不可用，已恢复原声'
+            : '音频增强不可用，恢复原声失败';
+        _audioEnhancementFailureRevision++;
+        notifyListeners();
+      }());
+    }
+    return true;
+  }
+
+  bool _anime4kActive = false;
+  int _anime4kAttempt = 0;
+  String? _anime4kFailureMessage;
+  int _anime4kFailureRevision = 0;
+  String? get anime4kFailureMessage => _anime4kFailureMessage;
+  int get anime4kFailureRevision => _anime4kFailureRevision;
+
+  /// Dedicated shader-list channel: it never changes the restricted vf LUT graph.
+  Future<bool> applyAnime4kShaderPaths(List<String> paths) {
+    final snapshot = List<String>.of(paths);
+    return _enqueueNativePropertyWrite(
+      () => _applyAnime4kShaderPaths(snapshot),
+    );
+  }
+
+  Future<bool> _applyAnime4kShaderPaths(List<String> paths) async {
+    if (_disposed) return false;
+    final platform = _player.platform;
+    if (platform is! NativePlayer) {
+      return paths.isEmpty && !_anime4kActive;
+    }
+    if (paths.isNotEmpty) {
+      _anime4kAttempt++;
+      _anime4kFailureMessage = null;
+      _anime4kActive = true;
+    } else {
+      _anime4kActive = false;
+    }
+    final applied = await writeAnime4kShaders(
+      paths,
+      windows: Platform.isWindows,
+      write: (argument) => platform.setProperty('glsl-shaders', argument),
+      read: () => platform.getProperty('glsl-shaders'),
+    );
+    return applied && (paths.isEmpty || _anime4kActive);
+  }
+
+  bool _handleAnime4kError(String message) {
+    if (!isAnime4kShaderError(message) ||
+        (!_anime4kActive && _anime4kFailureMessage == null)) {
+      return false;
+    }
+    if (_anime4kActive) {
+      _anime4kActive = false;
+      _anime4kFailureMessage = 'Anime4K 着色器不可用';
+      final attempt = _anime4kAttempt;
+      unawaited(() async {
+        final restored = await _enqueueNativePropertyWrite(() async {
+          if (attempt != _anime4kAttempt) return false;
+          return _applyAnime4kShaderPaths(const []);
+        });
+        if (_disposed || attempt != _anime4kAttempt) return;
+        _anime4kFailureMessage = restored
+            ? 'Anime4K 着色器不可用，已恢复原画'
+            : 'Anime4K 着色器不可用，恢复原画失败';
+        _anime4kFailureRevision++;
+        notifyListeners();
+      }());
+    }
+    return true;
   }
 
   /// 回读口径：偏移类属性按 1 ms 容差比，其余按严格相等。
@@ -1272,8 +1494,19 @@ class PlayerController extends ChangeNotifier {
         _videoHeight = value;
         notifyListeners();
       }),
+      _player.stream.log.listen((entry) {
+        if (!_disposed && (entry.level == 'error' || entry.level == 'fatal')) {
+          _handleAnime4kError(entry.text);
+          _handleAudioFilterError(entry.text);
+        }
+      }),
       _player.stream.error.listen((message) {
-        if (_disposed) return;
+        if (_disposed ||
+            _handleAnime4kError(message) ||
+            _handleAudioFilterError(message)) {
+          return;
+        }
+        invalidateMediaSpecs(notify: false);
         _lastEngineError = message;
         _playbackErrorMessage = message;
         _playbackErrorRevision++;
@@ -1424,6 +1657,8 @@ class PlayerController extends ChangeNotifier {
     if (isCurrent != null && !isCurrent()) {
       return _failure(url, 'Playback superseded', Stopwatch()..start());
     }
+    invalidateMediaSpecs(notify: false);
+    final mediaSpecsGeneration = _mediaSpecsGeneration;
     _loading = true;
     // 换媒体就是换会话基线：上一集的字节增量不能算到这一集头上。
     resetNetworkRate();
@@ -1606,6 +1841,12 @@ class PlayerController extends ChangeNotifier {
       if (!_disposed && (isCurrent == null || isCurrent())) {
         _lastOutcome = outcome;
         _loading = false;
+        if (mediaSpecsGeneration == _mediaSpecsGeneration) {
+          // Engines reset PlayerState on open. Read that current snapshot in
+          // currentMediaSpecs: media-kit omits audioParams reset events and
+          // queued stream callbacks may still contain the previous media.
+          _mediaSpecsReady = true;
+        }
         _retryCount = 0;
         _finishDiagnostics(
           succeeded: true,

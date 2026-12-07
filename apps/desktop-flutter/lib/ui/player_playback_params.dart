@@ -17,6 +17,7 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
     if (!applied) {
       widget.state.log.warning('播放参数未生效（当前平台不是 NativePlayer）', scope: 'player');
     }
+    await _applyAnime4k(_options.anime4k);
     // 内置预设按 id 重新落盘：cacheDir 随时可能被系统或清理功能删掉，
     // 只信 lutPath 会在缓存被清后静默失效。
     var lut = _options.lutPath.trim();
@@ -63,6 +64,68 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
     await widget.state.setPlayerOptions(_options);
   }
 
+  List<PlayerMenuItem> _enhancementMenuItems() =>
+      buildPlayerEnhancementMenuItems(
+        options: _options,
+        enabled: _playerCore == PlayerCore.mpv,
+        onVoiceChanged: _setVoiceEnhancement,
+        onAnime4kChanged: _setAnime4k,
+      );
+
+  void _setVoiceEnhancement(VoiceEnhancementPreset preset) {
+    final next = _options.copyWith(voiceEnhancement: preset);
+    _options = next;
+    unawaited(
+      widget.state.setPlayerOptions(
+        widget.state.playerOptions.copyWith(voiceEnhancement: preset),
+      ),
+    );
+    _refreshPlaybackParameters();
+    unawaited(() async {
+      final applied = await _enqueueWrite(
+        () => _controller.applyMpvProperties({
+          'af': preset.audioFilter(normalize: next.audioNormalization),
+        }),
+      );
+      if (!mounted) return;
+      if (!applied) {
+        _showPlayerMessage('当前内核不支持人声增强', kind: ToastKind.error);
+      } else if (preset != VoiceEnhancementPreset.off &&
+          next.audioPassthrough) {
+        _showPlayerMessage('人声增强：音频直通时不生效，仅对解码后的音频生效');
+      }
+    }());
+  }
+
+  void _setAnime4k(Anime4kPreset preset) {
+    _options = _options.copyWith(anime4k: preset);
+    unawaited(
+      widget.state.setPlayerOptions(
+        widget.state.playerOptions.copyWith(anime4k: preset),
+      ),
+    );
+    _refreshPlaybackParameters();
+    unawaited(_applyAnime4k(preset));
+  }
+
+  Future<void> _applyAnime4k(Anime4kPreset preset) async {
+    if (_playerCore != PlayerCore.mpv) return;
+    final controller = _controller;
+    final applied = await _enqueueWrite(
+      () => _anime4kService.apply(
+        preset,
+        writeShaders: controller.applyAnime4kShaderPaths,
+      ),
+    );
+    if (!applied && mounted && identical(controller, _controller)) {
+      widget.state.log.warning(
+        'Anime4K 未生效：${_anime4kService.lastError ?? '未知原因'}',
+        scope: 'player',
+      );
+      _showPlayerMessage('Anime4K 不可用，已尝试恢复原画', kind: ToastKind.error);
+    }
+  }
+
   /// 把一次 mpv 参数写入排进 [_optionWriteQueue]。返回该笔的真实结果。
   Future<bool> _queueOptionsApply(PlayerOptions options) =>
       _enqueueWrite(() => _controller.applyPlayerOptions(options));
@@ -77,13 +140,13 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
       label: '播放参数',
       icon: Icons.tune,
       children: [
+        ..._enhancementMenuItems(),
         _settingsToggle(
           id: 'settings_hwdec',
           label: '硬件解码',
           value: _options.hardwareDecoding,
-          onChanged: (value) => _livePatchOptions(
-            _options.copyWith(hardwareDecoding: value),
-          ),
+          onChanged: (value) =>
+              _livePatchOptions(_options.copyWith(hardwareDecoding: value)),
         ),
         _settingsToggle(
           id: 'settings_cache',
@@ -103,9 +166,8 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
           id: 'settings_audio_passthrough',
           label: '音频直通',
           value: _options.audioPassthrough,
-          onChanged: (value) => _livePatchOptions(
-            _options.copyWith(audioPassthrough: value),
-          ),
+          onChanged: (value) =>
+              _livePatchOptions(_options.copyWith(audioPassthrough: value)),
         ),
         _settingsToggle(
           id: 'settings_auto_next',
@@ -126,9 +188,8 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
                 id: 'settings_long_press_speed_${speed.toString().replaceAll('.', '_')}',
                 label: _PlayerPageState._speedText(speed),
                 selected: (_options.longPressSpeed - speed).abs() < 0.01,
-                onSelect: () => _livePatchOptions(
-                  _options.copyWith(longPressSpeed: speed),
-                ),
+                onSelect: () =>
+                    _livePatchOptions(_options.copyWith(longPressSpeed: speed)),
               ),
           ],
         ),
@@ -152,12 +213,8 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
                       ? null
                       : () => _livePatchOptions(
                           rightSide
-                              ? _options.copyWith(
-                                  doubleClickRight: action,
-                                )
-                              : _options.copyWith(
-                                  doubleClickLeft: action,
-                                ),
+                              ? _options.copyWith(doubleClickRight: action)
+                              : _options.copyWith(doubleClickLeft: action),
                         ),
                 ),
             ],
@@ -175,9 +232,8 @@ extension _PlayerPagePlaybackParams on _PlayerPageState {
                 label: mode.label,
                 selected: _options.failureFallback == mode,
                 // 就地生效、不关菜单：改完回退策略常常还要接着调缓存上限。
-                onSelect: () => _livePatchOptions(
-                  _options.copyWith(failureFallback: mode),
-                ),
+                onSelect: () =>
+                    _livePatchOptions(_options.copyWith(failureFallback: mode)),
               ),
           ],
         ),

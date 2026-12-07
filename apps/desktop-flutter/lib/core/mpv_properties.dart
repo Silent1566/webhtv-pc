@@ -9,6 +9,10 @@
 /// 纯逻辑：不碰播放器、不读磁盘，拒绝项交给调用方记日志。
 library;
 
+import 'voice_enhancement.dart';
+
+export 'voice_enhancement.dart' show audioNormalizationAf;
+
 /// 一条白名单规则：允许的键 + 值校验 + 拒绝时的人类可读理由。
 class MpvPropertyRule {
   const MpvPropertyRule(
@@ -284,24 +288,14 @@ bool mpvDelayReadbackMatches(int milliseconds, String actual) {
   return (got - milliseconds / 1000).abs() <= mpvDelayToleranceSeconds;
 }
 
-/// 音量归一写进 `af` 的**唯一**取值：裸滤镜名。
-///
-/// 随包内核是 `scripts/prepare_libmpv_windows.ps1` pin 的完整 FFmpeg 构建
-/// （mpv v0.42.0-38 / FFmpeg N-128766），裸名 `af=dynaudnorm` 在它上面直接生效：
-/// 回读 `dynaudnorm`，`audio-out-params.format` 从 `s16` 变成 `doublep`（dynaudnorm
-/// 的输出格式）。Linux 的系统 libmpv 同样接受。
-///
-/// 仍然只放行这一个字面量、**不要**改成 `lavfi=[dynaudnorm]`：
-/// - `lavfi` 形态能挂任意 ffmpeg 滤镜图（`movie=` 能读本地文件），白名单要的是
-///   "只认自己产出的这一条"，不是"能以 lavfi 开头"；
-/// - 历史教训：换内核之前那份 media_kit 归档（v0.36.0-403 / FFmpeg n6.0）没有编进
-///   滤镜表，`lavfi=[dynaudnorm]` 会"属性写成功、建链失败"，mpv 把音轨整条丢掉
-///   （`Audio: no audio`），而裸名只是被内核拒（`rc=-9`，安全的失败）。
-///
-/// 用例按"内核到底做了什么"断言（`afApplicable` 分支），两个平台都不互相迁就：
-/// 内核能挂上就校验回读与重开保留，挂不上就校验拒绝原因、链路为空且播放照常。
-/// 取证与迁移记录见 `docs/reference/libmpv-windows.md`。
-const String audioNormalizationAf = 'dynaudnorm';
+// 只接受应用生成的完整链。lavfi 既允许任意滤镜图，又可能在写入成功后
+// 因建链失败丢弃音轨（见 docs/reference/libmpv-windows.md）。
+final Set<String> _audioFilters = {
+  for (final preset in VoiceEnhancementPreset.values) ...{
+    preset.audioFilter(normalize: false),
+    preset.audioFilter(normalize: true),
+  },
+};
 
 final Map<String, MpvPropertyRule> _rules = {
   'hwdec': MpvPropertyRule(
@@ -331,10 +325,8 @@ final Map<String, MpvPropertyRule> _rules = {
   ),
   'af': MpvPropertyRule(
     'af',
-    // 字面相等，不是前缀：lavfi 形态能把任意 ffmpeg 滤镜图挂上去，而且见
-    // [audioNormalizationAf]——它在 Windows 随包内核上会把音轨整条弄没。
-    (value) => value.isEmpty || value == audioNormalizationAf,
-    reason: '只允许空串或 $audioNormalizationAf',
+    _audioFilters.contains,
+    reason: '只允许应用预设生成的完整音频滤镜链',
   ),
   'tone-mapping': MpvPropertyRule(
     'tone-mapping',
