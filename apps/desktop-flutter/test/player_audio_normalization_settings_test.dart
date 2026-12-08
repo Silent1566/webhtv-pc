@@ -3,12 +3,15 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:webhtv_pc/core/anime4k.dart';
 import 'package:webhtv_pc/core/player_options.dart';
+import 'package:webhtv_pc/core/voice_enhancement.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/ui_preferences_store.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/settings_detail_pages.dart';
+import 'package:webhtv_pc/ui/settings_layout.dart';
 
 const _toggleKey = ValueKey('settings-player-audio-normalization');
 
@@ -37,7 +40,10 @@ void main() {
       },
     );
     settingsPath = '${temp.path}/settings.json';
-    final legacyPlayer = initial.toJson()..remove('audioNormalization');
+    final legacyPlayer = initial.toJson()
+      ..remove('audioNormalization')
+      ..remove('voiceEnhancement')
+      ..remove('anime4k');
     File(settingsPath).writeAsStringSync(
       jsonEncode({
         'ui': {'themeMode': 'light', 'lastSiteKey': 'fixture-site'},
@@ -87,6 +93,57 @@ void main() {
     expect((raw['ui'] as Map)['lastSiteKey'], 'fixture-site');
     expect(raw['sync'], {'fixture': 'preserve-me'});
   }
+
+  testWidgets('new presets default off, persist and are retained for MDK', (
+    tester,
+  ) async {
+    await pumpPage(tester);
+    final voiceKey = find.byKey(
+      const ValueKey('settings-player-voice-enhancement'),
+    );
+    final animeKey = find.byKey(const ValueKey('settings-player-anime4k'));
+    expect(voiceKey, findsOneWidget);
+    expect(animeKey, findsOneWidget);
+    SettingsDropdown<VoiceEnhancementPreset> voice() => tester.widget(voiceKey);
+    SettingsDropdown<Anime4kPreset> anime() => tester.widget(animeKey);
+    expect(voice().value, VoiceEnhancementPreset.off);
+    expect(anime().value, Anime4kPreset.off);
+
+    await tester.ensureVisible(voiceKey);
+    await tester.tap(voiceKey);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(VoiceEnhancementPreset.standard.label));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(animeKey);
+    await tester.tap(animeKey);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(Anime4kPreset.balanced.label));
+    await tester.pumpAndSettle();
+
+    final enhanced = initial.copyWith(
+      voiceEnhancement: VoiceEnhancementPreset.standard,
+      anime4k: Anime4kPreset.balanced,
+    );
+    expect(state.playerOptions, enhanced);
+    final reloaded = UiPreferencesStore(path: settingsPath);
+    await tester.runAsync(reloaded.load);
+    expect(reloaded.playerOptions, enhanced);
+
+    await tester.runAsync(() async {
+      expect(
+        await state.setPlayerOptions(
+          enhanced.copyWith(playbackCore: PlayerCore.mdk),
+        ),
+        isTrue,
+      );
+    });
+    await tester.pumpAndSettle();
+    expect(voice().onChanged, isNull);
+    expect(anime().onChanged, isNull);
+    expect(voice().value, VoiceEnhancementPreset.standard);
+    expect(anime().value, Anime4kPreset.balanced);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('normalization is default-off with a public key and scope help', (
     tester,

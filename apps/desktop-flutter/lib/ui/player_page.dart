@@ -17,6 +17,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/app_error.dart';
+import '../core/media_spec.dart';
 import '../core/navigation_playback_target.dart';
 import '../services/navigation_playback_session.dart';
 import 'navigation_playback_candidates.dart';
@@ -29,7 +30,6 @@ import '../core/history_view.dart';
 import '../core/episode_aggregation.dart';
 import '../core/episode_preload.dart';
 import '../core/lut.dart';
-import '../core/mpv_properties.dart';
 import '../core/osd_config.dart';
 import '../core/osd_diagnostics.dart';
 import '../core/osd_style.dart';
@@ -45,6 +45,10 @@ export '../core/playback_request.dart';
 import '../core/playback_repeat.dart';
 import '../core/player_buttons.dart';
 import '../core/player_options.dart';
+import '../core/anime4k.dart';
+import '../core/voice_enhancement.dart';
+import '../services/anime4k_service.dart';
+import 'player_enhancement_menu.dart';
 import '../core/player_tracks.dart';
 import '../core/protocol.dart';
 import '../core/seek_recovery.dart';
@@ -91,6 +95,7 @@ import 'player_context_menu.dart';
 import 'player_menu_popup.dart';
 import 'external_player_picker_dialog.dart';
 import 'player_controller.dart';
+import 'media_spec_badges.dart';
 import 'player_episode_panel.dart';
 import 'episode_version_dialog.dart';
 import 'player_queue_panel.dart';
@@ -720,6 +725,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// 盖成旧值，出现「界面显示关、实际仍在归一」。串成一条链后，内核顺序与
   /// 用户操作顺序一致，最终值总等于最后一次操作的偏好。
   Future<void> _optionWriteQueue = Future<void>.value();
+  late final Anime4kService _anime4kService = Anime4kService(
+    cacheDirectory: widget.state.paths.cacheDir,
+  );
+  int _shownAnime4kFailureRevision = 0;
+  int _shownAudioEnhancementFailureRevision = 0;
 
   /// 本片的**手动**片头/片尾标记（用户可改，落 DB）。
   SkipSegments _skipSegments = const SkipSegments.none();
@@ -1509,6 +1519,24 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
 
   void _onControllerChanged() {
     if (!mounted) return;
+    if (_controller.anime4kFailureRevision != _shownAnime4kFailureRevision) {
+      _shownAnime4kFailureRevision = _controller.anime4kFailureRevision;
+      final warning = _controller.anime4kFailureMessage;
+      if (warning != null) {
+        widget.state.log.warning(warning, scope: 'player');
+        _showPlayerMessage(warning, kind: ToastKind.error);
+      }
+    }
+    if (_controller.audioEnhancementFailureRevision !=
+        _shownAudioEnhancementFailureRevision) {
+      _shownAudioEnhancementFailureRevision =
+          _controller.audioEnhancementFailureRevision;
+      final warning = _controller.audioEnhancementFailureMessage;
+      if (warning != null) {
+        widget.state.log.warning(warning, scope: 'player');
+        _showPlayerMessage(warning, kind: ToastKind.error);
+      }
+    }
     _reportNavigationPlaying();
     _settleDragSeekTarget();
     _audioAi?.update(
@@ -4288,6 +4316,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _EpisodePreloadKey? keepEpisodePreload,
     bool keepEpisodeSwitchFrame = false,
   }) {
+    _controller.invalidateMediaSpecs(notify: false);
     final interruptedCoreSwitch =
         !coreSwitch && identical(_controller, _coreSwitchController);
     if (!coreSwitch) {
@@ -6080,7 +6109,14 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                           duration: AppMotion.fast,
                           curve: AppMotion.ease,
                           child: PlayerControlOverlay(
-                            topBar: _buildPlayerAppBar(),
+                            topBar: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _buildPlayerAppBar(),
+                                _buildMediaSpecBadges(),
+                              ],
+                            ),
                             progressRow: Builder(
                               builder: (context) => _buildProgressRow(
                                 tabular(
@@ -6555,6 +6591,27 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       ],
     ),
   );
+
+  Widget _buildMediaSpecBadges() {
+    if (!_progressReady) return const SizedBox.shrink();
+    final line = _lineOf(_request.flag);
+    final source = parseSourceMediaSpecs([
+      _request.episodeName,
+      mediaSpecFilename(_request.url),
+      line?.displayName,
+      line?.sourceFlag,
+      if (!_request.lineRoutes.containsKey(_request.flag)) ...[
+        _request.vodName,
+        _request.title,
+      ],
+    ]);
+    final measured = _controller.currentMediaSpecs;
+    if (source.isEmpty && measured.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: MediaSpecBadges(source: source, measured: measured),
+    );
+  }
 
   PreferredSizeWidget _buildPlayerAppBar() {
     return AppBar(
@@ -7722,6 +7779,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// mpv 属性注入失败（非 NativePlayer 平台）不在这里报警——那会变成
   /// 每点一次一个提示；失败路径与启动时一致，由 `_applyPlaybackEnhancements`
   /// 的日志承接。
+  void _refreshPlaybackParameters() {
+    if (mounted) setState(() {});
+  }
+
   void _livePatchOptions(PlayerOptions next) {
     final normalized = next.normalized();
     _options = normalized;
@@ -7741,15 +7802,20 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   }
 
   void _toggleAudioNormalization() {
-    final current = widget.state.playerOptions;
+    final current = _options;
     final enabled = !current.audioNormalization;
-    _options = current.copyWith(audioNormalization: enabled);
+    final next = current.copyWith(audioNormalization: enabled);
+    _options = next;
     unawaited(
-      widget.state.setPlayerOptions(_options).then((saved) {
-        if (!mounted || saved) return;
-        widget.state.log.warning('音量归一偏好保存失败', scope: 'player');
-        _showPlayerMessage('音量归一偏好保存失败', kind: ToastKind.error);
-      }),
+      widget.state
+          .setPlayerOptions(
+            widget.state.playerOptions.copyWith(audioNormalization: enabled),
+          )
+          .then((saved) {
+            if (!mounted || saved) return;
+            widget.state.log.warning('音量归一偏好保存失败', scope: 'player');
+            _showPlayerMessage('音量归一偏好保存失败', kind: ToastKind.error);
+          }),
     );
     setState(() {});
     // 只写 `af`，且与整表写入共用一条队列：不会被更早发起、更晚落地的
@@ -7758,7 +7824,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       if (!mounted) return;
       final applied = await _enqueueWrite(
         () => _controller.applyMpvProperties({
-          'af': enabled ? audioNormalizationAf : '',
+          'af': next.voiceEnhancement.audioFilter(normalize: enabled),
         }),
       );
       if (!mounted) return;

@@ -28,6 +28,7 @@ import 'history_resume_seed.dart';
 import '../core/history_cross_site.dart';
 import '../core/history_view.dart';
 import '../core/detail_play_label.dart';
+import '../core/media_spec.dart';
 import '../core/poster_badge.dart';
 import '../core/detail_ratings.dart';
 import '../core/external_detail_meta.dart';
@@ -85,6 +86,7 @@ import 'layout_scale.dart';
 import 'tmdb_detail_page.dart';
 import 'episode_match_dialog.dart';
 import 'tmdb_detail_view.dart';
+import 'media_spec_badges.dart';
 import 'tmdb_episode_detail.dart';
 import 'common.dart';
 import 'meta_match_dialog.dart';
@@ -5631,6 +5633,40 @@ class _DetailPageState extends State<DetailPage> {
               },
               externalStatus: _externalStatus,
               onSwapSource: _openSourceSwap,
+            ),
+          );
+        }
+        final sourceLine = _activeLine(lines);
+        final target = _resolveDetailHistory(widget.vod, lines).target;
+        final sourceIndices =
+            projection.lines[lines.indexOf(sourceLine)].sourceIndices;
+        final recentIndex = _recentRenderedIndexFor(
+          target,
+          lines,
+          sourceLine,
+          sourceIndices,
+        );
+        final sourceIndex = recentIndex < 0
+            ? sourceIndices.firstOrNull
+            : sourceIndices[recentIndex];
+        final sourceEpisode = sourceIndex == null
+            ? null
+            : sourceLine.episodes[sourceIndex];
+        final sourceSpecs = parseSourceMediaSpecs([
+          sourceEpisode?.name,
+          mediaSpecFilename(sourceEpisode?.url),
+          sourceLine.displayName,
+          sourceLine.sourceFlag,
+          if (!_externalRoutes.containsKey(sourceLine.flag)) ...[
+            vod.vodRemarks,
+            vod.vodName,
+          ],
+        ]);
+        if (sourceSpecs.isNotEmpty) {
+          leadingContent.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpace.sm),
+              child: MediaSpecBadges(source: sourceSpecs),
             ),
           );
         }

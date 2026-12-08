@@ -9,8 +9,8 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit/ffi/ffi.dart';
-import 'package:webhtv_pc/core/mpv_properties.dart';
 import 'package:webhtv_pc/core/player_options.dart';
+import 'package:webhtv_pc/core/voice_enhancement.dart';
 import 'package:webhtv_pc/ui/player_controller.dart';
 
 import 'support/libmpv_guard.dart';
@@ -121,6 +121,32 @@ class _NativeFixture {
     expect(actual, expected);
   }
 
+  Future<void> expectAudioOutput(
+    String stage, {
+    String? freshFormat,
+    String channelCount = '1',
+  }) async {
+    Future<String> get(String key) => native.getProperty(key);
+    Future<double> position() async =>
+        double.tryParse(await get('time-pos')) ?? 0;
+
+    final start = await position();
+    await _eventually(() async => (await position()) - start >= 0.10);
+    final format = await get('audio-out-params/format');
+    final rate = await get('audio-out-params/samplerate');
+    final channels = await get('audio-out-params/channel-count');
+    final end = await position();
+    expect(await get('current-ao'), 'null');
+    // A live filter switch can reuse the open AO and resample to its format.
+    // A fresh open exposes the filter chain's negotiated output format.
+    expect(format, freshFormat ?? anyOf('s16', 'doublep'), reason: stage);
+    expect(rate, '48000');
+    expect(channels, channelCount);
+    debugPrint(
+      'NATIVE $stage audio-out=$format/$rate/$channels time-pos=$start->$end',
+    );
+  }
+
   /// 内核能不能真的挂上归一滤镜是**平台事实**，本仓库选不了：
   ///
   /// - 随包 Windows libmpv（v0.36.0-403 / FFmpeg n6.0）没编进任何 ffmpeg 滤镜，
@@ -199,6 +225,63 @@ Future<void> main() async {
     await _eventually(() => f.controller.volume == 37);
     expect(f.controller.volume, 37);
   }, skip: skipWithoutLibmpv);
+
+  for (final preset in VoiceEnhancementPreset.values) {
+    if (preset == VoiceEnhancementPreset.off) continue;
+    test(
+      'live ${preset.id} voice EQ plays, survives reopen, and clears',
+      () async {
+        final f = await _NativeFixture.create();
+        await f.open();
+        await f.controller.setVolume(37);
+        await _eventually(() => f.controller.volume == 37);
+        await f.native.setProperty('mute', 'no');
+        final volume = await f.native.getProperty('volume');
+        final mute = await f.native.getProperty('mute');
+        final volumeState = f.controller.volumeState;
+
+        Future<void> check(
+          String stage,
+          String af, {
+          String? freshFormat,
+        }) async {
+          await f.expectAf(af);
+          await f.expectAudioOutput(stage, freshFormat: freshFormat);
+          expect(await f.native.getProperty('volume'), volume);
+          expect(await f.native.getProperty('mute'), mute);
+          expect(f.controller.volumeState, volumeState);
+        }
+
+        Future<void> apply(String stage, String af) async {
+          expect(
+            await f.controller.applyMpvProperties({'af': af}),
+            isTrue,
+            reason: f.controller.rejectedMpvProperties
+                .map((r) => r.describe())
+                .join('; '),
+          );
+          await check(stage, af);
+        }
+
+        final id = preset.id;
+        final off = VoiceEnhancementPreset.off;
+        final eq = preset.audioFilter(normalize: false);
+        final both = preset.audioFilter(normalize: true);
+        await check('$id baseline', '', freshFormat: 's16');
+        await apply('$id live EQ', eq);
+        await f.open();
+        await check('$id reopened EQ', eq, freshFormat: 'doublep');
+        await apply('$id live EQ+normalize', both);
+        await f.open();
+        await check('$id reopened EQ+normalize', both, freshFormat: 'doublep');
+        await apply('$id voice off', off.audioFilter(normalize: true));
+        await apply('$id all off', off.audioFilter(normalize: false));
+        await f.open();
+        await check('$id reopened all off', '', freshFormat: 's16');
+      },
+      skip: skipWithoutLibmpv,
+    );
+  }
 
   test('invalid af is rejected by production whitelist and real libmpv returns rc=-9', () async {
     final f = await _NativeFixture.create();
@@ -289,6 +372,13 @@ Future<void> main() async {
       );
       expect(await f.controller.applyPlayerOptions(options), afApplicable);
       await f.open(ac3);
+      await f.expectAudioOutput(
+        'AC3 passthrough',
+        freshFormat: 'spdif-ac3',
+        channelCount: '2',
+      );
+      expect(f.controller.audioEnhancementFailureRevision, 0);
+      expect(f.controller.playbackErrorRevision, 0);
       await f.expectAf(afApplicable ? audioNormalizationAf : '');
       final passthrough = await f.native.getProperty('audio-out-params/format');
       debugPrint('NATIVE AC3 audio-out-params/format=$passthrough');
@@ -298,6 +388,9 @@ Future<void> main() async {
       final decoded = await f.native.getProperty('audio-out-params/format');
       debugPrint('NATIVE WAV audio-out-params/format=$decoded');
       expect(decoded, isNot(startsWith('spdif')));
+      if (afApplicable) {
+        await f.expectAudioOutput('decoded WAV', freshFormat: 'doublep');
+      }
       expect(await f.controller.applyMpvProperties({'af': ''}), isTrue);
       await f.expectAf('');
     },

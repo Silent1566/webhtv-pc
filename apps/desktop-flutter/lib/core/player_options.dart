@@ -11,6 +11,8 @@
 library;
 
 import 'mpv_properties.dart';
+import 'anime4k.dart';
+import 'voice_enhancement.dart';
 import 'playback_open_policy.dart';
 import 'player_core.dart';
 import 'player_tracks.dart';
@@ -156,6 +158,8 @@ class PlayerOptions {
     this.demuxerMaxBackBytesMiB = defaultDemuxerBackMiB,
     this.audioPassthrough = false,
     this.audioNormalization = false,
+    this.voiceEnhancement = VoiceEnhancementPreset.off,
+    this.anime4k = Anime4kPreset.off,
     this.toneMapping = HdrToneMapping.auto,
     this.hdrPeakCompute = HdrPeakCompute.auto,
     this.autoNext = true,
@@ -243,6 +247,9 @@ class PlayerOptions {
   /// 全局实时音量归一（`af=dynaudnorm`，见 [audioNormalizationAf]）。
   /// 默认关闭，不改变音量偏好。
   final bool audioNormalization;
+
+  final VoiceEnhancementPreset voiceEnhancement;
+  final Anime4kPreset anime4k;
 
   /// HDR 色调映射算法（`tone-mapping`）。默认跟随内核。
   final HdrToneMapping toneMapping;
@@ -419,6 +426,8 @@ class PlayerOptions {
       ),
       audioPassthrough: audioPassthrough,
       audioNormalization: audioNormalization,
+      voiceEnhancement: voiceEnhancement,
+      anime4k: anime4k,
       toneMapping: toneMapping,
       hdrPeakCompute: hdrPeakCompute,
       autoNext: autoNext,
@@ -464,7 +473,7 @@ class PlayerOptions {
     'demuxer-max-bytes': '${demuxerMaxBytesMiB * 1024 * 1024}',
     'demuxer-max-back-bytes': '${demuxerMaxBackBytesMiB * 1024 * 1024}',
     'audio-spdif': audioPassthrough ? 'ac3,eac3,dts' : '',
-    'af': audioNormalization ? audioNormalizationAf : '',
+    'af': voiceEnhancement.audioFilter(normalize: audioNormalization),
     'tone-mapping': toneMapping.mpvValue,
     'hdr-compute-peak': hdrPeakCompute.mpvValue,
     // 偏移必须跟着整表一起注入：mpv 的 `sub-delay`/`audio-delay` 是**按文件**
@@ -484,6 +493,8 @@ class PlayerOptions {
     int? demuxerMaxBackBytesMiB,
     bool? audioPassthrough,
     bool? audioNormalization,
+    VoiceEnhancementPreset? voiceEnhancement,
+    Anime4kPreset? anime4k,
     HdrToneMapping? toneMapping,
     HdrPeakCompute? hdrPeakCompute,
     bool? autoNext,
@@ -517,6 +528,8 @@ class PlayerOptions {
         demuxerMaxBackBytesMiB ?? this.demuxerMaxBackBytesMiB,
     audioPassthrough: audioPassthrough ?? this.audioPassthrough,
     audioNormalization: audioNormalization ?? this.audioNormalization,
+    voiceEnhancement: voiceEnhancement ?? this.voiceEnhancement,
+    anime4k: anime4k ?? this.anime4k,
     toneMapping: toneMapping ?? this.toneMapping,
     hdrPeakCompute: hdrPeakCompute ?? this.hdrPeakCompute,
     autoNext: autoNext ?? this.autoNext,
@@ -552,6 +565,8 @@ class PlayerOptions {
     'demuxerMaxBackBytesMiB': demuxerMaxBackBytesMiB,
     'audioPassthrough': audioPassthrough,
     'audioNormalization': audioNormalization,
+    'voiceEnhancement': voiceEnhancement.id,
+    'anime4k': anime4k.id,
     'toneMapping': toneMapping.id,
     'hdrPeakCompute': hdrPeakCompute.id,
     'autoNext': autoNext,
@@ -623,6 +638,8 @@ class PlayerOptions {
       ),
       audioPassthrough: boolOf('audioPassthrough', false),
       audioNormalization: boolOf('audioNormalization', false),
+      voiceEnhancement: VoiceEnhancementPreset.fromId(map['voiceEnhancement']),
+      anime4k: Anime4kPreset.fromId(map['anime4k']),
       toneMapping: HdrToneMapping.fromId(map['toneMapping']),
       hdrPeakCompute: HdrPeakCompute.fromId(map['hdrPeakCompute']),
       autoNext: boolOf('autoNext', true),
@@ -673,6 +690,8 @@ class PlayerOptions {
       other.demuxerMaxBackBytesMiB == demuxerMaxBackBytesMiB &&
       other.audioPassthrough == audioPassthrough &&
       other.audioNormalization == audioNormalization &&
+      other.voiceEnhancement == voiceEnhancement &&
+      other.anime4k == anime4k &&
       other.toneMapping == toneMapping &&
       other.hdrPeakCompute == hdrPeakCompute &&
       other.autoNext == autoNext &&
@@ -705,6 +724,8 @@ class PlayerOptions {
     demuxerMaxBackBytesMiB,
     audioPassthrough,
     audioNormalization,
+    voiceEnhancement,
+    anime4k,
     toneMapping,
     hdrPeakCompute,
     autoNext,

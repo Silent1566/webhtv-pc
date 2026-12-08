@@ -10,7 +10,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
-import 'package:webhtv_pc/core/mpv_properties.dart';
+import 'package:webhtv_pc/core/anime4k.dart';
+import 'package:webhtv_pc/core/voice_enhancement.dart';
 import 'package:webhtv_pc/core/player_options.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/player_context_menu.dart';
@@ -273,6 +274,72 @@ void main() {
       libmpv: Platform.environment['WEBHTV_TEST_LIBMPV'],
     );
   }
+
+  _pageTest(
+    'enhancement menus keep active options separate from future defaults',
+    (tester) async {
+      final h = await _mount(
+        tester,
+        options: const PlayerOptions(audioNormalization: true),
+      );
+      await tester.runAsync(
+        () => h.state.setPlayerOptions(
+          h.state.playerOptions.copyWith(
+            voiceEnhancement: VoiceEnhancementPreset.cinemaDialogue,
+            anime4k: Anime4kPreset.balanced,
+          ),
+        ),
+      );
+      await tester.tapAt(const Offset(300, 260), buttons: kSecondaryButton);
+      await tester.pump();
+      expect(_item(tester, 'voice_enhancement_off').selected, isTrue);
+      expect(_item(tester, 'anime4k_off').selected, isTrue);
+      _item(tester, 'voice_enhancement_light').onSelect!();
+      await _flush(tester);
+      expect(
+        h.media.properties['af'],
+        VoiceEnhancementPreset.light.audioFilter(normalize: true),
+      );
+      expect(_item(tester, 'voice_enhancement_light').selected, isTrue);
+      expect(_item(tester, 'anime4k_off').selected, isTrue);
+      expect(h.state.playerOptions.anime4k, Anime4kPreset.balanced);
+      await _closeMenu(tester);
+      await tester.runAsync(
+        () => h.state.setPlayerOptions(
+          h.state.playerOptions.copyWith(
+            voiceEnhancement: VoiceEnhancementPreset.cinemaDialogue,
+          ),
+        ),
+      );
+      await _shiftN(tester);
+      await _flush(tester);
+      expect(
+        h.media.properties['af'],
+        VoiceEnhancementPreset.light.audioFilter(normalize: false),
+      );
+      expect(
+        h.state.playerOptions.voiceEnhancement,
+        VoiceEnhancementPreset.cinemaDialogue,
+      );
+      await tester.tapAt(const Offset(300, 260), buttons: kSecondaryButton);
+      await tester.pump();
+      await tester.runAsync(() async {
+        _item(tester, 'anime4k_performance').onSelect!();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await _flush(tester);
+      expect(
+        h.media.properties['glsl-shaders'],
+        contains('Anime4K_Restore_CNN_S.glsl'),
+      );
+      expect(_item(tester, 'voice_enhancement_light').selected, isTrue);
+      expect(_item(tester, 'anime4k_performance').selected, isTrue);
+      expect(
+        h.state.playerOptions.voiceEnhancement,
+        VoiceEnhancementPreset.cinemaDialogue,
+      );
+    },
+  );
 
   _pageTest('volume submenu toggles real af, checkmark and persisted options', (
     tester,
