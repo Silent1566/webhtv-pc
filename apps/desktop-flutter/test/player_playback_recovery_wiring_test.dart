@@ -721,7 +721,9 @@ void main() {
           ),
         ),
       );
-      await f.io.setRate(2);
+      await debugPlayerController(
+        tester.state<State<PlayerPage>>(find.byType(PlayerPage)),
+      ).setRate(2);
       await flush(tester);
       f.io.ignoreStart = false;
       f.io.failNextOpen = true;

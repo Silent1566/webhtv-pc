@@ -320,14 +320,15 @@ class PlayerPage extends StatefulWidget {
   State<PlayerPage> createState() => _PlayerPageState();
 }
 
-class _PlayerPageState extends State<PlayerPage> with WindowListener {
+class _PlayerPageState extends State<PlayerPage>
+    with WindowListener, WidgetsBindingObserver {
   /// LUT 预设仓库：应用级单例挂在 AppState 上，播放页/面板/设置页共用。
   LutStore get _lutStore => widget.state.lutStore;
   late PlayerController _controller;
   bool _coreSwitching = false;
   PlayerController? _coreSwitchController;
   PlayerCore? _coreSwitchRetry;
-  ({PlaybackRequest request, bool playing, double rate})? _coreSwitchRestore;
+  ({PlaybackRequest request, bool playing})? _coreSwitchRestore;
   bool _networkSampling = false;
   late PlaybackRequest _request;
   VoidCallback? _releaseProxySession;
@@ -887,7 +888,11 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
 
   /// 屏显样式（P1-4）：字号缩放与整层不透明度。
   OsdStyle _osdStyle = OsdStyle.defaults;
-  double? _gestureRateBeforeLongPress;
+  bool _gestureSpeedActive = false;
+  bool _gestureSpeedEligible = false;
+  bool _windowFocused = true;
+  bool _appActive = true;
+  final Set<int> _pressedPointers = {};
 
   /// 最近一次长按手势请求的倍速（仅供测试观测，生产代码不读）。
   double? _lastGestureSpeed;
@@ -953,6 +958,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     )..addListener(_onControllerChanged);
     _bindGesturePlaybackStream();
     windowManager.addListener(this);
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_syncInitialFullscreen());
     widget.liveSession?.addListener(_onPlaybackSessionChanged);
     _osdNow = debugOsdClockOverride ?? DateTime.now();
@@ -2490,7 +2496,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     final recovery = _coreSwitchRetry == core ? _coreSwitchRestore : null;
     final request = recovery?.request ?? _request;
     final volume = previous.volumeState;
-    final rate = recovery?.rate ?? previous.rate;
+    _endGestureSpeed();
     final playing =
         recovery?.playing ?? (previous.isLoading || previous.isPlaying);
     final unresolvedResume =
@@ -2510,11 +2516,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       clearStartPosition: live,
       clearResumeSeed: live || !unresolvedResume,
     );
-    _coreSwitchRestore = (
-      request: restoredRequest,
-      playing: playing,
-      rate: rate,
-    );
+    _coreSwitchRestore = (request: restoredRequest, playing: playing);
     _coreSwitchRetry = core;
     bool current() => mounted && generation == _mediaGeneration;
     try {
@@ -2525,6 +2527,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         player: widget.playerFactory?.call(core),
         observedMediaFormatFor: widget.state.proxyObservedFormatFor,
         observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
+        initialRate: previous.preferredRate,
         initialVolume: volume.volume,
         initialResumeVolume: volume.resumeVolume,
         onVolumeChanged: _rememberVolume,
@@ -2548,7 +2551,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       }
       await replacement.applyPlayerOptions(options);
       if (!current()) return;
-      await replacement.setRate(rate);
+      await _restorePlaybackRate(replacement);
       if (!current()) return;
       setState(() {});
       await _load(coreSwitch: true);
@@ -2566,7 +2569,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     bool coreSwitch = false,
     bool? restorePlaying,
     SeekRecovery? seekRecovery,
-    double? restoreRate,
     Duration? preloadedStart,
     int? preloadedDurationMs,
     _EpisodePreloadKey? keepEpisodePreload,
@@ -2583,7 +2585,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         restore.request.episodeName == _request.episodeName;
     if (coreSwitch) {
       restorePlaying ??= restore.playing;
-      restoreRate ??= restore.rate;
     } else {
       _coreSwitchRestore = null;
     }
@@ -2795,10 +2796,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       return;
     }
     _reportNavigationPlaying();
-    if (restoreRate != null) {
-      await controller.setRate(restoreRate);
-      if (!mounted || generation != _mediaGeneration) return;
-    }
+    await _restorePlaybackRate(controller);
+    if (!mounted || generation != _mediaGeneration) return;
     if (restorePlaying == false) {
       await controller.pause();
       if (!mounted || generation != _mediaGeneration) return;
@@ -4371,13 +4370,14 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                     (_hasQueue && _controller.subtitleBusy))))) {
       final previous = _controller;
       final volume = previous.volumeState;
-      final rate = previous.rate;
+      _endGestureSpeed();
       previous.removeListener(_onControllerChanged);
       _controller = PlayerController(
         core: _playerCore,
         player: widget.playerFactory?.call(_playerCore),
         observedMediaFormatFor: widget.state.proxyObservedFormatFor,
         observeEditedHlsTimelineFor: widget.state.observeEditedHlsTimelineFor,
+        initialRate: previous.preferredRate,
         initialVolume: volume.volume,
         initialResumeVolume: volume.resumeVolume,
         onVolumeChanged: _rememberVolume,
@@ -4389,7 +4389,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       previous.dispose();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !identical(replacement, _controller)) return;
-        unawaited(replacement.setRate(rate));
+        unawaited(_restorePlaybackRate(replacement));
       });
     }
     // 采样基线与 seek 溯源随媒体一起作废：上一集的位置对新载入的媒体无意义。
@@ -4522,6 +4522,7 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     _releaseProxySession?.call();
     _releaseProxySession = null;
     windowManager.removeListener(this);
+    WidgetsBinding.instance.removeObserver(this);
     // 路由 pop / 页面被替换时，窗口级全屏必须成对收尾；
     // 正常的返回路径已由 PopScope 处理，这里是最后兜底（幂等）。
     unawaited(_restoreWindowedModeIfOwned());
@@ -4920,7 +4921,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     String? overrideFlag,
     Duration? startPosition,
     bool restorePlaying = true,
-    double? rate,
   }) async {
     if (_isLive) {
       widget.liveSession!.selectLine(index);
@@ -4945,7 +4945,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         episodeIndex: index,
         startPosition: startPosition,
         restorePlaying: restorePlaying,
-        rate: rate,
       );
       return;
     }
@@ -5181,7 +5180,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     required int episodeIndex,
     Duration? startPosition,
     bool restorePlaying = true,
-    double? rate,
     bool allowEpisodePreload = true,
   }) async {
     final state = widget.state;
@@ -5375,7 +5373,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       if (!mounted || generation != _mediaGeneration) return;
       await _load(
         restorePlaying: restorePlaying,
-        restoreRate: rate,
         preloadedStart: handoff == null
             ? null
             : Duration(milliseconds: handoff.startMs),
@@ -5390,7 +5387,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                 episodeIndex: episodeIndex,
                 startPosition: startPosition,
                 restorePlaying: restorePlaying,
-                rate: rate,
                 allowEpisodePreload: false,
               ),
       );
@@ -6208,7 +6204,12 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
         ),
       ),
     );
-    return Listener(onPointerDown: _onPlayerPointerDown, child: page);
+    return Listener(
+      onPointerDown: _onPlayerPointerDown,
+      onPointerUp: (event) => _pressedPointers.remove(event.pointer),
+      onPointerCancel: (event) => _pressedPointers.remove(event.pointer),
+      child: page,
+    );
   }
 
   String _formatDuration(Duration value) {
@@ -6956,7 +6957,9 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
                     )
                     .toList(),
                 onChanged: (rate) {
-                  if (rate != null) _controller.setRate(rate);
+                  if (rate != null) {
+                    unawaited(_observeRateChange(_controller.setRate(rate)));
+                  }
                 },
               ),
             ],
@@ -7306,11 +7309,10 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
     final origin = _controller.enginePositionSeen
         ? _controller.enginePosition
         : _controller.position;
-    final rate = _controller.rate;
     final playing = _controller.isPlaying;
     widget.state.log.info(
       '自动换线 续同集 flag=$flag target=${match.index} basis=${match.basis} '
-      'position=${origin.inMilliseconds}ms rate=$rate',
+      'position=${origin.inMilliseconds}ms rate=${_controller.preferredRate}',
       scope: 'player',
     );
     await _playEpisode(
@@ -7318,7 +7320,6 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
       overrideFlag: flag,
       startPosition: origin,
       restorePlaying: playing,
-      rate: rate,
     );
     return true;
   }
@@ -7475,6 +7476,8 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   }
 
   void _onPlayerPointerDown(PointerDownEvent event) {
+    _pressedPointers.add(event.pointer);
+    _gestureSpeedEligible = _windowFocused && _appActive;
     final wasKeepingControls = _keepControlsForKeyboard;
     _keyboardTraversingControls = false;
     if (wasKeepingControls) _touchControls();
@@ -7891,32 +7894,53 @@ class _PlayerPageState extends State<PlayerPage> with WindowListener {
   /// 倍速是播放参数的一部分（PlayerOptions.longPressSpeed），设置页与右键菜单
   /// 改的是同一份值。
   void _beginGestureSpeed() {
-    if (_gestureRateBeforeLongPress != null) return;
-    _gestureRateBeforeLongPress = _controller.rate;
-    // 直接读 AppState 而不是 [_options] 快照：在播放器里打开「完整设置页」
-    // 改完返回后，快照可能还是旧值，而长按必须用刚改的那一档。
+    if (_gestureSpeedActive || !_gestureSpeedEligible) return;
+    _gestureSpeedActive = true;
     final speed = widget.state.playerOptions.longPressSpeed;
     _lastGestureSpeed = speed;
-    unawaited(_setGestureRate(speed));
+    unawaited(_observeRateChange(_controller.beginTemporaryRate(speed)));
     _touchControls();
   }
 
-  /// 长按期间/松开后修改播放速率；失败只记日志。
-  ///
-  /// 手势不该让整页抛异常：流未就绪或平台拒绝改速时（无原生引擎的测试环境
-  /// 同样会走到这里）静默降级，画面上的长按仍然成立。
-  Future<void> _setGestureRate(double rate) async {
+  Future<void> _observeRateChange(Future<void> change) async {
     try {
-      await _controller.setRate(rate);
+      await change;
     } catch (error) {
-      widget.state.log.warning('长按倍速切换失败：$error', scope: 'player');
+      widget.state.log.warning('播放倍速应用失败：$error', scope: 'player');
     }
   }
 
+  Future<void> _restorePlaybackRate(PlayerController controller) =>
+      _observeRateChange(controller.restoreRate());
+
   void _endGestureSpeed() {
-    final previous = _gestureRateBeforeLongPress;
-    _gestureRateBeforeLongPress = null;
-    if (previous != null) unawaited(_setGestureRate(previous));
+    if (!_gestureSpeedActive) return;
+    _gestureSpeedActive = false;
+    unawaited(_observeRateChange(_controller.endTemporaryRate()));
+  }
+
+  @override
+  void onWindowBlur() {
+    _windowFocused = false;
+    _cancelGestureSpeed();
+  }
+
+  @override
+  void onWindowFocus() => _windowFocused = true;
+
+  void _cancelGestureSpeed() {
+    _gestureSpeedEligible = false;
+    for (final pointer in _pressedPointers) {
+      GestureBinding.instance.cancelPointer(pointer);
+    }
+    _pressedPointers.clear();
+    _endGestureSpeed();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appActive = state == AppLifecycleState.resumed;
+    if (!_appActive) _cancelGestureSpeed();
   }
 
   // `_showSubtitleStyleSettings` 已搬到 `player_subtitle_menu.dart`（`part` 里的 `_PlayerPageState` 扩展）。
