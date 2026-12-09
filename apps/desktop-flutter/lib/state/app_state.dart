@@ -5966,6 +5966,7 @@ class AppState extends ChangeNotifier
       );
       if (recordId != null) {
         _database!.saveConfigSites(recordId, config.sites);
+        _database!.markConfigUsed(recordId);
         _configs = _database!.listConfigs();
         _activeRecord = _database!.activeConfig();
         // 导入即切换（`makeActive: true`）也是「用户显式选了这个源」。不记的话，
@@ -6134,6 +6135,9 @@ class AppState extends ChangeNotifier
       // 用户显式切换成功 = 「这次用的就是它」：只有这里（以及导入成功路径，
       // 它最终也会走激活）才更新记忆，自动接入之类的后台动作不写，否则一次
       // 探测失败就会把用户的真实选择覆盖成别的源。
+      database.markConfigUsed(id);
+      _configs = database.listConfigs();
+      _activeRecord = database.activeConfig();
       _rememberLastConfig(record);
       log.info('切换配置：${record.name} cat=${reserved != null}', scope: 'config');
       notifyListeners();

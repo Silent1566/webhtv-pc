@@ -1485,6 +1485,21 @@ class ConfigSwitcherDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dialogTheme = DialogTheme.of(context);
+    final sortedRecords = [...records]
+      ..sort((a, b) {
+        final aUsed = a.lastUsedAt;
+        final bUsed = b.lastUsedAt;
+        if (aUsed != null && bUsed != null) {
+          final recent = bUsed.compareTo(aUsed);
+          if (recent != 0) return recent;
+        } else if (aUsed != null) {
+          return -1;
+        } else if (bUsed != null) {
+          return 1;
+        }
+        final updated = b.updatedAt.compareTo(a.updatedAt);
+        return updated != 0 ? updated : b.id.compareTo(a.id);
+      });
     final ink = glassSecondaryInkOf(theme);
     final actionStyle = TextButton.styleFrom(foregroundColor: ink);
     final content = Column(
@@ -1499,9 +1514,9 @@ class ConfigSwitcherDialog extends StatelessWidget {
         Flexible(
           child: ListView.builder(
             shrinkWrap: true,
-            itemCount: records.length,
+            itemCount: sortedRecords.length,
             itemBuilder: (context, index) {
-              final record = records[index];
+              final record = sortedRecords[index];
               final isActive = record.id == activeId;
               return ListTile(
                 key: ValueKey('config-switch-option-${record.id}'),
