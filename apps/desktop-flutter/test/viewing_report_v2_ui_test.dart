@@ -15,6 +15,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/viewing_report_ai.dart';
+import 'package:webhtv_pc/services/viewing_report_loader.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/viewing_report_page.dart';
@@ -23,6 +24,7 @@ import 'package:webhtv_pc/ui/glass_widgets.dart';
 import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
 
 import 'support/test_fonts.dart';
+import 'support/settle_viewing_report.dart';
 
 import 'viewing_report_v2_fixture.dart';
 
@@ -77,14 +79,14 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
   }
 
   Future<void> changeRange(WidgetTester tester, String label) async {
     await tester.tap(find.byKey(const ValueKey('viewing-report-range')));
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     await tester.tap(find.text(label).last);
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
   }
 
   const metricLabels = ['观看时长', '作品', '记录', '完播率', '深夜观影', '周末占比', '平均每条'];
@@ -155,7 +157,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
   }
 
   void expectBodyUnframed(WidgetTester tester) {
@@ -206,7 +208,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
 
       final toolbar = find.byType(AppBar);
       void expectUnframedToolbar() {
@@ -231,13 +233,13 @@ void main() {
           .first;
       final position = tester.state<ScrollableState>(scroll).position;
       position.jumpTo(160);
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
       expect(position.pixels, greaterThan(0));
       expectUnframedToolbar();
 
       final range = find.byKey(const ValueKey('viewing-report-range'));
       await tester.tap(range);
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
       final recent = find.text('最近7天');
       final popup = tester.widget<Material>(
         find.ancestor(
@@ -252,10 +254,10 @@ void main() {
         theme.colorScheme.surfaceContainerHigh.withValues(alpha: .97),
       );
       await tester.tap(recent);
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
       expect(find.descendant(of: range, matching: recent), findsOneWidget);
       await tester.tap(find.byType(BackButton));
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
       expect(find.byKey(origin), findsOneWidget);
       expect(find.byType(ViewingReportPage), findsNothing);
     },
@@ -341,7 +343,7 @@ void main() {
               .descendant(of: list, matching: find.byType(Scrollable))
               .first,
         );
-        await tester.pumpAndSettle();
+        await settleViewingReport(tester);
         expect(tester.takeException(), isNull);
         await capture(tester, 'large-heatmap-${brightness.name}');
         final heatScroll = find.descendant(
@@ -349,7 +351,7 @@ void main() {
           matching: find.byType(SingleChildScrollView),
         );
         await tester.drag(heatScroll, const Offset(-300, 0));
-        await tester.pumpAndSettle();
+        await settleViewingReport(tester);
         expect(tester.takeException(), isNull);
         await pumpVisual(
           tester,
@@ -579,7 +581,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('viewing-report-range')));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('最近7天').last);
-    await tester.pump(const Duration(milliseconds: 300));
+    await settleViewingReport(tester);
     expect(find.text('生成中…'), findsNothing);
     await tester.ensureVisible(run);
     await tester.tap(run);
@@ -602,11 +604,145 @@ void main() {
     expect(tester.widget<FilledButton>(run).onPressed, isNull);
     expect(find.text('生成中…'), findsOneWidget);
     pending[1].complete(response('新范围解读'));
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(find.text('新范围解读'), findsOneWidget);
     await changeRange(tester, '本月 (10月)');
     expect(find.text('新范围解读'), findsNothing);
     expect(tester.widget<FilledButton>(run).onPressed, isNotNull);
+  });
+
+  testWidgets('先展示加载状态，再读取本地元数据', (tester) async {
+    final counting = _CountingMetadataState();
+    addTearDown(counting.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: ViewingReportPage(
+          state: counting,
+          historyOverride: viewingReportFixtureRecords,
+          now: viewingReportFixtureNow,
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey('viewing-report-loading')),
+      findsOneWidget,
+    );
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('正在读取最近观看记录…'), findsOneWidget);
+    expect(counting.metadataReads, 0);
+
+    await settleViewingReport(tester);
+    expect(counting.metadataReads, 1);
+  });
+
+  testWidgets('加载时返回不阻塞，失败后可重试且成功报告可用', (tester) async {
+    var attempts = 0;
+    final failFirstLoad = Completer<void>();
+    Future<ViewingReportSnapshot> load() async {
+      attempts++;
+      if (attempts == 1) {
+        await failFirstLoad.future;
+        throw StateError('temporary report read failure');
+      }
+      return viewingReportSnapshotFromRecords(
+        records: viewingReportFixtureRecords,
+        metadata: viewingReportFixtureMetadata,
+        now: viewingReportFixtureNow,
+      );
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: ViewingReportPage(
+          state: state,
+          historyOverride: const [],
+          reportLoader: load,
+          now: viewingReportFixtureNow,
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey('viewing-report-loading')),
+      findsOneWidget,
+    );
+    expect(tester.binding.hasScheduledFrame, isTrue);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.byKey(const ValueKey('viewing-report-loading')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('viewing-report-range')), findsOneWidget);
+    failFirstLoad.complete();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+
+    await settleViewingReport(tester);
+    expect(find.byKey(const ValueKey('viewing-report-error')), findsOneWidget);
+    await tester.tap(find.text('重试'));
+    await settleViewingReport(tester);
+    expect(attempts, 2);
+    expect(find.byKey(const ValueKey('viewing-report-list')), findsOneWidget);
+  });
+
+  testWidgets('退出未完成的报告读取后不恢复已离开的页面', (tester) async {
+    final completedSnapshot = await tester.runAsync(
+      () => viewingReportSnapshotFromRecords(
+        records: viewingReportFixtureRecords,
+        metadata: viewingReportFixtureMetadata,
+        now: viewingReportFixtureNow,
+      ),
+    );
+    final pending = Completer<ViewingReportSnapshot>();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          key: const ValueKey('report-home'),
+          body: Builder(
+            builder: (context) => FilledButton(
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(
+                  builder: (_) => ViewingReportPage(
+                    state: state,
+                    historyOverride: const [],
+                    reportLoader: () => pending.future,
+                    now: viewingReportFixtureNow,
+                  ),
+                ),
+              ),
+              child: const Text('open report'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open report'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      find.byKey(const ValueKey('viewing-report-loading'), skipOffstage: false),
+      findsOneWidget,
+    );
+    Navigator.of(
+      tester.element(
+        find.byKey(
+          const ValueKey('viewing-report-loading'),
+          skipOffstage: false,
+        ),
+      ),
+    ).pop();
+    await tester.pumpAndSettle();
+    pending.complete(completedSnapshot!);
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('report-home')), findsOneWidget);
+    expect(find.byKey(const ValueKey('viewing-report-list')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('本地元数据只在打开报告时读取一次，范围切换不重读', (tester) async {
@@ -625,7 +761,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(counting.metadataReads, 1);
     await changeRange(tester, '最近7天');
     expect(counting.metadataReads, 1);
@@ -674,7 +810,7 @@ void main() {
     final run = find.byKey(const ValueKey('viewing-report-ai-run'));
     await tester.ensureVisible(run);
     await tester.tap(run);
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(
       find.byKey(const ValueKey('viewing-report-ai-error')),
       findsOneWidget,

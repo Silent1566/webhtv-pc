@@ -1,6 +1,8 @@
 /// 本地观影报告；AI 仅在用户主动请求时叠加解读。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/ai_config.dart';
@@ -8,6 +10,8 @@ import '../core/viewing_metadata.dart';
 import '../core/viewing_report.dart';
 import '../services/storage.dart';
 import '../services/viewing_report_ai.dart';
+import '../services/viewing_report_loader.dart';
+import 'common.dart' show LoadingBlock;
 import '../state/app_state.dart';
 import 'tmdb_widgets.dart' show ContentMenuBorder;
 import 'tokens.dart';
@@ -23,6 +27,7 @@ class ViewingReportPage extends StatefulWidget {
     this.analyzer,
     this.now,
     this.aiConfigOverride,
+    this.reportLoader,
   });
   final AppState state;
   final List<PlaybackHistory>? historyOverride;
@@ -30,14 +35,18 @@ class ViewingReportPage extends StatefulWidget {
   final ViewingReportAiAnalyzer? analyzer;
   final DateTime? now;
   final AiConfig? aiConfigOverride;
+  final Future<ViewingReportSnapshot> Function()? reportLoader;
 
   @override
   State<ViewingReportPage> createState() => _ViewingReportPageState();
 }
 
 class _ViewingReportPageState extends State<ViewingReportPage> {
-  late final List<PlaybackHistory> _records;
-  late final Map<int, ViewingMetadata> _metadata;
+  ViewingReportSnapshot? _snapshot;
+  ViewingReport? _report;
+  final _reports = <ViewingReportRange, ViewingReport>{};
+  bool _loadFailed = false;
+  int _loadGeneration = 0;
   late final ViewingReportAiAnalyzer _analyzer;
   ViewingReportRange _range = ViewingReportRange.all;
   ViewingReportAiResult? _aiResult;
@@ -47,19 +56,57 @@ class _ViewingReportPageState extends State<ViewingReportPage> {
   @override
   void initState() {
     super.initState();
-    _records =
-        widget.historyOverride ?? widget.state.recentHistory(limit: 100000);
-    _metadata =
-        widget.metadataOverride ?? widget.state.viewingReportMetadata(_records);
     _analyzer = widget.analyzer ?? ViewingReportAiAnalyzer();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(Future<void>(_loadReport));
+    });
   }
 
-  ViewingReport get _report => generateViewingReport(
-    records: _records,
-    range: _range,
-    now: widget.now,
-    metadata: _metadata,
-  );
+  Future<ViewingReportSnapshot> _readSnapshot() async {
+    final records = widget.historyOverride;
+    if (records != null) {
+      return viewingReportSnapshotFromRecords(
+        records: records,
+        metadata:
+            widget.metadataOverride ??
+            widget.state.viewingReportMetadata(records),
+        now: widget.now,
+      );
+    }
+    final snapshot = await widget.state.loadViewingReport(now: widget.now);
+    final metadata = widget.metadataOverride;
+    if (metadata == null) return snapshot;
+    return viewingReportSnapshotFromRecords(
+      records: snapshot.records,
+      metadata: metadata,
+      now: snapshot.now,
+    );
+  }
+
+  Future<void> _loadReport() async {
+    if (!mounted) return;
+    final generation = ++_loadGeneration;
+    setState(() {
+      _loadFailed = false;
+      _report = null;
+    });
+    try {
+      final snapshot =
+          _snapshot ?? await (widget.reportLoader?.call() ?? _readSnapshot());
+      if (!mounted || generation != _loadGeneration) return;
+      _snapshot = snapshot;
+      _reports[ViewingReportRange.all] = snapshot.initialReport;
+      final report = _reports[_range] ?? await snapshot.reportFor(_range);
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _reports[_range] = report;
+        _report = report;
+      });
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _loadFailed = true);
+    }
+  }
 
   AiConfig get _aiConfig {
     if (widget.aiConfigOverride != null) return widget.aiConfigOverride!;
@@ -77,7 +124,11 @@ class _ViewingReportPageState extends State<ViewingReportPage> {
       _aiGeneration++;
       _aiResult = null;
       _aiLoading = false;
+      _loadGeneration++;
+      _loadFailed = false;
+      _report = _reports[range];
     });
+    if (_report == null) unawaited(_loadReport());
   }
 
   Future<void> _analyze(ViewingReport report) async {
@@ -123,6 +174,7 @@ class _ViewingReportPageState extends State<ViewingReportPage> {
             padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
             child: PopupMenuButton<ViewingReportRange>(
               key: const ValueKey('viewing-report-range'),
+              enabled: _snapshot != null,
               initialValue: _range,
               position: PopupMenuPosition.under,
               popUpAnimationStyle: AnimationStyle.noAnimation,
@@ -148,7 +200,38 @@ class _ViewingReportPageState extends State<ViewingReportPage> {
           ),
         ],
       ),
-      body: report.isEmpty
+      body: _loadFailed
+          ? Center(
+              child: Column(
+                key: const ValueKey('viewing-report-error'),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('观影报告加载失败，请重试'),
+                  const SizedBox(height: AppSpace.md),
+                  FilledButton.icon(
+                    onPressed: _loadReport,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('重试'),
+                  ),
+                ],
+              ),
+            )
+          : report == null
+          ? Center(
+              child: Semantics(
+                liveRegion: true,
+                child: Column(
+                  key: const ValueKey('viewing-report-loading'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const LoadingBlock(center: false),
+                    const SizedBox(height: AppSpace.md),
+                    Text(_snapshot == null ? '正在读取最近观看记录…' : '正在生成观影报告…'),
+                  ],
+                ),
+              ),
+            )
+          : report.isEmpty
           ? _EmptyReport(range: report.range)
           : ListView(
               key: const ValueKey('viewing-report-list'),
