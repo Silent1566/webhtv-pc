@@ -324,10 +324,21 @@ void main() {
       await tester.tapAt(const Offset(300, 260), buttons: kSecondaryButton);
       await tester.pump();
       await tester.runAsync(() async {
+        final shaderGate = Completer<void>();
+        h.media.nonAfGate = shaderGate;
+        unawaited(
+          Future<void>.delayed(
+            const Duration(milliseconds: 500),
+            shaderGate.complete,
+          ),
+        );
         _item(tester, 'anime4k_performance').onSelect!();
-        await Future<void>.delayed(const Duration(milliseconds: 100));
       });
-      await _flush(tester);
+      final shaderWait = Stopwatch()..start();
+      do {
+        await _flush(tester);
+      } while ((h.media.properties['glsl-shaders'] ?? '').isEmpty &&
+          shaderWait.elapsed < const Duration(seconds: 10));
       expect(
         h.media.properties['glsl-shaders'],
         contains('Anime4K_Restore_CNN_S.glsl'),
