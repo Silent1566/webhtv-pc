@@ -1083,7 +1083,7 @@ AT 这类配置把 jar 写成远端地址，而 PC 端的 `csp_*` 只认本机�
 | **md5 不判定** | 声明 md5 与实际不符时**照常检测**，只把两份值记进 `probe.json` 并在 `summary` 里注明「已忽略」 | 用户 2026-10-25 明确要求；TVBox 生态服务端重新打包却不更新配置 md5 极常见，按它拒绝等于白丢本来能用的入口 |
 | 旧结论失效 | `_shouldSkip` 见 `verdict == 'checksumMismatch'` 一律返回 false（立即重下重判） | 上一版按 md5 写下的结论已失去依据，不能让用户手动删 `probe.json` 才能恢复 |
 | 不覆盖用户 | `entryFor(siteKey) != null` → `skippedInstalled` | 用户手工导入的选择优先 |
-| 纪律不变 | 含 `classes.dex` / 原生库的入口**永不落盘** | PRODUCT.md + ADR-0002：JVM 加载不了 dex |
+| 纪律不变（2026-12 修订） | 含 ABI 原生库（`lib/**/*.so`）的入口**永不落盘**；含 `classes.dex` 的入口**导入期转译后**落盘；`assets/**/*.so` 不构成拒绝理由（安卓只从 `lib/<abi>/` 加载 ABI 库） | ADR-0002 §3.4.3：dex 能转译；assets 下的壳 .so 只能由壳自己 load，拒绝它等于让整包不可用 |
 
 **结论回显**：`SpiderRouter._classifyCsp` 的「没有入口」分支先读 `probe.json`：
 

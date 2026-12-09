@@ -58,9 +58,12 @@ public class WebhtvContext extends Context {
         return dir;
     }
 
+    /** 桌面载体的固定包名：Application/ContextWrapper 的兜底取值都以它为准，避免多处字面量漂移。 */
+    public static final String PACKAGE_NAME = "webhtv.spider.host";
+
     @Override
     public String getPackageName() {
-        return "webhtv.spider.host";
+        return PACKAGE_NAME;
     }
 
     @Override

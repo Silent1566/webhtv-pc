@@ -2,9 +2,12 @@
 /// docs/reference/win-box-borrowings.md §12.6.4 验收口径）。
 ///
 /// 覆盖点：
-/// - 含 `classes.dex`、**无原生库** → `translatableDex`，可落盘并在导入期预转译；
+/// - 含 `classes.dex`、**无 ABI 原生库** → `translatableDex`，可落盘并在导入期预转译；
 /// - 含 `classes.dex` **且**含 `lib/**.so` → `nativeLibrary`（原生库拒绝优先于 dex），
 ///   拒绝且**不落盘**（验收① ②）；
+/// - `assets/**.so` **不**构成拒绝理由（加固壳 FishGuard 形态）：安卓只从 `lib/<abi>/`
+///   加载 ABI 原生库，壳自己的 .so 放 assets 里，dex 照样可转译（2026-12 口径收窄）；
+/// - 只有 `assets/**.so` 而**没有** dex → 仍 `nativeLibrary`（没有可转译的东西）；
 /// - 桌面 jar（无 dex、无 .so、入口类存在）→ 落盘 `index.jar`，站点转为可用（验收③）；
 /// - 损坏 / 非 zip → 明确失败且不覆盖既有文件（验收④）；
 /// - 移除后回到「缺少桌面 JVM 站源」（验收⑤）；
@@ -122,6 +125,8 @@ void main() {
       expect(inspection.dexEntries, isNotEmpty);
       expect(inspection.nativeEntries, contains('lib/arm64-v8a/libx.so'));
       expect(inspection.summary, contains('原生库'));
+      // 文案必须点名实际条目：用户手里有没有 .so，只能靠这一句对上号。
+      expect(inspection.summary, contains('lib/arm64-v8a/libx.so'));
     });
 
     test('桌面 jar（无 dex、无原生库）判为 desktopReady，并识别入口类', () async {
@@ -151,7 +156,7 @@ void main() {
       expect(inspection.summary, contains('ClassNotFound'));
     });
 
-    test('含原生库（.so）判为 nativeLibrary，且不可安装', () async {
+    test('含 lib/ 下的 ABI 原生库判为 nativeLibrary，且不可安装', () async {
       final jar = File(p.join(tempRoot.path, 'native.jar'));
       await _writeZip(jar, {
         'lib/arm64-v8a/libspider.so': const [0x7f, 0x45, 0x4c, 0x46],
@@ -170,11 +175,14 @@ void main() {
         'classes.dex': const [0x64, 0x65, 0x78],
         'assets/libwex.so': const [0x7f, 0x45, 0x4c, 0x46],
       });
-      // 同一份内容按**壳 jar** 口径仍然拒绝（.so 是外壳依赖）。
-      expect(
-        JarIntake.inspectPath(jar.path).verdict,
-        JarVerdict.nativeLibrary,
-      );
+      // 旧口径：壳 jar 只要出现任何 .so 就判 nativeLibrary，所以这里原本断言
+      // nativeLibrary。新口径（2026-12 收窄）只拒绝 lib/**.so：assets 下的壳 .so
+      // 安卓不会当 ABI 原生库加载，同一份内容按**壳 jar** 口径现在应当可转译。
+      final shell = JarIntake.inspectPath(jar.path);
+      expect(shell.verdict, JarVerdict.translatableDex);
+      expect(shell.installable, isTrue);
+      expect(shell.unpackedPayload, isFalse, reason: '它不是解包产物');
+      expect(shell.summary, contains('assets/libwex.so'));
       final payload = JarIntake.inspectUnpackedPayload(
         jar.path,
         expectedClass: 'Demo',
@@ -186,6 +194,59 @@ void main() {
       expect(payload.note, contains('UnsatisfiedLinkError'));
       expect(payload.note, contains('不静默降级'));
       expect(payload.summary, contains('解包产物'));
+    });
+
+    test('加固壳形态（dex + 仅 assets/*.so）判为 translatableDex，文案点名 assets 条目并声明 native 会失败', () async {
+      // 真实样本：6800.kstore.vip 的 FishGuard 壳包 = classes.dex + assets/FishGuard-v7.so
+      // + assets/FishGuard-v8.so，没有 assets/*.guard、dex 里也没有 DexNative 标记。
+      final jar = File(p.join(tempRoot.path, 'fishguard.jar'));
+      await _writeZip(jar, {
+        'classes.dex': const [0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35],
+        'assets/FishGuard-v7.so': const [0x7f, 0x45, 0x4c, 0x46],
+        'assets/FishGuard-v8.so': const [0x7f, 0x45, 0x4c, 0x46],
+        'assets/FishGuard.md5': const [0x61],
+      });
+
+      final inspection = JarIntake.inspectPath(jar.path, expectedClass: 'Demo');
+      expect(inspection.verdict, JarVerdict.translatableDex);
+      expect(inspection.installable, isTrue);
+      expect(inspection.dexEntries, contains('classes.dex'));
+      expect(inspection.nativeEntries, [
+        'assets/FishGuard-v7.so',
+        'assets/FishGuard-v8.so',
+      ]);
+      // 文案必须点名实际条目，并说清 native 会如实失败（不是「已完整支持」）。
+      expect(inspection.summary, contains('assets/FishGuard-v7.so'));
+      expect(inspection.summary, contains('assets/FishGuard-v8.so'));
+      expect(inspection.summary, contains('UnsatisfiedLinkError'));
+      expect(inspection.note, contains('assets/FishGuard-v7.so'));
+    });
+
+    test('dex + assets/*.so + lib/*.so 混合时仍判 nativeLibrary（lib/** 才是 ABI 原生库）', () async {
+      final jar = File(p.join(tempRoot.path, 'mixed-native.jar'));
+      await _writeZip(jar, {
+        'classes.dex': const [0x64, 0x65, 0x78],
+        'assets/FishGuard-v7.so': const [0x7f, 0x45, 0x4c, 0x46],
+        'lib/arm64-v8a/libspider.so': const [0x7f, 0x45, 0x4c, 0x46],
+      });
+
+      final inspection = JarIntake.inspectPath(jar.path, expectedClass: 'Demo');
+      expect(inspection.verdict, JarVerdict.nativeLibrary);
+      expect(inspection.installable, isFalse);
+      expect(inspection.summary, contains('lib/arm64-v8a/libspider.so'));
+    });
+
+    test('仅 assets/*.so 没有 dex 仍判 nativeLibrary（没有可转译的东西）', () async {
+      final jar = File(p.join(tempRoot.path, 'assets-only-native.jar'));
+      await _writeZip(jar, {
+        'assets/FishGuard-v7.so': const [0x7f, 0x45, 0x4c, 0x46],
+        'fixture/Demo.class': const [0xca, 0xfe],
+      });
+
+      final inspection = JarIntake.inspectPath(jar.path, expectedClass: 'Demo');
+      expect(inspection.verdict, JarVerdict.nativeLibrary);
+      expect(inspection.installable, isFalse);
+      expect(inspection.summary, contains('assets/FishGuard-v7.so'));
     });
 
     test('没有任何 class 条目时判为 missingEntryClass', () async {
