@@ -81,6 +81,7 @@ class ViewingReportMetadata {
     if (db == null || !db.isHealthy) return const {};
     final sources = <(String, String, String, String), ViewingMetadata>{};
     final matches = <(String, String, String, String), TmdbIdentity?>{};
+    final configIds = <String, int?>{};
     final sourceById = <int, ViewingMetadata>{};
     final identityById = <int, TmdbIdentity>{};
     for (final record in records) {
@@ -102,8 +103,13 @@ class ViewingReportMetadata {
         final identity =
             TmdbIdentity.from(record.mediaType, record.tmdbId) ??
             matches.putIfAbsent(key, () {
-              final match = db.viewingMetadataTmdbMatch(
-                sourceKey: record.sourceKey,
+              final configId = configIds.putIfAbsent(
+                record.sourceKey,
+                () => db.configIdBySourceKey(record.sourceKey),
+              );
+              if (configId == null) return null;
+              final match = db.viewingMetadataTmdbMatchByConfigId(
+                configId: configId,
                 siteKey: record.siteKey,
                 vodId: record.vodId,
                 sourceTitle: record.vodName,

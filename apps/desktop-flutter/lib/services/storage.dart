@@ -408,6 +408,10 @@ class AppDatabase {
     }
   }
 
+  /// Open an existing database without migration or write access.
+  static AppDatabase openReadOnly(String path) =>
+      AppDatabase._(sqlite3.open(path, mode: OpenMode.readOnly));
+
   /// 内存数据库，用于单元测试。
   static AppDatabase inMemory() {
     final db = sqlite3.openInMemory();
@@ -1681,6 +1685,12 @@ class AppDatabase {
     return row == null ? null : ConfigRecord.fromRow(row);
   }
 
+  /// Looks up only the config identity needed by report metadata matching.
+  int? configIdBySourceKey(String sourceKey) {
+    final row = _configRowBySourceKey(sourceKey, 'id');
+    return row == null ? null : row['id'] as int;
+  }
+
   Row? _configRowBySourceKey(String sourceKey, String columns) {
     final key = sourceKey.trim();
     if (key.isEmpty) return null;
@@ -1760,14 +1770,28 @@ class AppDatabase {
     required String vodId,
     required String sourceTitle,
   }) {
-    final config = configBySourceKey(sourceKey);
-    if (config == null) return null;
+    final configId = configIdBySourceKey(sourceKey);
+    if (configId == null) return null;
+    return viewingMetadataTmdbMatchByConfigId(
+      configId: configId,
+      siteKey: siteKey,
+      vodId: vodId,
+      sourceTitle: sourceTitle,
+    );
+  }
+
+  Row? viewingMetadataTmdbMatchByConfigId({
+    required int configId,
+    required String siteKey,
+    required String vodId,
+    required String sourceTitle,
+  }) {
     final title = TmdbCacheKey.normalizeSourceTitle(sourceTitle);
     if (title.isEmpty) return null;
     final rows = _db.select(
       'SELECT * FROM tmdb_matches WHERE config_id=? AND site_key=? AND vod_id=? '
       'ORDER BY manual DESC, matched_at DESC;',
-      [config.id, siteKey, vodId],
+      [configId, siteKey, vodId],
     );
     for (final row in rows) {
       if (TmdbIdentity.from(row['media_type'], row['tmdb_id']) == null) continue;

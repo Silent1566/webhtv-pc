@@ -26,6 +26,7 @@ import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/viewing_report_page.dart';
 
 import 'viewing_report_v2_fixture.dart';
+import 'support/settle_viewing_report.dart';
 
 const String _outDir =
     '../../docs/phase9/evidence/screenshots/viewing-report-v2';
@@ -85,7 +86,7 @@ Future<double> _scrollToReportEnd(WidgetTester tester) async {
   );
   final position = tester.state<ScrollableState>(scrollable.first).position;
   position.jumpTo(position.maxScrollExtent);
-  await tester.pumpAndSettle();
+  await settleViewingReport(tester);
   // ignore: avoid_print
   print(
     'scroll: maxExtent=${position.maxScrollExtent} pixels=${position.pixels}',
@@ -163,7 +164,7 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle(const Duration(milliseconds: 50));
+    await settleViewingReport(tester);
   }
 
   testWidgets('1280×950 暗色：顶部与下半（列表末端）配对截图', (tester) async {
@@ -177,7 +178,7 @@ void main() {
         .first;
     final position = tester.state<ScrollableState>(scrollable).position;
     position.jumpTo(360.clamp(0, position.maxScrollExtent).toDouble());
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(tester.takeException(), isNull);
     await _capturePng(tester, boundary, '$_phase-middle.png');
 
@@ -191,13 +192,13 @@ void main() {
     await tester.ensureVisible(
       find.byKey(const ValueKey('viewing-report-heatmap')),
     );
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(tester.takeException(), isNull);
     await _capturePng(tester, boundary, '$_phase-narrow-heatmap.png');
     await tester.ensureVisible(
       find.byKey(const ValueKey('viewing-preference-genre')),
     );
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(tester.takeException(), isNull);
     await _capturePng(tester, boundary, '$_phase-narrow.png');
     await _scrollToReportEnd(tester);

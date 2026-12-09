@@ -182,6 +182,7 @@ import '../services/douban_recommendation_service.dart';
 import '../services/external_meta_service.dart';
 import '../services/storage.dart';
 import '../services/viewing_report_metadata.dart';
+import '../services/viewing_report_loader.dart';
 import '../services/sync_client.dart';
 import '../services/sync_server.dart';
 import '../services/tmdb_cache.dart';
@@ -2470,6 +2471,14 @@ class AppState extends ChangeNotifier
   /// EPG 服务（§13.1）。缓存落在 `paths.cacheDir/epg/`，与直播服务同域。
   EpgService get epgService => _epgService ??=
       _injectedEpgService ?? EpgService(cacheDir: paths.cacheDir);
+
+  Future<ViewingReportSnapshot> loadViewingReport({DateTime? now}) =>
+      loadViewingReportSnapshot(
+        databasePath: _database == null ? null : paths.databasePath,
+        cacheDir: paths.cacheDir,
+        sourceKey: historySourceFilter,
+        now: now,
+      );
 
   /// Offline only; the provider tolerates absent stores and damaged cache rows.
   Map<int, ViewingMetadata> viewingReportMetadata(

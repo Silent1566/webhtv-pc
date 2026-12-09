@@ -59,6 +59,7 @@ import 'package:webhtv_pc/ui/viewing_report_page.dart';
 import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
 
 import 'support/detail_test_seams.dart';
+import 'support/settle_viewing_report.dart';
 import 'support/test_fonts.dart';
 import 'viewing_report_v2_fixture.dart';
 
@@ -1222,7 +1223,7 @@ void main() {
     expect(groupTitle, findsNWidgets(2));
     expect(find.text('2 条'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('history-viewing-report')));
-    await tester.pumpAndSettle();
+    await settleViewingReport(tester);
     expect(find.byType(ViewingReportPage), findsOneWidget);
     Navigator.of(tester.element(find.byType(ViewingReportPage))).pop();
     await tester.pumpAndSettle();
@@ -1413,6 +1414,7 @@ void main() {
         metadataOverride: viewingReportFixtureMetadata,
       ),
     );
+    await settleViewingReport(tester);
     _expectUnframed(find.text('观看时长'));
     await _capture(tester, root, 'viewing-report');
   });

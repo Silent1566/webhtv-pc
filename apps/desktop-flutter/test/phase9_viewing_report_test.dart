@@ -16,6 +16,8 @@ import 'package:webhtv_pc/ui/library_pages.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/viewing_report_page.dart';
 
+import 'support/settle_viewing_report.dart';
+
 PlaybackHistory history({
   required String vodName,
   required int positionMs,
@@ -154,10 +156,7 @@ void main() {
     test('片名归一化：空白/标点/括号不影响去重', () {
       expect(normalizeViewingName(' 庆余年 · 第二季 '), '庆余年第二季');
       expect(normalizeViewingName('Movie (2024)'), 'movie2024');
-      expect(
-        normalizeViewingName('A / B｜C'),
-        normalizeViewingName('A B C'),
-      );
+      expect(normalizeViewingName('A / B｜C'), normalizeViewingName('A B C'));
     });
 
     test('同分排序稳定：按时长、集数、片名依次裁决', () {
@@ -190,11 +189,10 @@ void main() {
           ),
       ];
       final report = generateViewingReport(records: many, now: now);
-      expect(report.badges.map((b) => b.id), containsAll([
-        'night_owl',
-        'drama_king',
-        'finisher',
-      ]));
+      expect(
+        report.badges.map((b) => b.id),
+        containsAll(['night_owl', 'drama_king', 'finisher']),
+      );
     });
   });
 
@@ -262,9 +260,7 @@ void main() {
     test('失败如实返回原因，基础报告不受影响', () async {
       final analyzer = ViewingReportAiAnalyzer(
         client: AiCompletionClient(
-          client: MockClient(
-            (_) async => http.Response('boom', 500),
-          ),
+          client: MockClient((_) async => http.Response('boom', 500)),
         ),
       );
       final result = await analyzer.analyze(
@@ -281,12 +277,14 @@ void main() {
 
     setUp(() {
       state = AppState(
-        paths: AppPaths.resolve(overrides: {
-          'config': '${'x'}/webhtv-pc',
-          'data': '${'x'}/webhtv-pc',
-          'cache': '${'x'}/webhtv-pc/cache',
-          'state': '${'x'}/webhtv-pc/logs',
-        }),
+        paths: AppPaths.resolve(
+          overrides: {
+            'config': '${'x'}/webhtv-pc',
+            'data': '${'x'}/webhtv-pc',
+            'cache': '${'x'}/webhtv-pc/cache',
+            'state': '${'x'}/webhtv-pc/logs',
+          },
+        ),
         log: LogService(),
       );
     });
@@ -314,7 +312,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
+      await settleViewingReport(tester);
     }
 
     testWidgets('无记录时显示空态，不渲染统计卡片', (tester) async {
@@ -338,7 +336,7 @@ void main() {
       final entry = find.byKey(const ValueKey('history-viewing-report'));
       expect(entry, findsOneWidget);
       await tester.tap(entry);
-      await tester.pumpAndSettle();
+      await settleViewingReport(tester);
       expect(find.byType(ViewingReportPage), findsOneWidget);
     });
 
@@ -358,10 +356,7 @@ void main() {
         find.byKey(const ValueKey('viewing-report-ai-unconfigured')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('viewing-report-ai-run')),
-        findsNothing,
-      );
+      expect(find.byKey(const ValueKey('viewing-report-ai-run')), findsNothing);
     });
 
     testWidgets('AI 成功时展示解读；失败时不隐藏基础报告', (tester) async {
