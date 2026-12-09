@@ -20,6 +20,7 @@ import 'package:webhtv_pc/core/site_group_rules.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
+import 'package:webhtv_pc/ui/history_entry_detail.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
 import 'support/detail_test_seams.dart';
@@ -151,6 +152,69 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
     await pumpFrames(tester);
   }
+
+  testWidgets('最近观看重开导航源里的换源历史时保留可播放线路和续播入口', (tester) async {
+    final navSwapConfig = _configJson.replaceFirst(
+      '"searchable": 1}',
+      '"searchable": 1, "indexs": 1}',
+    );
+    await prepare(tester, configJson: navSwapConfig);
+    await pumpDetail(tester);
+    await swapInThroughSheet(tester);
+    state.recordProgress(
+      vod: Vod(vodId: 'swap-1', vodName: '换源目标影片'),
+      flag: 'ext',
+      episodeName: '换源第2集',
+      episodeId: 'http://127.0.0.1:1/media/e2.mp4',
+      position: const Duration(seconds: 40),
+      duration: const Duration(seconds: 100),
+      siteKey: 'ui-swap',
+      sourceKey: state.activeSourceKey,
+    );
+    await pumpFrames(tester);
+    final item = state.recentHistory(limit: 1).single;
+    siteClient.includeNavigationIndex = true;
+    unawaited(
+      openHistoryDetail(
+        tester.element(find.byType(DetailPage).first),
+        state,
+        item,
+      ),
+    );
+    await pumpFrames(tester);
+
+    expect(state.selectedSite?.key, 'ui-swap');
+    expect(
+      siteClient.detailIds.where((id) => id == 'swap-1').length,
+      greaterThan(1),
+      reason: 'history reopen should load the candidate site detail again',
+    );
+    final hero = find.byKey(const ValueKey('detail-hero-play'));
+    expect(hero, findsOneWidget);
+    expect(
+      find.descendant(of: hero, matching: find.text('继续播放 · 第2集')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Tooltip>(
+            find.byKey(const ValueKey('detail-hero-play-tooltip')),
+          )
+          .message,
+      '继续播放 · 换源第2集',
+    );
+    await scrollPastHero(tester);
+    expect(
+      find.textContaining('换源第1集'),
+      findsWidgets,
+      reason: 'history-matched line should remain visible after reopening its entry',
+    );
+    expect(
+      find.textContaining('导航索引'),
+      findsNothing,
+      reason: 'restoring a playback line must not expose unrelated index lines',
+    );
+  });
 
   testWidgets('入口续播经真实换源并入后，新进度不受同名历史数量和未来时间戳影响', (tester) async {
     await prepare(tester);
@@ -418,6 +482,7 @@ class _SwapSiteClient extends http.BaseClient {
   /// 搜索请求的 `wd` 参数。
   final List<String> searchKeywords = [];
   Completer<void>? searchResponse;
+  bool includeNavigationIndex = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -450,8 +515,12 @@ class _SwapSiteClient extends http.BaseClient {
                 {
                   'vod_id': 'swap-1',
                   'vod_name': '换源目标影片',
-                  'vod_play_from': 'ext',
-                  'vod_play_url': '换源第1集\$http://127.0.0.1:1/media/e1.mp4#换源第2集\$http://127.0.0.1:1/media/e2.mp4',
+                  'vod_play_from': includeNavigationIndex
+                      ? '导航索引\$\$\$ext'
+                      : 'ext',
+                  'vod_play_url':
+                      '${includeNavigationIndex ? '片单\$index-only\$\$\$' : ''}'
+                      '换源第1集\$http://127.0.0.1:1/media/e1.mp4#换源第2集\$http://127.0.0.1:1/media/e2.mp4',
                 },
               ],
             }

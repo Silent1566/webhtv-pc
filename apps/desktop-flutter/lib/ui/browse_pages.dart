@@ -1609,17 +1609,33 @@ class _DetailPageState extends State<DetailPage> {
     ..._externalLines,
   ];
 
+  /// 历史入口明确指向当前详情中的线路时，该条线路曾经可播；导航源仍需
+  /// 保留它，才能让最近观看继续恢复这一条记录。
+  bool _isHistoryPlaybackLine(VodPlayLine line) {
+    final historyFlag = widget.historyFlag;
+    return historyFlag.isNotEmpty &&
+        (line.flag == historyFlag || line.playbackFlag == historyFlag);
+  }
+
+  bool _hasHistoryPlaybackLine(Vod vod) =>
+      _linesOf(vod).any(_isHistoryPlaybackLine);
+
   /// 本页**真正可渲染、可播放**的线路。
   ///
   /// 导航源（`indexs == 1`）的站源线路只是索引条目（例如「片单（4 集）」），
   /// 站源在那一侧没有播放入口。用户反馈 2026-10-22：换源后线路条把这条
   /// 不可播放的线路也一并列了出来，点它只会得到「这一集没有可播放的地址」。
   /// 既然导航源的站源集数信息本来就一律丢弃，它也不该出现在线路条上——
-  /// 因此导航源只认换源并入的外部线路。
+  /// 因此导航源只认换源并入的外部线路；唯一例外是历史记录明确命中的站源线路，
+  /// 它已被证明可播，重开详情时需要用于恢复播放。
   ///
   /// 普通站点仍是「原线路 + 外部线路」，与 [_linesOf] 完全一致。
-  List<VodPlayLine> _playableLines(Vod vod) =>
-      _pageSite?.indexs == 1 ? [..._externalLines] : _linesOf(vod);
+  List<VodPlayLine> _playableLines(Vod vod) => _pageSite?.indexs == 1
+      ? [
+          ...widget.state.playLinesOf(vod).where(_isHistoryPlaybackLine),
+          ..._externalLines,
+        ]
+      : _linesOf(vod);
 
   /// **渲染归属门**：保留的 TMDB 数据是否属于本页影片。
   ///
@@ -1692,11 +1708,13 @@ class _DetailPageState extends State<DetailPage> {
 
   bool get _navigationDefaultAvailable =>
       (_navSourceFallback || _pageSite?.indexs == 1) &&
+      !_hasHistoryPlaybackLine(_currentVod ?? widget.vod) &&
       _navigationMode != NavigationPlaybackMode.legacy &&
       _navigationMode != NavigationPlaybackMode.search;
 
   bool get _navSourceMode =>
       (_navSourceFallback || _pageSite?.indexs == 1) &&
+      !_hasHistoryPlaybackLine(_currentVod ?? widget.vod) &&
       (_navigationDefaultAvailable
           ? _selectedLineFlag.isEmpty || _selectedLineFlag == _automaticLineFlag
           : _externalLines.isEmpty);
@@ -2731,7 +2749,8 @@ class _DetailPageState extends State<DetailPage> {
         ((_ownedTmdb?.videos.isNotEmpty ?? false) ||
             (_ownedTmdb?.videosPending ?? false) ||
             (widget.state.detailPhase == LoadPhase.loading &&
-                (_ownedTmdb == null || _ownedTmdb?.phase == TmdbLoadPhase.idle)));
+                (_ownedTmdb == null ||
+                    _ownedTmdb?.phase == TmdbLoadPhase.idle)));
   }
 
   String _videoKey(Vod vod) {
