@@ -203,6 +203,7 @@ class PlayerController extends ChangeNotifier {
     SubtitleLoader? subtitleLoader,
     PlayerThumbnailService? thumbnailService,
     this.onSeek,
+    double initialRate = 1,
     double? initialVolume,
     double initialResumeVolume = 100,
     this.onVolumeChanged,
@@ -214,6 +215,7 @@ class PlayerController extends ChangeNotifier {
        _player = player ?? _createPlayer(core, observeEditedHlsTimelineFor),
        _thumbnails = thumbnailService ?? PlayerThumbnailService(),
        _subtitleLoader = subtitleLoader ?? SubtitleService() {
+    _preferredRate = initialRate.clamp(0.25, 4.0);
     _volume = _safeVolume(initialVolume ?? 100);
     _volumeBeforeMute = _safeVolume(initialResumeVolume);
     if (_volume > 0) _volumeBeforeMute = _volume;
@@ -412,6 +414,14 @@ class PlayerController extends ChangeNotifier {
   bool _volumeOverridden = false;
   Future<void> _volumeQueue = Future<void>.value();
   double _rate = 1.0;
+  double _preferredRate = 1.0;
+  double? _temporaryRate;
+  int _rateRevision = 0;
+  Future<void> _rateWrites = Future<void>.value();
+
+  /// Session intent, never inferred from delayed engine rate events.
+  double get preferredRate => _preferredRate;
+  double get _desiredRate => _temporaryRate ?? _preferredRate;
   String? _currentUrl;
   PlayerLoadOutcome? _lastOutcome;
 
@@ -1465,7 +1475,8 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player.stream.rate.listen((value) {
-        if (_disposed) return;
+        // Backends update state before enqueueing rate events. Drop stale telemetry.
+        if (_disposed || value != _player.state.rate) return;
         _rate = value;
         notifyListeners();
       }),
@@ -2258,7 +2269,54 @@ class PlayerController extends ChangeNotifier {
     return setVolume(_muted || _volume <= 0 ? _volumeBeforeMute : 0);
   }
 
-  Future<void> setRate(double value) => _player.setRate(value.clamp(0.25, 4.0));
+  Future<void> setRate(double value) {
+    if (_disposed) return Future<void>.value();
+    _preferredRate = value.clamp(0.25, 4.0);
+    return _applyRate();
+  }
+
+  Future<void> beginTemporaryRate(double value) {
+    if (_disposed) return Future<void>.value();
+    _temporaryRate = value.clamp(0.25, 4.0);
+    return _applyRate();
+  }
+
+  Future<void> endTemporaryRate() {
+    if (_disposed || _temporaryRate == null) return Future<void>.value();
+    _temporaryRate = null;
+    return restoreRate();
+  }
+
+  /// Reapply current intent after open; never restore an old rate snapshot.
+  Future<void> restoreRate() => _applyRate(retry: true);
+
+  Future<void> _applyRate({bool retry = false}) {
+    final revision = ++_rateRevision;
+    final operation = _rateWrites.then((_) async {
+      for (var attempt = 0; attempt < (retry ? 2 : 1); attempt++) {
+        if (_disposed || revision != _rateRevision) return;
+        final desired = _desiredRate;
+        try {
+          await _player.setRate(desired);
+          if (!_disposed && revision == _rateRevision) {
+            _rate = desired;
+            notifyListeners();
+          }
+          return;
+        } catch (_) {
+          if (_disposed || revision != _rateRevision) return;
+          if (!retry || attempt == 1) rethrow;
+        }
+      }
+    });
+    // A rejected write must not poison later intent changes.
+    _rateWrites = operation.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return operation;
+  }
+
   Future<void> stop() => _player.stop();
 
   Future<void> cancelPendingOpen() async {

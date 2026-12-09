@@ -181,12 +181,17 @@ class ConfigRecord {
     this.contentHash = '',
     this.lastCheckedAt,
     this.lastCheckError,
+    this.lastUsedAt,
   });
 
   final int id;
   final String name;
   final String origin;
   final DateTime updatedAt;
+
+  /// 成功切换或导入使用的时间；内容刷新不改变它，旧记录为 null。
+  final DateTime? lastUsedAt;
+
   final int siteCount;
   final int liveCount;
   final String? contentType;
@@ -252,6 +257,9 @@ class ConfigRecord {
       name: row['name'] as String,
       origin: row['origin'] as String,
       updatedAt: DateTime.fromMillisecondsSinceEpoch(row['updated_at'] as int),
+      lastUsedAt: row['last_used_at'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(row['last_used_at'] as int),
       siteCount: row['site_count'] as int,
       liveCount: row['live_count'] as int,
       contentType: row['content_type'] as String?,
@@ -379,11 +387,12 @@ class AppDatabase {
   ///   （`parseSourceKey` 把第 3 段之后折叠进 `interfaceKey`，加段就是改身份）。
   ///
   /// - 13 → 14：WebDAV订阅名称/地址的独立观察基线，不复用缓存刷新时间。
+  /// - 14 → 15：配置最近成功使用时间（`configs.last_used_at`），独立于内容更新。
   ///
   /// 除 v7 的两张表之外，升级都是**加法式**（`CREATE TABLE IF NOT EXISTS` 或
   /// `ALTER TABLE ADD COLUMN`）：旧库打开后自动获得新表/新列且不丢数据，
   /// 无需分支式升级逻辑。
-  static const int schemaVersion = 14;
+  static const int schemaVersion = 15;
 
   /// 打开数据库；失败返回错误原因而不是抛出，保证启动不被阻塞（§16.3）。
   static StoreOpenResult open(String path) {
@@ -525,6 +534,7 @@ class AppDatabase {
     _migrateFavorites();
     _migrateConfigRefreshState();
     _migrateBridgeTransport();
+    _addConfigColumn('last_used_at', 'INTEGER');
     _db.execute('''
       CREATE TABLE IF NOT EXISTS webdav_subscription_observations (
         config_id INTEGER PRIMARY KEY REFERENCES configs(id) ON DELETE CASCADE,
@@ -1517,6 +1527,15 @@ class AppDatabase {
   List<ConfigRecord> listConfigs() {
     final rows = _db.select('SELECT * FROM configs ORDER BY updated_at DESC;');
     return rows.map(ConfigRecord.fromRow).toList();
+  }
+
+  /// 只在成功使用时写入；同毫秒切换或系统时钟回拨仍保持使用先后顺序。
+  void markConfigUsed(int id) {
+    _db.execute(
+      'UPDATE configs SET last_used_at = MAX(?, '
+      'COALESCE((SELECT MAX(last_used_at) FROM configs), 0) + 1) WHERE id=?;',
+      [DateTime.now().millisecondsSinceEpoch, id],
+    );
   }
 
   ConfigRecord? activeConfig() {
