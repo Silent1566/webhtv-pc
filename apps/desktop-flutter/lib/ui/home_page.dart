@@ -462,16 +462,12 @@ class _HomePageState extends State<HomePage> {
   );
 
   Future<void> _openHomeAiRecommendation(TmdbItem item) async {
-    if (item.identity == null) {
-      await _searchRecommendation(item.title);
-    } else {
-      await openRecommendationDetail(
-        context,
-        _state,
-        item,
-        site: _state.selectedSite,
-      );
-    }
+    await openRecommendationDetail(
+      context,
+      _state,
+      item,
+      site: _state.selectedSite,
+    );
     if (mounted) _session.invalidateMetadata();
   }
 
@@ -661,18 +657,15 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _openRecommendationDetail(BuildContext context, HomeItem item) {
     final entry = item.entry;
-    final identity = entry?.item.identity;
-    if (identity == null) {
-      // 没有 TMDB 身份时只展示已有资料，不伪造详情身份或跳到无关站点。
-      return _showRecommendationInfo(item);
-    }
-    // 去向与点播页的推荐卡是同一条规则：先按标题在当前站点搜一次，命中进该站点的
-    // 真实详情页，没命中才退成导航源形态的回退页（`recommendation_detail_route.dart`）。
+    if (entry == null) return _showRecommendationInfo(item);
     return openRecommendationDetail(
       context,
       _state,
-      entry!.item,
+      entry.item,
       site: _state.selectedSite,
+      onTitleFallback: entry.item.identity == null
+          ? () => _showRecommendationInfo(item)
+          : null,
     );
   }
 

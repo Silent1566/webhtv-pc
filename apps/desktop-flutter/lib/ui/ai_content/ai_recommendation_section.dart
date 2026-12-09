@@ -185,10 +185,10 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
   void _open(RecommendationCard card) {
     final open = widget.onOpenItem;
     final tmdbId = card.tmdbId;
-    if (tmdbId != null && open != null) {
+    if (open != null) {
       open(
         TmdbItem(
-          tmdbId: tmdbId,
+          tmdbId: tmdbId ?? 0,
           mediaType: card.mediaType == RecommendationMediaType.movie
               ? TmdbMediaType.movie
               : TmdbMediaType.tv,

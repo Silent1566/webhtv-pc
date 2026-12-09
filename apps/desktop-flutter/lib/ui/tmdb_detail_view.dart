@@ -3701,13 +3701,12 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                   final key = work.item.identity?.key ?? 'work-$index';
                   return InkWell(
                     key: ValueKey('tmdb-person-work-$key'),
-                    onTap:
-                        work.item.identity == null &&
-                            widget.onSearchTitle != null
+                    onTap: widget.onOpenItem != null
+                        ? () => widget.onOpenItem!(work.item)
+                        : work.item.identity == null &&
+                              widget.onSearchTitle != null
                         ? () => widget.onSearchTitle!(work.item.title)
-                        : widget.onOpenItem == null
-                        ? null
-                        : () => widget.onOpenItem!(work.item),
+                        : null,
                     borderRadius: BorderRadius.circular(8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

@@ -23,7 +23,6 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/tmdb_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
-import 'package:webhtv_pc/ui/tmdb_detail_page.dart';
 
 import 'support/detail_test_seams.dart';
 import 'tmdb_source_state_test.dart'
@@ -72,6 +71,18 @@ class _State extends AppState {
   MetaPipeline pipeline = MetaPipeline.defaults;
   final overrides = MetaOverrideStore();
   Site site = Site(key: 'site', name: '测试站', type: 1, api: 'https://site.test');
+  final siteSearches = <(Site, String, bool)>[];
+
+  @override
+  Future<SiteResult?> search(
+    Site site, {
+    required String keyword,
+    int page = 1,
+    bool quick = false,
+  }) async {
+    siteSearches.add((site, keyword, quick));
+    return SiteResult(list: const []);
+  }
 
   @override
   TmdbState get tmdb => videoState;
@@ -401,6 +412,14 @@ void main() {
     (tester) async {
       await pump(tester);
       await names(tester);
+      final currentSite = Site(
+        key: 'current',
+        name: '当前站',
+        type: 1,
+        api: 'https://current.test',
+        indexs: 0,
+      );
+      state.site = currentSite;
       tester
           .widget<TmdbDetailSections>(find.byType(TmdbDetailSections))
           .onRecommendationTap!(
@@ -411,10 +430,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        tester.widget<TmdbDetailPage>(find.byType(TmdbDetailPage)).externalMeta,
-        same(meta),
-      );
+      expect(state.siteSearches, [(currentSite, '推荐作品', true)]);
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(detail.siteOverride, same(currentSite));
+      expect(detail.vod.vodId, isEmpty);
+      expect(detail.vod.extra['tmdb_id'], 42);
+      expect(detail.state.externalMetaService, same(meta));
+      expect(meta.queries.map((query) => query.title), ['本站作品', '推荐作品']);
+      meta.pending.last.complete([_douban]);
+      await tester.pump();
+      expect(await names(tester), ['豆瓣预告']);
     },
   );
 
