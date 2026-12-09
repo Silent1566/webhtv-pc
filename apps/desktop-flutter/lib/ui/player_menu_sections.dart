@@ -185,7 +185,9 @@ extension _PlayerPageMenuSections on _PlayerPageState {
               id: 'rate_$rate',
               label: '${rate.toString()}×',
               selected: (_controller.rate - rate).abs() < 0.01,
-              onSelect: act(() => _controller.setRate(rate)),
+              onSelect: act(
+                () => unawaited(_observeRateChange(_controller.setRate(rate))),
+              ),
             ),
         ],
       ),
