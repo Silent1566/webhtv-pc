@@ -40,20 +40,41 @@ void main() {
     final db = AppDatabase.inMemory();
     addTearDown(db.dispose);
     final provider = ViewingReportMetadata(database: db);
-    provider.capture(sourceKey: 'local|A', siteKey: 's', vod: Vod(vodId: 'v', vodName: 'Title', vodActor: 'Actor', vodDirector: 'Director'));
+    provider.capture(
+      sourceKey: 'local|A',
+      siteKey: 's',
+      vod: Vod(
+        vodId: 'v',
+        vodName: 'Title',
+        vodActor: 'Actor',
+        vodDirector: 'Director',
+      ),
+    );
     expect(provider.captureWrites, 1);
     // Player-constructed Vod carries only id/name/pic: merged == known, so the
     // 5-second progress path must not upsert the identical JSON again.
     for (var i = 0; i < 12; i++) {
-      provider.capture(sourceKey: 'local|A', siteKey: 's', vod: Vod(vodId: 'v', vodName: 'Title', vodPic: 'p.jpg'));
+      provider.capture(
+        sourceKey: 'local|A',
+        siteKey: 's',
+        vod: Vod(vodId: 'v', vodName: 'Title', vodPic: 'p.jpg'),
+      );
     }
     expect(provider.captureWrites, 1);
     // A subset of what is already stored is equally a no-op.
-    provider.capture(sourceKey: 'local|A', siteKey: 's', vod: Vod(vodId: 'v', vodName: 'Title', vodActor: 'Actor'));
+    provider.capture(
+      sourceKey: 'local|A',
+      siteKey: 's',
+      vod: Vod(vodId: 'v', vodName: 'Title', vodActor: 'Actor'),
+    );
     expect(provider.captureWrites, 1);
     expect(provider.forRecords([record()])[1]?.directors, ['Director']);
     // New information still writes, and keeps the known dimensions.
-    provider.capture(sourceKey: 'local|A', siteKey: 's', vod: Vod(vodId: 'v', vodName: 'Title', vodArea: 'Japan'));
+    provider.capture(
+      sourceKey: 'local|A',
+      siteKey: 's',
+      vod: Vod(vodId: 'v', vodName: 'Title', vodArea: 'Japan'),
+    );
     expect(provider.captureWrites, 2);
     final merged = provider.forRecords([record()])[1]!;
     expect(merged.areas, ['Japan']);
@@ -588,6 +609,107 @@ void main() {
     db.dispose();
     expect(provider.forRecords([record()]), isEmpty);
   });
+
+  test(
+    'report TMDB lookup spans multiple source configs without result drift',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('viewing-sources');
+      addTearDown(() => dir.delete(recursive: true));
+      final db = AppDatabase.inMemory();
+      addTearDown(db.dispose);
+      final a = db.saveConfig(
+        name: 'A',
+        origin: 'A',
+        sourceKey: 'local|A',
+        json: {},
+      );
+      final b = db.saveConfig(
+        name: 'B',
+        origin: 'B',
+        sourceKey: 'local|B',
+        json: {},
+      );
+      for (final configId in [a, b]) {
+        DatabaseTmdbMatchStore(database: db, configId: configId).putManual(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitles: ['Title'],
+          item: const TmdbItem(
+            tmdbId: 77,
+            mediaType: TmdbMediaType.movie,
+            title: 'Title',
+          ),
+          matchedAt: 5,
+        );
+      }
+      final cache = TmdbCache(cacheDir: dir.path);
+      cache.write(TmdbCacheType.detail, 'source-match', {
+        'id': 77,
+        'title': 'Title',
+        'genres': [
+          {'name': 'Shared genre'},
+        ],
+      });
+      final service = TmdbService(
+        config: () => const TmdbConfig(),
+        cache: cache,
+      );
+      addTearDown(service.close);
+      final results = ViewingReportMetadata(
+        database: db,
+        tmdbService: service,
+      ).forRecords([record(), record(id: 2, source: 'local|B')]);
+      expect(results[1]?.genres, ['Shared genre']);
+      expect(results[2]?.genres, ['Shared genre']);
+      expect(cache.detailScanCount, 1);
+      expect(service.requestCount, 0);
+    },
+  );
+
+  test(
+    'read-only database factory reads existing file and rejects writes',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('viewing-read-only');
+      addTearDown(() => dir.delete(recursive: true));
+      final path = '${dir.path}/existing.sqlite';
+      final writable = AppDatabase.open(path).database!;
+      writable.upsertHistory(
+        sourceKey: 'local|A',
+        siteKey: 's',
+        vodId: 'v',
+        vodName: 'Title',
+        flag: 'f',
+        episodeName: 'e',
+        episodeId: 'e',
+        positionMs: 123,
+        durationMs: 456,
+        updatedAt: 100,
+      );
+      writable.dispose();
+      final readOnly = AppDatabase.openReadOnly(path);
+      addTearDown(readOnly.dispose);
+      expect(readOnly.recentHistory().single.vodName, 'Title');
+      expect(
+        () => readOnly.upsertHistory(
+          sourceKey: 'local|A',
+          siteKey: 's',
+          vodId: 'v',
+          vodName: 'Changed',
+          flag: 'f',
+          episodeName: 'e',
+          episodeId: 'e',
+          positionMs: 0,
+          durationMs: 1,
+          updatedAt: 101,
+        ),
+        throwsA(anything),
+      );
+      expect(
+        () => AppDatabase.openReadOnly('${dir.path}/missing.sqlite'),
+        throwsA(anything),
+      );
+    },
+  );
 
   test('schema 11 adds isolated viewing snapshots', () {
     final db = AppDatabase.inMemory();
