@@ -432,6 +432,34 @@ public final class CatVodSpiderAdapter extends Spider {
 
     // ---------------------------------------------------------------- JSON
 
+    /**
+     * 壳的「宿主准入」信封不是内容。
+     *
+     * <p>为什么必须在适配层拦下：FishGuard 一类加固壳在自带原生库没给这个宿主放行时，会把每个
+     * 取内容的方法都答成 {@code {"hostAdmission":"pending","list":[{"vod_id":"__host_pending__",…}]}}。
+     * 这份信封形状上是合法 JSON 对象，照常整形就会在首页显示一条「爬虫组件加载中，请稍候」的
+     * **假影片**，用户无法区分「源坏了」和「还在加载」。抛 {@code UnsupportedOperationException}
+     * 走的是既有的「站在本宿主不可用」通道（{@code SidecarServer} → {@code ERROR_UNSUPPORTED}），
+     * 界面因此能如实说明原因。
+     *
+     * <p>放行值白名单只列 {@code ready}/{@code ok}：实测只见过 {@code pending}，而加固库放行后壳
+     * 直接返回站源真实 JSON、不再带这个键；留白名单是为了将来出现「已放行但仍带键」的壳不被误拦。
+     */
+    private static void rejectHostAdmission(String method, Map<String, Object> parsed) {
+        Object admission = parsed.get("hostAdmission");
+        if (admission == null) {
+            return;
+        }
+        String value = String.valueOf(admission).trim().toLowerCase(java.util.Locale.ROOT);
+        if (value.equals("ready") || value.equals("ok")) {
+            return;
+        }
+        throw new UnsupportedOperationException(
+                "该站源需要它自带的安卓原生加固库放行才出内容（" + method + " 返回 hostAdmission="
+                        + admission + "）；桌面端没有可加载的 ARM 原生库。"
+                        + "请在「配置导入与管理 → 在安卓环境运行此配置」中改用已连接的安卓设备运行。");
+    }
+
     /** JSON 文本 → Map；{@code null}/空串按「站源没有内容」返回 null（不抛异常）。 */
     private Map<String, Object> asJsonObject(String method, Object raw) {
         if (raw == null) {
@@ -451,6 +479,7 @@ public final class CatVodSpiderAdapter extends Spider {
         if (parsed instanceof Map<?, ?> map) {
             @SuppressWarnings("unchecked")
             Map<String, Object> result = (Map<String, Object>) map;
+            rejectHostAdmission(method, result);
             return result;
         }
         throw new IllegalArgumentException(method + " 返回的不是 JSON 对象：" + preview(text));

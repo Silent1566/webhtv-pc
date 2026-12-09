@@ -156,20 +156,56 @@ Android 类（退出码 3）。
 
 #### 3.4.3 明确边界（本节的核心价值，逐条生效）
 
-1. **只支持不碰 Android UI 的站源。** 依赖 `android.app.*` / `android.widget.*` /
-   `android.webkit.*`，以及垫片未覆盖的 `android.view.*` 类型的站源，在 PC 端**明确拒绝**：
-   加载阶段抛 `NoClassDefFoundError`，适配器把它包成可读结论并**点名缺失的 Android 类**
-   （如 `android/widget/TextView`），**不静默降级**、不返回空列表。垫片只为少数与播放控件
-   相关的类型提供 `android.view.*` 空壳，**那不等于支持 UI**。
-2. **含原生库（`lib/*.so`）的 jar 仍然拒绝。** dex 转译只改字节码形态，不解决 native 实现，
+1. **不跑 Android UI，但提供类型面（2026-12 修订）。** 站源的类在 JVM 加载时就要解析它引用的
+   每个 `android.*` 类型；早期垫片只覆盖少数非 UI 类型，缺 `android/widget/ScrollView` 这类名字
+   会让**整个类**校验失败（`VerifyError` / `NoClassDefFoundError`），用户看到「首页 0 条目」。
+   现在由 `src-android-typeface/` 按 android.jar 公开签名生成**类型面**（层次 + 构造器 + 抽象方法实现），
+   方法体一律抛 `UnsupportedOperationException` 并点名 `类#方法`。因此：**能加载 ≠ 支持 UI**，
+   任何真实 UI/系统服务调用仍**明确失败**、不静默降级、不返回空列表。
+
+2. **含 ABI 原生库（`lib/*.so`）的 jar 仍然拒绝。** dex 转译只改字节码形态，不解决 native 实现，
    且判定顺序上**原生库的拒绝优先于 dex**（`lib/services/jar_intake.dart`），入口不落盘。
-   原纪律不变。
+   **`assets/**/*.so` 例外（2026-12 修订）**：安卓只从 `lib/<abi>/` 加载 ABI 原生库，assets 下的 .so
+   只能由加固壳自己按绝对路径 load；`classes.dex` 照样能转译和运行，拒绝它等于让整包一个站都用不了
+   （实测 `6800.kstore.vip/fish.json`：104 站共用同一个 FishGuard 包，旧口径一个都装不上，新口径 66 站能导入并初始化；
+   但**这 66 站仍取不到内容**，原因见同条末尾的「实测补充」与第 7 条——准入标记是原生的，不是转译能解决的）。
+   依赖这些 native 库的加解密仍会抛 `UnsatisfiedLinkError`，如实上报、不伪造。
+   **实测补充（2026-12）**：该类包里的 75 个站源类**全部**在内容入口先过
+   `FishCrypto.beginHostEntry` → 原生 `FishNative.hostAllowed()`；桌面 JVM 的
+   `System.load` 对 AArch64 库直接失败，于是每个方法都答成
+   `{"hostAdmission":"pending","list":[{"vod_id":"__host_pending__",…}]}`。这不是「加载慢」，
+   轮询 90 s 不变。适配层因此把这份信封判为 `ERROR_UNSUPPORTED`（见 §3.4.3 第 7 条），
+   不把它当内容显示。同一配置在同一台安卓设备（原生库经 libnb 翻译加载）上实测出真实内容，
+   说明**缺的是原生库，不是配置或网络**。
 3. **类不在随包 dex 里的站源无效**（如 `Nostr` / `DanmakuSpider`）：站源在运行时另行取代码，
    dex 转译对它们没有输入。
 4. **`invoke-custom` / 混淆过的 jar / 更新版本的 dex 未验证**，因此**不得承诺「支持所有 dex」**。
 5. **转译产物与站点 ext（含 token/secret）不得提交入库**：`dexBundles/` 是运行时缓存。
 6. **只支持 `dex2jar` 能产出 JVM 可校验字节码的场景。** 帧修复失败**不阻断**转译：该类原样
    保留并记一条 `dex-帧修复` 日志，成功/失败计数写在日志里，不为失败伪造成功。
+7. **壳的 `hostAdmission` 信封按不可用处理，不当内容显示（2026-12）。**
+   `CatVodSpiderAdapter` 在解析边界识别这个标记并抛 `UnsupportedOperationException`，
+   走既有的 `ERROR_UNSUPPORTED` 通道把原因（缺可加载的 ARM 原生库 + 该用安卓环境运行）
+   说到界面上。理由：占位信封形状是合法 JSON **对象**，不拦就会在首页显示一条
+   「爬虫组件加载中，请稍候」的假影片，用户既不能播也分辨不出是源坏了还是还在加载。
+   白名单只放 `ready`/`ok`——实测只见过 `pending`，放行后壳直接答真实 JSON、不再带这个键。
+   **这道门是什么（2026-12 用 unidbg 探针查清）**：不是「缺原生库」这么简单。把 `FishGuard-v8.so`
+   放进 unidbg 0.9.9 跑起来后，`spVer()` 返回 `20261109`、`extDe()` 能解出真实明文
+   （`{"php":"https://…/niulai.php","site":"pintu"}`），**但 `hostAllowed()` 仍是 `false`**；
+   guard 自己打 `host admission: auxiliary policy record unavailable; using process state`。
+   这条提示在 dex 与 .so 里都搜不到——放行凭据是**服务端签名的宿主策略记录**
+   （真机 `files/fish-host-admission.watermark`：`FHA2` 头 + `{"hostAdmission":{payload,signature}}`，
+   payload 含 `mode`/`packages`/`certificates`/`expiresAt`，靠 guard 内置公钥验签）。
+   把真机那份记录喂给 `hostApply`/`_guardConfig` 都不改变结果（记录本身 `mode=off`，
+   且 `packages` 只含官方包名）。**结论：绕过它等于伪造授权凭据，不是技术难度问题，是不该做的事**；
+   因此这条不立项，桌面端维持如实报「需要安卓环境」。
+   **ext 解密同样救不了桌面（2026-12 实测）**：unidbg 批量解出 31/33 个加密 ext
+   （NiuLai/AppUn/App88 一族全解出明文 URL），喂回桌面 JVM 后 **31/31 仍返回 `hostAdmission` 占位**；
+   全量扫描 104 站原始 `homeContent` = **GATE 103 / REAL 0**。准入检查在 `homeContent` 第一行、
+   位于 ext 解密**之后**，所以「先解 ext 多救几个站」不成立。同一份配置在安卓设备上实测
+   **64/104 出真实内容**（含 18 个加密 ext 站点）——**可用路径是「在安卓环境运行此配置」**，
+   PC 侧 `androidExecutionSnapshot` 已实测能接受本配置（104 个 key 全部保留、
+   安卓网关回填 105 个 T4 站点、缺失 0 个）。
 
 #### 3.4.4 与 ADR 其它决策的关系
 

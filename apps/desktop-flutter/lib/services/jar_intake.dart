@@ -40,8 +40,11 @@ enum JarVerdict {
   /// 因此源码入口**不落盘**，如实提示改用 manifest（spider-local:）。
   sourceReady,
 
-  /// 含 *.dex、且**不含**任何原生库（*.so）：可在导入期预转译为桌面 JVM 可加载的
-  /// class jar（sidecar 的 `webhtv.spider.DexIntakeCli`）。
+  /// 含 *.dex、且**不含** ABI 原生库（`lib/**/*.so`）：可在导入期预转译为桌面 JVM
+  /// 可加载的 class jar（sidecar 的 `webhtv.spider.DexIntakeCli`）。
+  ///
+  /// `assets/**/*.so` **不**构成拒绝理由：安卓只从 `lib/<abi>/` 加载 ABI 原生库，
+  /// assets 下的 .so 只能由加固壳自己按绝对路径 load，dex 照样能转译（见 [JarInspection.note]）。
   ///
   /// 只在正常解析路径上给出——兜底字节扫描无法确认有没有 lib/*.so，见 [androidJar]。
   translatableDex,
@@ -53,7 +56,8 @@ enum JarVerdict {
   /// 不能当作可转译入口。
   androidJar,
 
-  /// 含 *.so：依赖 Android/ARM 原生库，桌面 JVM 无法加载。
+  /// 含 `lib/**/*.so`（ABI 原生库，安卓只会从这里加载），或**没有 dex 可转译**的
+  /// 裸 .so 条目：依赖 Android/ARM 原生库，桌面 JVM 无法加载。
   nativeLibrary,
 
   /// 检测到 Guard / DexNative 系加固壳特征，不承诺 dex 转译可用。
@@ -103,10 +107,9 @@ class JarInspection {
 
   /// 该检测对象是**加固壳的解包产物**（见 [JarIntake.inspectUnpackedPayload]）。
   ///
-  /// 区别只在原生库：壳 jar 里的 `assets/*.so` 是外壳依赖（必须拒绝），
-  /// payload 里的 `assets/*.so` 是**要跑的那份 dex 自己的**原生依赖——
-  /// 后者应当按 [JarVerdict.translatableDex] 放行，并在 [note] 里如实写明
-  /// 「native 调用会抛 UnsatisfiedLinkError」，不做静默降级。
+  /// 原生库口径两边一致（只有 `lib/**/*.so` 拒绝，`assets/**/*.so` 都放行），
+  /// 本字段只用来标记**入口本身就是 payload**，好让 [summary] 说清「这是解包产物」；
+  /// payload 里依赖 native 的调用会抛 UnsatisfiedLinkError，不做静默降级。
   final bool unpackedPayload;
 
   /// 期望的入口类名（csp_Demo → Demo）。
@@ -123,7 +126,7 @@ class JarInspection {
   ///
   /// 两种情况可以通过：[JarVerdict.desktopReady]（桌面 jar 直接可加载）与
   /// [JarVerdict.translatableDex]（导入期预转译成桌面 class jar，见 [JarIntake.install]
-  /// 的 translateDex）。含原生库、无类条目、损坏、不可转译的 dex 一律拒绝且不落盘
+  /// 的 translateDex）。含 ABI 原生库（lib/**）、无类条目、损坏、不可转译的 dex 一律拒绝且不落盘
   /// （§12.6.4 ①②）。
   bool get installable =>
       verdict == JarVerdict.desktopReady ||
@@ -143,13 +146,24 @@ class JarInspection {
         return '这是源码入口（${sourceEntries.length} 个 .java）：需要 JDK 编译，'
             '当前 csp_ 绑定只解析 index.jar / 类目录，请改用 manifest（spider-local:）。';
       case JarVerdict.translatableDex:
+        final shellNative = nativeEntries.isEmpty
+            ? ''
+            : _previewEntries(nativeEntries);
         if (unpackedPayload) {
-          final nativeNote = nativeEntries.isEmpty
-              ? ''
-              : '、${nativeEntries.length} 个原生库条目';
-          return '这是加固壳的**解包产物**（${dexEntries.length} 个 dex 条目$nativeNote）：'
+          return '这是加固壳的**解包产物**（${dexEntries.length} 个 dex 条目'
+              '${shellNative.isEmpty ? '' : '，含原生库条目 $shellNative'}）：'
               'classes.dex 可转译为桌面可加载的 class jar；'
               '依赖 native 的调用会如实抛 UnsatisfiedLinkError，不静默降级。';
+        }
+        if (nativeEntries.isNotEmpty) {
+          // 加固壳形态（FishGuard 这类）：壳把 .so 放在 assets/ 下，安卓不会把它们
+          // 当 ABI 原生库加载，所以 dex 仍按可转译放行——但必须点名条目并说清
+          // native 调用会失败，不能让人以为白捡了一个完整实现。
+          return '这是 Android 站源入口（内含 classes.dex，共 ${dexEntries.length} 个 dex 条目，'
+              '另有 assets 下的壳原生库 $shellNative）：安卓只从 lib/<abi>/ 加载 ABI 原生库，'
+              '这些条目只能由壳自己按绝对路径 load，不构成拒绝理由；'
+              '可在导入时转译为桌面可加载的 class jar，'
+              '依赖 native 的调用会如实抛 UnsatisfiedLinkError。';
         }
         return '这是 Android 站源入口（内含 classes.dex，共 ${dexEntries.length} 个 dex 条目）：'
             '无原生库，可在导入时转译为桌面可加载的 class jar。';
@@ -281,6 +295,12 @@ class _ZipCatalog {
 
 /// 加固壳 dex 扫描：是否命中 / 未能完成的原因。
 typedef ShellScan = ({bool guarded, String? failure});
+
+/// 文案里点名条目：最多 3 个，其余只报总数（长列表会把结论本身淹没）。
+String _previewEntries(List<String> entries) {
+  final head = entries.take(3).join('、');
+  return entries.length > 3 ? '$head 等 ${entries.length} 个' : head;
+}
 
 class JarIntake {
   const JarIntake._();
@@ -650,9 +670,14 @@ class JarIntake {
     ShellScan Function(List<String> dexEntries)? scanDex,
   }) {
     final dex = <String>[];
-    final native = <String>[];
     final classes = <String>[];
     final sources = <String>[];
+    // .so 按位置分两类：只有 lib/<abi>/ 下的是安卓真正会加载的 ABI 原生库；
+    // assets/ 下的是壳自带的资源（加固壳自己按绝对路径 load）。其余位置无法确认
+    // 安卓会不会加载它，按拒绝处置。
+    final native = <String>[];
+    final abiNative = <String>[];
+    final assetNative = <String>[];
     for (final name in names) {
       final lower = name.toLowerCase();
       // 目录项判定只看**条目名**：不解压、不读内容。
@@ -662,6 +687,11 @@ class JarIntake {
         dex.add(name);
       } else if (base.endsWith('.so')) {
         native.add(name);
+        if (lower.replaceAll('\\', '/').startsWith('assets/')) {
+          assetNative.add(name);
+        } else {
+          abiNative.add(name);
+        }
       } else if (base.endsWith('.class')) {
         classes.add(name);
       } else if (base.endsWith('.java')) {
@@ -683,6 +713,10 @@ class JarIntake {
     // 2. **原生库其次**：dex 预转译只解决「JVM 不认 dalvik 字节码」，不解决原生
     //    实现只能在 Android/ARM 上跑的依赖（§12.6.4 ①、ADR-0002）；含 lib/*.so
     //    的 jar 一律拒绝落盘，否则转译成功也加载不出原生实现。
+    //    但 assets/ 下的 .so **不**构成拒绝理由：安卓只从 lib/<abi>/ 加载 ABI
+    //    原生库，加固壳（FishGuard 等）放在 assets/ 的 .so 只能由壳自己按绝对路径
+    //    load，而壳包里的 classes.dex 往往能正常转译——拒绝只会让整包一个都用不了。
+    //    没有 dex 可转译时仍旧拒绝：纯壳 .so 没有可交付的东西。
     // 3. 最后才看 dex。
     final guard = _scanShellGuard(sourcePath, names, dex, isDirectory, scanDex);
     if (guard.guarded || guard.failure != null) {
@@ -700,7 +734,10 @@ class JarIntake {
         note: guard.failure ?? '',
       );
     }
-    if (native.isNotEmpty && !allowNativeEntries) {
+    final blockedByNative =
+        !allowNativeEntries &&
+        (abiNative.isNotEmpty || (dex.isEmpty && assetNative.isNotEmpty));
+    if (blockedByNative) {
       return JarInspection(
         verdict: JarVerdict.nativeLibrary,
         sourcePath: sourcePath,
@@ -714,8 +751,9 @@ class JarIntake {
       );
     }
     if (dex.isNotEmpty) {
-      // 走到这里说明 dex 可以在导入期转译：要么确认没有任何原生库，
-      // 要么这是一份**解包产物**（它的原生库属于 payload 自己）。
+      // 走到这里说明 dex 可以在导入期转译：要么确认没有任何原生库，要么原生库
+      // 全在 assets/ 下（壳资源，安卓不会当 ABI 原生库加载），要么这是一份**解包
+      // 产物**（它的原生库属于 payload 自己）。
       return JarInspection(
         verdict: JarVerdict.translatableDex,
         sourcePath: sourcePath,
@@ -727,8 +765,14 @@ class JarIntake {
         expectedClass: expectedClass,
         entryClassFound: found,
         note: allowNativeEntries && native.isNotEmpty
-            ? '该入口是加固壳的解包产物：含原生库条目（${native.take(3).join('、')}），'
+            ? '该入口是加固壳的解包产物：含原生库条目（${_previewEntries(native)}），'
                   '依赖 native 的调用会如实抛 UnsatisfiedLinkError，不静默降级'
+            : assetNative.isNotEmpty
+            ? '含 assets 下的壳原生库（${_previewEntries(assetNative)}）：安卓只从 '
+                  'lib/<abi>/ 加载 ABI 原生库，这些条目只能由壳自己按绝对路径 load，'
+                  '不构成拒绝理由。代价必须说清：依赖它们的调用在桌面端要么如实抛 '
+                  'UnsatisfiedLinkError，要么被壳自己吞掉后返回准入占位信封'
+                  '（hostAdmission），适配层识别后按「站在本宿主不可用」上报，两条路都不伪装成功'
             : '',
         unpackedPayload: allowNativeEntries,
       );
