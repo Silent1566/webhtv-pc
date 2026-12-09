@@ -483,7 +483,11 @@ class CspJarProbe {
   /// 4 → 5：**加固壳站点改为「壳 jar 作入口 + payload.jar 同目录」**（此前把解包产物
   /// 直接当入口）。旧结论装出来的是 payload 入口：壳类不在 payload 里，站点必然
   /// ClassNotFound（code=3），而且壳的加载链（Init → DexNative）根本没被走到。
-  static const int probeSemanticsVersion = 5;
+  /// 5 → 6：**.so 按位置分流**——只有 lib 下的 ABI 原生库判 nativeLibrary，
+  /// assets 下的壳原生库（FishGuard 这类）不再阻断 dex 转译。旧结论把整包判成
+  /// nativeLibrary 且 installed=false；不重判的话用户会一直看到「一个都加载不出来」，
+  /// 只能手删 probe.json 才能恢复。
+  static const int probeSemanticsVersion = 6;
 
   /// 解包运行时的公告体积（18 个 jar，约 39 MB）。
   ///

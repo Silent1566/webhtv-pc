@@ -11,10 +11,11 @@
 `home/category/detail/search/play` 暴露给主程序；站源在独立进程内运行，崩溃/超时/内存
 超限只影响该站点（§9.8）。
 
-**不做**：**不运行依赖 Android UI 的站源**。Android `csp_*.jar` 里是 `classes.dex`，JVM 不能
-直接执行；本宿主把**不含原生库**的 dex 在导入期转译成 class jar 后加载（ADR-0002 §3.4），
-依赖 `android.app.*`/`android.widget.*`/`android.webkit.*` 等垫片未覆盖类型的站点在加载阶段
-**明确拒绝并点名缺失的类**，而不是启动后崩溃。Android 兼容层（模拟器/容器）是另一条
+**不做**：**不运行 Android UI 本身**。Android `csp_*.jar` 里是 `classes.dex`，JVM 不能
+直接执行；本宿主把 dex 在导入期转译成 class jar 后加载（ADR-0002 §3.4），并由
+`src-android-typeface/` 提供 `android.*` 的**类型面**（类型层次与构造器齐全、方法一律抛
+`UnsupportedOperationException`），让只做 HTTP/JSON/正则的站源能过 JVM 校验器。**类型面不是 UI 实现**：
+任何真实 UI 调用都会如实失败，而不是静默返回空。Android 兼容层（模拟器/容器）是另一条
 **默认关闭**的可选路径。
 
 **垫片覆盖的是「jar 源路径真正链接到的成员」，不是整个 Android API**：jar/dex 源在方法体里
@@ -42,6 +43,8 @@ pwsh -File sidecars/spider-host-jvm/build.ps1
   反推 JDK 并**显式校验主版本 >= 17**；本机 PATH 上的 `java` 是 JRE 8，构建不会用它。
   源码入口（`.java`）还需要 `javax.tools` 编译器，所以必须用 JDK。
 - 中间产物落在 `.build/`，构建结束自动清理，仓库里只留 `host.jar` 与 `lib/`。
+- 编译输入是**三个**源目录：`src/`（宿主）、`src-android-shim/src/`（手写垫片）、
+  `src-android-typeface/`（Android 类型面，自动生成、勿手改；见 §7.1）。
 - 构建自检：`lib/` 每个 jar 存在、字节数符合清单、能被当 jar 打开、
   `THIRD-PARTY-NOTICES.md` 已登记；`host.jar` 的 `Main-Class` 与 `Class-Path` 逐条核对
   （`Class-Path` 里的每个 jar 在磁盘上必须存在）。
@@ -138,22 +141,98 @@ pwsh -File tools/phase3/run_windows_acceptance.ps1
   `webhtv.spider.DexIntake` 把含 `classes.dex` 的站源 jar 转成
   `siteDir/dexBundles/classes.jar`（带 ASM 帧修复与 SHA-256 缓存），且**已接入
   `EntryLoader`**：`--entry` 传含 dex 的 jar 时，进类路径的是**转译产物**而不是原 jar
-  （`EntryLoader.load` 的第五种入口形态）。仍被拒绝的是含 `lib/*.so` 原生库、dex 不可
-  转译、以及入口损坏的 jar——主程序侧静态检测（`jar_intake.dart`）在导入期先给出结论，
-  含原生库的入口不落盘。
+  （`EntryLoader.load` 的第五种入口形态）。仍被拒绝的是含 `lib/*.so`（ABI 原生库）、
+  dex 不可转译、以及入口损坏的 jar——主程序侧静态检测（`jar_intake.dart`）在导入期先给出
+  结论，被拒的入口不落盘。
+  `assets/**/*.so` 例外：安卓只从 `lib/<abi>/` 加载 ABI 原生库，assets 下的 .so
+  只能由加固壳自己按绝对路径 load，所以「dex + 仅 assets 下的 .so」仍按 `translatableDex`
+  放行（2026-12 起；`probeSemanticsVersion` 5 → 6 让旧结论失效重判）。
 - 转译很慢（本机实测单次约 10–12 s / 1227 个类，dex 1.5 MiB），且需要额外内存；
   产物按源 jar 的 SHA-256 缓存在站点目录的 `dexBundles/intake-dex.json`，源没变时
   第二次调用只读记录（实测约 36 ms），不会重新转译。
-- **P1-2 边界：只支持不碰 Android UI 的站源**。依赖 `android.app.Dialog` / `android.app.Activity` /
-  `android.widget.*` / `android.view.*` 等 UI 类型的站源在 PC 端不可用：`src-android-shim/` 不提供
-  这些类，加载时**明确拒绝并点名缺失的 Android 类**（`NoClassDefFoundError: android/widget/...`），
-  不静默降级。唯一例外见下表的 `android.app.Application`：它是壳/载荷在**加载期**就要解析的名字
-  （`InitOrigin` 的字段与 `checkcast`），垫片只提供非 UI 的最小面，行为全是 no-op。
-  量化口径（`.probe/wex/site2`，1227 个类）：补 `Application` 与 `DialogInterface` 三型前后
-  `--selfcheck` 的 `failed` 从 31 降到 22，剩下的 22 条**全部**是 `android/widget/*`、
-  `android/view/View$On*Listener`、`android/app/Dialog`、`android/graphics/drawable/*`、
-  `android/text/TextWatcher` 这类真正的 UI 类型。
-  支持范围是纯逻辑站源（HTTP/JSON/正则解析、`com.github.catvod.crawler.Spider` 子类）。
+- **P1-2 边界（2026-12 更新）：类型面 ≠ UI 支持**。早期结论是「碰 Android UI 的站源一律不可用」，
+  于是 104 站的加固壳配置里整批站点不可用——而它们绝大多数只在**同一个混淆类里挨着 UI 代码**，
+  真正跑的仍是 HTTP/JSON。现在按 §7.1 提供 `android.*` 的**类型面**：
+  类能加载、能初始化、能跑逻辑；**任何真实 UI 调用抛 `UnsupportedOperationException` 并点名类#方法**，
+  不静默返回空。仍然**不支持**的：需要真实 Android 上下文/系统服务的行为（弹窗、剪贴板、
+  存储权限、WebView、文件选择器），以及依赖 `assets` 下 native 库的加解密
+  （`UnsatisfiedLinkError`，实测 104 站里有 38 站卡在这一步，属于站源自身能力缺失）。
+  支持范围仍是纯逻辑站源（HTTP/JSON/正则解析、`com.github.catvod.crawler.Spider` 子类）。
+  **这份 104 站配置的实测结果要说清**：类型面让 66 站能导入并初始化（此前一个都装不上），
+  但没有一站能在桌面 JVM 上出内容——它们的内容入口要原生库放行，见下一条。
+- **加固壳的「宿主准入」信封按不可用上报（2026-12 实测）**。FishGuard 一类壳在原生库没给
+  本宿主放行时，把**每个**取内容的方法都答成
+  `{"hostAdmission":"pending","list":[{"vod_id":"__host_pending__","vod_name":"爬虫组件加载中，请稍候"}]}`。
+  这不是加载延迟（轮询 90 s 不变），而是壳要求 `FishNative.hostAllowed()`——桌面 JVM 对
+  AArch64 库的 `System.load` 直接失败（`can't load AARCH64 .so on a AMD 64 platform`）。
+  `CatVodSpiderAdapter` 在解析边界识别 `hostAdmission`（白名单只放 `ready`/`ok`）并抛
+  `UnsupportedOperationException`，界面因此显示真实原因，而不是一条点不动的假影片。
+  同一配置在同一台安卓设备上（原生库经 libnb 翻译加载）实测出真实内容——缺的是原生库，
+  不是配置或网络。
+- **这道门用 unidbg 也打不开，且不该打（2026-12 探针）**。把 `FishGuard-v8.so` 放进 unidbg 0.9.9：
+  `spVer()=20261109`、`extDe()` 能解出真实明文，说明 native 确实在跑；但 `hostAllowed()` 恒 `false`，
+  guard 自报 `host admission: auxiliary policy record unavailable; using process state`。
+  放行凭据是**服务端签名的宿主策略记录**（真机 `files/fish-host-admission.watermark`，
+  `FHA2` + `{"hostAdmission":{payload,signature}}`，guard 用内置公钥验签），
+  喂真机记录进去也不变（那份记录 `mode=off`、只含官方包名）。
+  绕过它等于伪造授权凭据——**不作为产品能力实现**，桌面端维持如实报「需要安卓环境」。
+  探针要点（若将来要复用）：必须 `Unicorn2Factory`（默认 `UnicornBackend` 载入即失败、
+  `DynarmicFactory` 不支持 hook）；unidbg 不跑 Java 静态初始化，`register()` 要手工调，
+  且 JNI 桥必须实现 `Init.context()`。
+  **ext 解密也救不了桌面（2026-12 实测结案）**：unidbg 批量解出 31/33 个加密 ext（NiuLai/AppUn/
+  App88 一族全解出明文 URL），但把明文 ext 喂回桌面 JVM 后 **31/31 仍返回 `hostAdmission` 占位**；
+  全量扫描 104 站原始 `homeContent` = **GATE 103 / REAL 0**。准入检查在 `homeContent` 第一行、
+  位于 ext 解密**之后**，所以「先解 ext 再多支持几个」不成立。同一配置在安卓上实测 **64/104 出真实内容**
+  （其中 18 站 ext 是加密的）——可用路径是「在安卓环境运行此配置」，不是桌面桥接。
+
+### 7.1 Android 类型面（`src-android-typeface/`，自动生成）
+
+**为什么需要**：JVM 在**加载一个类时就要解析它引用的全部类型**（字段类型、方法签名、
+方法体里的 `new`/`invoke`/`checkcast`）。Android 站源里大量「纯逻辑」类紧挨着 UI 代码
+（同一个混淆类里既有 HTTP 解析也有 `LinearLayout`），缺一个 `android/widget/ScrollView`
+就是整类校验失败——用户看到的是「首页 0 条目」，而不是可读的错误。
+
+**做了什么**：对 payload 引用到的每个 `android.*` 类型，按 `android.jar` 的公开签名生成一个
+**类型面**：类型层次（`extends`/`implements`）、构造器、抽象方法的实现，全部照 AOSP；
+**方法体一律抛 `UnsupportedOperationException`**。于是：
+
+- 站源能过校验器、能类初始化、能执行真正的 HTTP/JSON 逻辑；
+- 真走到 UI 的分支上会当场抛异常并点名 `类#方法`——失败是可见的，不是静默空列表。
+
+**范围**：只覆盖「实测可达闭包」。当前快照来自一份 104 站的加固壳配置
+（`6800.kstore.vip/fish.json`，1643 个类），共 159 个类型。换配置出现新类型时**重新生成**，
+不要手改这些文件（每个文件头都写着「自动生成，勿手改」）。
+
+**重新生成**（需要 Android SDK 的 `android.jar` 与本机 JDK 17+）：
+
+```bash
+# 1) 先编出手写垫片（生成器用它判断哪些类型已有手写实现）
+mkdir -p /tmp/basecls
+javac -nowarn --release 17 -cp "host.jar:lib/*" -d /tmp/basecls $(find src src-android-shim/src -name '*.java')
+
+# 2) 从 payload 的转译产物里扫出它引用到的 android.* 类型（二进制名，每行一个）
+python3 - <<'PY' > /tmp/refs.txt
+import re, zipfile
+z = zipfile.ZipFile('/path/to/dexBundles/classes.jar')
+seen = set()
+for n in z.namelist():
+    if n.endswith('.class'):
+        for m in re.finditer(rb'android/[A-Za-z0-9_/$]+', z.read(n)):
+            seen.add(m.group().decode())
+print('\n'.join(sorted(seen)))
+PY
+
+# 3) 生成（生成器自己补父类/接口/签名闭包），再把结果编一遍确认能过
+rm -rf src-android-typeface && mkdir -p src-android-typeface
+javac -d /tmp/gen tools/gen-android-typeface/TypeSurfaceGen.java
+java -cp /tmp/gen TypeSurfaceGen src-android-typeface /tmp/refs.txt \
+  "$ANDROID_HOME/platforms/android-37.0/android.jar" /tmp/basecls
+```
+
+生成后 `build.ps1` 会把它与另两个源目录一起编，并把关键类型（`ContextWrapper`/`Dialog`/
+`LinearLayout` 等）逐条断言进 `host.jar`（§2 的自检 2）。**不要**把这些类当成「UI 支持」：
+它们是类型面，没有任何 Android 行为。
+
 - **jar 源路径的垫片清单（android.*，语义取自公开文档，独立实现）**：
 
   | 垫片类 | 覆盖的成员 | 刻意不声明（见各类文件末尾登记） |
@@ -164,7 +243,7 @@ pwsh -File tools/phase3/run_windows_acceptance.ps1
   | `android.os.Build` | 声明面常量 + `Build.VERSION`（`SDK_INT=34`）+ `getSerial/getRadioVersion` | `SUPPORTED_ABIS` 一族（桌面无诚实取值）、`getString`、`VERSION_CODES` |
   | `android.os.Bundle` | `Map` 支撑：`put*/get*` 对 String/int/long/boolean/float/double/CharSequence/StringArrayList/CharArray/Serializable、容器方法与拷贝构造；key 缺失才回落默认值，**类型不符一律 `ClassCastException`** | `Parcelable`/`Parcel`/`Bundle` 嵌套包、数组族其余成员、`clone` |
   | `android.os.SystemClock` | `uptimeMillis/elapsedRealtime/elapsedRealtimeNanos/currentThreadTimeMillis/sleep` | `setCurrentTimeMillis`、`currentGnssTimeClock` |
-  | `android.app.Application` | `extends Context`（AOSP 的中间层 `ContextWrapper` 不提供）、`getApplicationContext()` 返回自身、`getPackageName()` 固定 `webhtv.spider.host`、`register/unregisterActivityLifecycleCallbacks`（no-op，注册时打一条 stderr） | 全部真机能力；`ContextWrapper`、`attachBaseContext`、`onCreate/onTerminate/onConfigurationChanged`；`Context` 的存储访问器（`getSharedPreferences/getFilesDir/getCacheDir/getSystemService`）一律抛 `UnsupportedOperationException`——桌面端没有 base Context，返回 null 会让站源以为「读到了空配置」 |
+  | `android.app.Application` | `extends ContextWrapper`（与 AOSP 一致；早期直接 extends Context，站源把它当 ContextWrapper 传参时校验器判 VerifyError）、`getApplicationContext()` 返回自身、`getPackageName()` 固定 `webhtv.spider.host`、`register/unregisterActivityLifecycleCallbacks`（no-op，注册时打一条 stderr） | 全部真机能力；`attachBaseContext` 之外的 ContextWrapper 成员、`onCreate/onTerminate/onConfigurationChanged`；`Context` 的存储访问器（`getSharedPreferences/getFilesDir/getCacheDir/getSystemService`）一律抛 `UnsupportedOperationException`——桌面端没有 base Context，返回 null 会让站源以为「读到了空配置」 |
   | `android.app.Application$ActivityLifecycleCallbacks` | 只声明**类型本身**（空接口），让实现它的载荷类（`InitOrigin$1`）能加载 | AOSP 那 7 个回调（`onActivityCreated/Started/Resumed/Paused/Stopped/SaveInstanceState/Destroyed`）**全部**以 `android.app.Activity` 为参数，本垫片不伪造 Activity，一个都不声明（理由登记在类注释） |
   | `android.content.DialogInterface` | `cancel()`、`dismiss()`、`BUTTON_POSITIVE/BUTTON_NEGATIVE/BUTTON_NEUTRAL` | `OnKeyListener`（需要 `KeyEvent`，不在本批次文件清单内）、`OnClickListener/OnMultiChoiceClickListener/OnShowListener` |
   | `android.content.DialogInterface$OnCancelListener` | `onCancel(DialogInterface)`（签名完整） | 无 |

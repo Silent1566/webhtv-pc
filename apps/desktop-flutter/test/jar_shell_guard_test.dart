@@ -216,10 +216,34 @@ void main() {
       'classes.dex': dex('Ordinary'),
       'lib/x.so': [0x7f],
     });
-    expect(
-      JarIntake.inspectPath(source.path).verdict,
-      JarVerdict.nativeLibrary,
-    );
+    final result = JarIntake.inspectPath(source.path);
+    expect(result.verdict, JarVerdict.nativeLibrary);
+    expect(result.summary, contains('lib/x.so'), reason: '文案要点名实际条目');
+  });
+  test('没有壳特征时 dex + 仅 assets/*.so 判 translatableDex（壳资源不是 ABI 原生库）', () {
+    // FishGuard 形态：壳把 .so 放 assets/，安卓只从 lib/<abi>/ 加载 ABI 原生库，
+    // 因此它不构成拒绝理由——旧口径「见到 .so 就拒」会让整包 104 个站点全不可用。
+    final source = jar({
+      'classes.dex': dex('Ordinary'),
+      'assets/FishGuard-v7.so': [0x7f, 0x45, 0x4c, 0x46],
+    });
+    final result = JarIntake.inspectPath(source.path);
+    expect(result.verdict, JarVerdict.translatableDex);
+    expect(result.installable, isTrue);
+    expect(result.nativeEntries, contains('assets/FishGuard-v7.so'));
+    expect(result.summary, contains('assets/FishGuard-v7.so'));
+    expect(result.note, contains('UnsatisfiedLinkError'));
+  });
+  test('assets/*.so 与 lib/*.so 并存时仍判 nativeLibrary（lib/** 才是 ABI 原生库）', () {
+    final source = jar({
+      'classes.dex': dex('Ordinary'),
+      'assets/FishGuard-v7.so': [0x7f, 0x45, 0x4c, 0x46],
+      'lib/arm64-v8a/libspider.so': [0x7f, 0x45, 0x4c, 0x46],
+    });
+    final result = JarIntake.inspectPath(source.path);
+    expect(result.verdict, JarVerdict.nativeLibrary);
+    expect(result.installable, isFalse);
+    expect(result.summary, contains('lib/arm64-v8a/libspider.so'));
   });
   test('dex + assets/*.so + assets/*.guard 判 shellGuard，文案点名壳资源与 ARM 解包桥', () {
     final source = jar({

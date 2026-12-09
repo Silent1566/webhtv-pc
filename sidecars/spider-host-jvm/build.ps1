@@ -34,6 +34,10 @@ $SrcDir = Join-Path $Here 'src'
 # URLClassLoader 以宿主 loader 为父，垫片在 host.jar 里父加载器就能看到，站源经父委派即可
 # 解析 android.* / com.github.catvod.crawler.*，不必把垫片目录加进站源类路径。
 $ShimDir = Join-Path $Here 'src-android-shim\src'
+# Android 类型面（自动生成，勿手改）：payload 引用到的每个 android.* 类型都要能解析，
+# 否则 JVM 校验器直接拒载（VerifyError / NoClassDefFoundError），站点表现为「首页 0 条目」。
+# 生成器在 tools/gen-android-typeface/，用法见 README §7.1。
+$TypefaceDir = Join-Path $Here 'src-android-typeface'
 $LibDir = Join-Path $Here 'lib'
 $BuildDir = Join-Path $Here '.build'
 $ClassesDir = Join-Path $BuildDir 'classes'
@@ -186,14 +190,15 @@ Write-Host "OK lib/ 就位 jars=$($Dependencies.Count) total=$([math]::Round($to
 
 # ---------------------------------------------------------------- 编译
 
-# 两个源目录一起编：宿主（src）与 Android 垫片（src-android-shim），垫片随 host.jar 分发。
+# 三个源目录一起编：宿主（src）、Android 手写垫片（src-android-shim）、
+# Android 类型面（src-android-typeface）。后两者随 host.jar 分发。
 $sources = @()
-foreach ($dir in @($SrcDir, $ShimDir)) {
+foreach ($dir in @($SrcDir, $ShimDir, $TypefaceDir)) {
     if (-not (Test-Path $dir)) { throw "源目录缺失：$dir" }
     $sources += Get-ChildItem -Path $dir -Recurse -Filter '*.java' | ForEach-Object { $_.FullName }
 }
 if (-not $sources -or $sources.Count -eq 0) {
-    throw "未在 $SrcDir / $ShimDir 找到任何 .java 源文件。"
+    throw "未在 $SrcDir / $ShimDir / $TypefaceDir 找到任何 .java 源文件。"
 }
 
 if (Test-Path $ClassesDir) { Remove-Item -Recurse -Force $ClassesDir }
@@ -283,7 +288,17 @@ try {
         # native 版本 DexNative：站源加载器是 parent-first，只有 host.jar 里真有这个类，
         # 壳的 getLoader/getSpider/proxyInvoke 才会落到纯 Java 实现上。缺了它，壳站点
         # 会在 UnsatisfiedLinkError 里被自己的 catch 吞成「首页 0 条目」。
-        'com/github/catvod/spider/DexNative.class'
+        'com/github/catvod/spider/DexNative.class',
+        # 类型面（src-android-typeface）关键项：不是「要用它们」，而是 payload 的类在
+        # 校验器里会解析到它们。缺一个就是整批站点不可用，因此挑代表逐条断言。
+        'android/content/ContextWrapper.class',
+        'android/app/Dialog.class',
+        'android/app/AlertDialog.class',
+        'android/widget/LinearLayout.class',
+        'android/widget/TextView.class',
+        'android/widget/ScrollView.class',
+        'android/view/ViewGroup$MarginLayoutParams.class',
+        'android/graphics/drawable/GradientDrawable.class'
     )
     foreach ($shim in $shimClasses) {
         if ($null -eq $archive.GetEntry($shim)) { throw "host.jar 缺少垫片类 $shim" }

@@ -6,6 +6,8 @@
 ///   CLI 结论写进 `intake.json` 的 `dexTranslation`；
 /// - 含**原生库**（dex + `lib/*.so`）的 Android jar → **不落盘**，但结论写进
 ///   `probe.json`，站点列表显示程序已试过的真实原因（不再是「请自己放 jar」）；
+/// - 加固壳形态（dex + **仅** `assets/*.so`，没有 `assets/*.guard`）→ 同样落盘并
+///   预转译：安卓不会从 assets 加载 ABI 原生库，壳的 .so 不构成拒绝理由（2026-12 收窄）；
 /// - 同一 URL 被多个站点共用时只下载一次（AT 有 90+ 站点共用 spring.jar）；
 /// - 取回失败有冷却期，静态结论永久生效（重下也是同一结论）；
 /// - 已导入的站点不被覆盖；
@@ -665,6 +667,49 @@ void main() {
     expect(availability.available, isFalse);
     expect(availability.reason, contains('自动检测失败'));
     expect(availability.reason, contains('原生库'));
+  });
+
+  test('加固壳形态（dex + 仅 assets/*.so）落盘并预转译，文案点名 assets 条目', () async {
+    // 6800.kstore.vip 的真实形态：classes.dex + assets/FishGuard-v7.so +
+    // assets/FishGuard-v8.so（没有 assets/*.guard，dex 里也没有 DexNative 标记）。
+    final file = File(p.join(tempRoot.path, 'fishguard.jar'));
+    await _writeZip(file, {
+      'classes.dex': const [0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35],
+      'assets/FishGuard-v7.so': const [0x7f, 0x45, 0x4c, 0x46],
+      'assets/FishGuard-v8.so': const [0x7f, 0x45, 0x4c, 0x46],
+    });
+    final bytes = await file.readAsBytes();
+    final probe = probeWith(
+      MockClient((request) async {
+        downloads.add(request.url.toString());
+        return http.Response.bytes(bytes, 200);
+      }),
+    );
+
+    final report = await probe.materialize(
+      configOf([
+        cspSite('csp_FishGuard', jar: 'https://example.test/fishguard.jar'),
+      ]),
+    );
+
+    expect(report.installed, 1);
+    expect(report.rejected, 0);
+    expect(
+      report.entries.single.inspection?.verdict,
+      JarVerdict.translatableDex,
+    );
+    // 关键：这类入口必须走导入期预转译（probe 只对 translatableDex 传 translateDex）。
+    expect(translated, hasLength(1));
+    expect(translated.single, endsWith('index.jar'));
+    expect(binding().entryFor('csp_FishGuard'), isNotNull);
+
+    final record = JarIntake.probeRecord(
+      binding().directoryFor('csp_FishGuard'),
+    );
+    expect(record!['verdict'], JarVerdict.translatableDex.name);
+    expect(record['installed'], isTrue);
+    expect('${record['summary']}', contains('assets/FishGuard-v7.so'));
+    expect('${record['summary']}', contains('UnsatisfiedLinkError'));
   });
 
   test('多个站点共用一个 URL 时只下载一次', () async {
@@ -1339,10 +1384,11 @@ void main() {
       expect(report.unpacked, 1);
     });
 
-    test('probeSemanticsVersion 升到 5：装配口径变更后旧结论必须失效', () async {
-      // 4 → 5 的原因：加固壳站点改为「壳 jar 作入口 + payload.jar 同目录」
-      // （此前把解包产物直接当入口——壳类不在 payload 里，站点必然 code=3）。
-      expect(CspJarProbe.probeSemanticsVersion, 5);
+    test('probeSemanticsVersion 升到 6：判定口径变更后旧结论必须失效', () async {
+      // 4 → 5：加固壳站点改为「壳 jar 作入口 + payload.jar 同目录」。
+      // 5 → 6：.so 按位置分流（assets 下的壳原生库不再阻断 dex 转译）——
+      // 按旧口径写下的 nativeLibrary 结论会让整包站点永久不可用。
+      expect(CspJarProbe.probeSemanticsVersion, 6);
       final bytes = await shellJar();
       final probe = probeWith(
         MockClient((request) async => http.Response.bytes(bytes, 200)),
@@ -1357,7 +1403,7 @@ void main() {
       final record = JarIntake.probeRecord(
         binding().directoryFor('csp_NewDouBanGuard'),
       );
-      expect(record?['semanticsVersion'], 5);
+      expect(record?['semanticsVersion'], 6);
     });
 
     test('旧口径装好的壳站点会按新装配重装，不用用户手删目录', () async {
