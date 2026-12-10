@@ -30,6 +30,7 @@ Future<void> openRecommendationDetail(
   AppState state,
   TmdbItem item, {
   required Site? site,
+  Future<void> Function()? onTitleFallback,
 }) async {
   final target = await resolveRecommendationTarget(
     item: item,
@@ -45,10 +46,15 @@ Future<void> openRecommendationDetail(
     case RecommendationNavSourceTarget(:final vod):
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => DetailPage(state: state, vod: vod),
+          builder: (_) =>
+              DetailPage(state: state, vod: vod, siteOverride: site),
         ),
       );
     case RecommendationTitleSearchTarget(:final title):
+      if (onTitleFallback != null) {
+        await onTitleFallback();
+        return;
+      }
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => SearchRoutePage(

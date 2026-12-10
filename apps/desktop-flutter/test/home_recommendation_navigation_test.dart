@@ -1,4 +1,5 @@
 import 'support/tmdb_home_fixture.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -26,6 +27,7 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/state/tmdb_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
+import 'package:webhtv_pc/ui/ai_content/home_ai_recommendation_section.dart';
 import 'package:webhtv_pc/ui/home_cards.dart';
 import 'package:webhtv_pc/ui/home_page.dart';
 import 'package:webhtv_pc/ui/search_page.dart';
@@ -53,9 +55,10 @@ const _item = TmdbItem(
 );
 
 /// 当前选中的普通站点（indexs 不为 1）：推荐点击「先按片名搜一次」的目标。
-Site _site() => Site(
+Site _site({bool navigation = false}) => Site(
   key: 'current',
   name: '当前站',
+  indexs: navigation ? 1 : 0,
   type: 1,
   api: 'https://fixture.invalid/api.php/provide/vod',
 );
@@ -297,11 +300,22 @@ void main() {
           kind: (request) async {
             if (kind == row && recommendationOffsets != null) {
               recommendationOffsets.add(request.offset);
-              if (request.offset > 0 && request.offset <= watchedPagesBeforeReplacement) {
-                return RecommendationPage(items: [
-                  RecommendationEntry(item: TmdbItem(tmdbId: 710 + request.offset,
-                    mediaType: TmdbMediaType.movie, title: '之前看过的候选'), source: RecommendationSource.tmdb),
-                ], nextOffset: request.offset + 1, hasMore: true);
+              if (request.offset > 0 &&
+                  request.offset <= watchedPagesBeforeReplacement) {
+                return RecommendationPage(
+                  items: [
+                    RecommendationEntry(
+                      item: TmdbItem(
+                        tmdbId: 710 + request.offset,
+                        mediaType: TmdbMediaType.movie,
+                        title: '之前看过的候选',
+                      ),
+                      source: RecommendationSource.tmdb,
+                    ),
+                  ],
+                  nextOffset: request.offset + 1,
+                  hasMore: true,
+                );
               }
               if (request.offset != 0) {
                 return const RecommendationPage(
@@ -325,28 +339,35 @@ void main() {
               );
             }
             return RecommendationPage(
-            items: kind == row && !hotOnly
-                ? [
-                    entry,
-                    for (var i = 0; i < extraRecommendations; i++)
-                      RecommendationEntry(
-                        item: TmdbItem(
-                          tmdbId: 2000 + i,
-                          mediaType: TmdbMediaType.movie,
-                          title: '推荐样片$i',
-                          backdropUrl: 'https://fixture.invalid/extra-backdrop-$i.jpg',
+              items: kind == row && !hotOnly
+                  ? [
+                      entry,
+                      for (var i = 0; i < extraRecommendations; i++)
+                        RecommendationEntry(
+                          item: TmdbItem(
+                            tmdbId: 2000 + i,
+                            mediaType: TmdbMediaType.movie,
+                            title: '推荐样片$i',
+                            backdropUrl:
+                                'https://fixture.invalid/extra-backdrop-$i.jpg',
+                          ),
+                          source: RecommendationSource.tmdb,
                         ),
-                        source: RecommendationSource.tmdb,
-                      ),
-                  ]
-                : const [],
+                    ]
+                  : const [],
             );
           },
       },
     );
     for (var page = 1; page <= watchedPagesBeforeReplacement; page++) {
-      dependencies.watched.setWatched(RecommendationWork(title: '之前看过的候选',
-        mediaType: TmdbMediaType.movie, tmdbId: 710 + page), true);
+      dependencies.watched.setWatched(
+        RecommendationWork(
+          title: '之前看过的候选',
+          mediaType: TmdbMediaType.movie,
+          tmdbId: 710 + page,
+        ),
+        true,
+      );
     }
     tmdbState = buildTmdbState();
     state = _HomeRecommendationState(dir, metadata, dependencies, tmdbState)
@@ -446,13 +467,12 @@ void main() {
   /// 详情页是满屏 hero + 懒构建的下半页：目标控件在视口外时还没被 build，
   /// 按既有视觉用例的做法先往下滚到它出现（找不到就交给后面的 expect 报错）。
   Future<void> scrollDetailTo(WidgetTester tester, Finder target) async {
-    for (var attempt = 0;
-        attempt < 30 && target.evaluate().isEmpty;
-        attempt++) {
-      await tester.drag(
-        find.byType(Scrollable).first,
-        const Offset(0, -160),
-      );
+    for (
+      var attempt = 0;
+      attempt < 30 && target.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -160));
       await tester.pump();
     }
     await tester.pumpAndSettle();
@@ -469,11 +489,7 @@ void main() {
     expect(browseCalls, 0);
     expect(state.siteSearches, ['双轨'], reason: '点一次只按片名搜一次');
     final detail = pushedDetail(tester);
-    expect(
-      detail.vod.vodId,
-      'site-1399',
-      reason: '命中站点条目：vodId 非空，页面可直接播放',
-    );
+    expect(detail.vod.vodId, 'site-1399', reason: '命中站点条目：vodId 非空，页面可直接播放');
     expect(detail.vod.vodName, '双轨');
     expect(detail.state, same(state));
     expect(find.byType(TmdbDetailPage), findsNothing);
@@ -533,11 +549,7 @@ void main() {
     expect(browseCalls, 0);
     expect(state.siteSearches, ['双轨']);
     final detail = pushedDetail(tester);
-    expect(
-      detail.vod.vodId,
-      isEmpty,
-      reason: '没有站源身份：合成条目不伪造可播放 id',
-    );
+    expect(detail.vod.vodId, isEmpty, reason: '没有站源身份：合成条目不伪造可播放 id');
     expect(detail.vod.vodName, '双轨');
     final rematch = find.byKey(const ValueKey('tmdb-rematch'));
     await scrollDetailTo(tester, rematch);
@@ -658,6 +670,146 @@ void main() {
     return card;
   }
 
+  for (final card in [false, true]) {
+    testWidgets(
+      'title-only home ${card ? 'card' : 'primary'} searches selected site before info',
+      (tester) async {
+        final site = _site();
+        await pumpHome(
+          tester,
+          titleOnly: true,
+          site: site,
+          siteResults: [_siteVod('title-only-hit', '豆瓣独立作品')],
+        );
+        if (card) {
+          await tester.tap(await revealCard(tester, '豆瓣独立作品'));
+        } else {
+          await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
+        }
+        await tester.pumpAndSettle();
+        expect(state.siteSearches, ['豆瓣独立作品']);
+        final detail = pushedDetail(tester);
+        expect(detail.vod.vodId, 'title-only-hit');
+        expect(detail.siteOverride, same(site));
+        expect(detail.vod.extra['tmdb_id'], isNull);
+        expect(
+          find.byKey(const ValueKey('recommendation-info-dialog')),
+          findsNothing,
+        );
+        expect(find.byType(SearchPage), findsNothing);
+        expect(tester.takeException(), isNull);
+        await unmount(tester);
+      },
+    );
+  }
+
+  for (final fails in [false, true]) {
+    testWidgets(
+      'title-only home site ${fails ? 'error' : 'miss'} retains info fallback',
+      (tester) async {
+        await pumpHome(
+          tester,
+          titleOnly: true,
+          site: _site(),
+          siteSearchFails: fails,
+        );
+        await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
+        await tester.pumpAndSettle();
+        expect(state.siteSearches, ['豆瓣独立作品']);
+        expect(
+          find.byKey(const ValueKey('recommendation-info-dialog')),
+          findsOneWidget,
+        );
+        expect(find.text('只有豆瓣资料的简介').hitTestable(), findsOneWidget);
+        expect(find.byType(DetailPage), findsNothing);
+        expect(find.byType(SearchPage), findsNothing);
+        await unmount(tester);
+      },
+    );
+  }
+
+  for (final titleOnly in [false, true]) {
+    testWidgets('home navigation site skips search with titleOnly=$titleOnly', (
+      tester,
+    ) async {
+      await pumpHome(
+        tester,
+        titleOnly: titleOnly,
+        site: _site(navigation: true),
+        siteResults: [_siteVod('must-not-open', titleOnly ? '豆瓣独立作品' : '双轨')],
+      );
+      await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
+      await tester.pumpAndSettle();
+      expect(state.siteSearches, isEmpty);
+      if (titleOnly) {
+        expect(
+          find.byKey(const ValueKey('recommendation-info-dialog')),
+          findsOneWidget,
+        );
+        expect(find.byType(DetailPage), findsNothing);
+      } else {
+        expect(pushedDetail(tester).vod.vodId, isEmpty);
+      }
+      expect(find.byType(SearchPage), findsNothing);
+      await unmount(tester);
+    });
+
+    for (final scenario in ['hit', 'miss', 'navigation']) {
+      testWidgets(
+        'home AI $scenario uses shared resolver with titleOnly=$titleOnly',
+        (tester) async {
+          final site = _site(navigation: scenario == 'navigation');
+          await pumpHome(
+            tester,
+            site: site,
+            siteResults: scenario == 'miss' ? [] : [_siteVod('ai-hit', '双轨')],
+          );
+          final scroll = tester.widget<CustomScrollView>(
+            find.byKey(const ValueKey('home-scroll')),
+          );
+          final sliver = scroll.slivers.singleWhere(
+            (widget) => widget.key == const ValueKey('home-ai-sliver'),
+          ) as SliverToBoxAdapter;
+          final section = sliver.child! as HomeAiRecommendationSection;
+          section.onOpenItem!(
+            titleOnly
+                ? const TmdbItem(
+                    tmdbId: 0,
+                    mediaType: TmdbMediaType.tv,
+                    title: '双轨',
+                  )
+                : _item,
+          );
+          await tester.pumpAndSettle();
+          expect(
+            state.siteSearches,
+            scenario == 'navigation' ? isEmpty : ['双轨'],
+          );
+          if (scenario == 'hit') {
+            final detail = pushedDetail(tester);
+            expect(detail.vod.vodId, 'ai-hit');
+            expect(detail.siteOverride, same(site));
+            expect(find.byType(SearchPage), findsNothing);
+          } else if (titleOnly) {
+            final search = tester.widget<SearchPage>(find.byType(SearchPage));
+            expect(search.initialKeyword, '双轨');
+            expect(search.identityHint, isNull);
+            expect(find.byType(DetailPage), findsNothing);
+          } else {
+            expect(pushedDetail(tester).vod.vodId, isEmpty);
+            expect(find.byType(SearchPage), findsNothing);
+          }
+          expect(
+            find.byKey(const ValueKey('recommendation-info-dialog')),
+            findsNothing,
+          );
+          expect(tester.takeException(), isNull);
+          await unmount(tester);
+        },
+      );
+    }
+  }
+
   Future<void> secondaryTap(WidgetTester tester, Finder card) async {
     final mouse = await tester.createGesture(
       kind: PointerDeviceKind.mouse,
@@ -755,7 +907,11 @@ void main() {
     lookupResults = [
       {'id': 700, 'media_type': 'movie', 'title': '补位作品'},
     ];
-    await pumpHome(tester, recommendationOffsets: offsets, watchedPagesBeforeReplacement: 4);
+    await pumpHome(
+      tester,
+      recommendationOffsets: offsets,
+      watchedPagesBeforeReplacement: 4,
+    );
     await tester.longPress(await revealCard(tester, '双轨'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('标记已看'));
@@ -1041,10 +1197,13 @@ void main() {
         site: _site(),
         siteResults: [_siteVod('site-hot', '热门样片')],
         hot: {
-          category: [const SearchSuggestItem(
-            title: '热门样片', rank: 3,
-            cover: 'https://fixture.invalid/hot-backdrop.jpg',
-          )],
+          category: [
+            const SearchSuggestItem(
+              title: '热门样片',
+              rank: 3,
+              cover: 'https://fixture.invalid/hot-backdrop.jpg',
+            ),
+          ],
         },
       );
       expect(find.text('查看详情'), findsOneWidget);
@@ -1299,9 +1458,9 @@ void main() {
           }
           root = root.parent;
         }
-        final output =
-            Directory('${root.path}/docs/superpowers/evidence/home-detail-route')
-              ..createSync(recursive: true);
+        final output = Directory(
+          '${root.path}/docs/superpowers/evidence/home-detail-route',
+        )..createSync(recursive: true);
         File('${output.path}/after-home-fallback.png').writeAsBytesSync(
           bytes!.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
         );

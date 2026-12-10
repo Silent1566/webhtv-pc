@@ -1521,8 +1521,17 @@ class AppState extends ChangeNotifier
   Future<MultiSiteSearchOutcome?> searchRecommendation(String title) async {
     if (_siteService == null) return null;
     final site = selectedSite;
+    if (site?.indexs == 1) {
+      return searchAll(
+        title,
+        scope: SearchSiteScope.only([
+          for (final item in siteItems)
+            if (item.site.key != site!.key) item.site.key,
+        ]),
+      );
+    }
     if (site != null) {
-      final outcome = await searchAll(title, siteKey: site.key);
+      final outcome = await searchAll(title, siteKey: site.key, quick: true);
       if (outcome.cancelled || !identical(outcome, _activeSearch)) {
         return outcome;
       }

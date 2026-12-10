@@ -667,11 +667,14 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   }
 
   void _openItem(TmdbItem item) {
-    final identity = item.identity;
-    if (identity == null) return;
     final external = widget.onOpenItem;
     if (external != null) {
       external(item);
+      return;
+    }
+    final identity = item.identity;
+    if (identity == null) {
+      widget.onSearchTitle?.call(item.title);
       return;
     }
     Navigator.of(context).push(

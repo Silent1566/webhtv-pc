@@ -754,7 +754,7 @@ void main() {
       await _capture(tester, root, 'recommendation-insets-source');
       expectRecommendationInsets();
 
-      // Cast -> person work opens the production navigation-detail route.
+      // Cast -> person work falls back to navigation detail after a site miss.
       await reveal('tmdb-person-8', .45);
       await tester.tap(key('tmdb-person-8'));
       await tester.pumpAndSettle();
@@ -771,9 +771,19 @@ void main() {
       );
       final personPanes = bodyPaneCount(find.byType(TmdbPersonPage));
       await reveal('tmdb-person-work-movie:94', .45);
+      final currentSite = Site(
+        key: 'current',
+        name: '当前站',
+        type: 1,
+        api: 'https://fixture.test/api',
+        indexs: 0,
+      );
+      rich.currentSite = currentSite;
       await tester.tap(key('tmdb-person-work-movie:94'));
       await tester.pumpAndSettle();
+      expect(rich.siteSearches, [(currentSite, '回到海边', true)]);
       final workPage = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(workPage.siteOverride, same(currentSite));
       expect(workPage.vod.vodId, isEmpty);
       expect(workPage.vod.extra['tmdb_id'], 94);
       expect(rich.tmdb.identity?.tmdbId, 94);
@@ -1540,6 +1550,22 @@ class _RichDetailState extends AppState {
       );
 
   final Vod vod;
+  Site? currentSite;
+  final siteSearches = <(Site, String, bool)>[];
+
+  @override
+  Site? get selectedSite => currentSite;
+
+  @override
+  Future<SiteResult?> search(
+    Site site, {
+    required String keyword,
+    int page = 1,
+    bool quick = false,
+  }) async {
+    siteSearches.add((site, keyword, quick));
+    return SiteResult(list: const []);
+  }
 
   @override
   bool get externalMetaEnabled => true;

@@ -252,6 +252,7 @@ class CalendarRecommendationState extends SourceState {
     super.dir,
     super.dependencies, {
     super.tmdbFixture,
+    super.site,
   });
   @override
   Future<TmdbItem?> followingTmdbItem(Following following) async =>
@@ -463,10 +464,17 @@ void main() {
     (tester) async {
       await size(tester);
       final dir = Directory.systemTemp.createTempSync('task3-source');
-      final state = SourceState(dir, deps(titleOnly: true));
+      final state = SourceState(
+        dir,
+        deps(titleOnly: true),
+        site: _currentSite(),
+      );
       addTearDown(() => deleteTempDirBestEffortSync(dir));
       addTearDown(state.dispose);
       await tester.runAsync(state.bootstrap);
+      state.searchFixture = (_, keyword) async => SiteResult(
+        list: [Vod(vodId: 'douban-match', vodName: '豆瓣作品')],
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: DetailPage(
@@ -487,7 +495,12 @@ void main() {
         find.byKey(const ValueKey('recommendation-douban-title:豆瓣作品')),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(SearchPage), findsOneWidget);
+      expect(state.searchCalls, [('current', '豆瓣作品', true)]);
+      final pages = tester.widgetList<DetailPage>(
+        find.byType(DetailPage, skipOffstage: false),
+      );
+      expect(pages.last.vod.vodId, 'douban-match');
+      expect(find.byType(SearchPage), findsNothing);
       expect(find.byType(TmdbDetailPage), findsNothing);
     },
   );
@@ -1281,6 +1294,7 @@ void main() {
         dir,
         dependencies,
         tmdbFixture: service,
+        site: _currentSite(),
       );
       await tester.runAsync(state.bootstrap);
 
@@ -1326,17 +1340,15 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(work);
       await tester.pumpAndSettle();
-      final detail = tester.widget<TmdbDetailPage>(find.byType(TmdbDetailPage));
-      expect(detail.recommendationDependencies, same(dependencies));
-      expect(detail.onSearchTitle, isNotNull);
+      expect(state.searchCalls, [('current', 'PersonWork', true)]);
+      final detail = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(detail.state.recommendationDependencies, same(dependencies));
+      expect(find.byType(TmdbDetailPage), findsNothing);
       expect(
         dependencies.feedback.blockedTitles,
         contains(recommendationTitleKey('ExistingBlock')),
       );
-      await tester.drag(
-        find.byType(SingleChildScrollView).first,
-        const Offset(0, -2200),
-      );
+      await tester.drag(_mainDetailScroll(), const Offset(0, -2200));
       await tester.pumpAndSettle();
       final card = find.byKey(
         const ValueKey('recommendation-douban-title:豆瓣作品'),
@@ -1345,6 +1357,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(card);
       await tester.pumpAndSettle();
+      expect(state.searchCalls, [
+        ('current', 'PersonWork', true),
+        ('current', '豆瓣作品', true),
+      ]);
       expect(find.byType(SearchPage), findsOneWidget);
       expect(
         tester.widget<SearchPage>(find.byType(SearchPage)).initialKeyword,
@@ -1362,7 +1378,7 @@ void main() {
         state.recommendationDependencies.feedback.blockedTitles,
         contains(recommendationTitleKey('豆瓣作品')),
       );
-      await tester.pageBack();
+      Navigator.of(tester.element(find.byType(DetailPage))).pop();
       await tester.pumpAndSettle();
     },
   );
@@ -1385,6 +1401,12 @@ void main() {
         home: DetailPage(
           state: state,
           vod: Vod(vodId: 'current', vodName: '当前作品'),
+          siteOverride: Site(
+            key: 'detail-source',
+            name: '详情来源站',
+            type: 1,
+            api: 'https://fixture.invalid/other',
+          ),
         ),
       ),
     );
@@ -1396,7 +1418,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(card);
     await tester.pumpAndSettle();
-    // 搜的是本页所在站点，用的是标题，并且走快搜（与换源浮层同一口径）。
+    // 搜的是当前选中站点而非详情来源站点，用的是标题，并且走快搜（与换源浮层同一口径）。
     expect(state.searchCalls, [('current', '推荐作品', true)]);
     expect(find.byType(TmdbDetailPage, skipOffstage: false), findsNothing);
     final pages = tester
@@ -1405,6 +1427,8 @@ void main() {
     expect(pages.length, 2, reason: '必须在当前页之上再推一层站源详情页');
     expect(pages.last.vod.vodId, 'match-1');
     expect(pages.last.state.selectedSite?.key, 'current');
+    expect(pages.last.siteOverride?.key, 'current');
+    expect(pages.last.sourceContext, isNull);
   });
 
   testWidgets('推荐卡片在当前站点没有命中 → 打开导航源形态详情（合成条目无 vodId）', (tester) async {
@@ -1648,7 +1672,7 @@ void main() {
     );
   });
 
-  testWidgets('演员作品进入站源导航详情并显示已识别季度', (tester) async {
+  testWidgets('演员作品先搜索当前站点再回退导航详情并显示已识别季度', (tester) async {
     await size(tester);
     final dir = Directory.systemTemp.createTempSync('task4-pure-page');
     // 带演员的夹具：纯 TMDB 页要从「演职人员 → 人物页 → 作品」进去。
@@ -1720,7 +1744,9 @@ void main() {
     );
     await tmdb.ensureAllSeasonEpisodes(generation: tmdb.generation);
     await _pumpRounds(tester, rounds: 30);
-    expect(state.searchCalls, isEmpty, reason: '人物作品按其已知 TMDB 身份直接打开导航详情');
+    expect(state.searchCalls, [
+      ('current', '导航剧', true),
+    ], reason: '人物作品已知 TMDB 身份仍须先查询当前爬虫站点的可播条目');
     final status = find.byKey(const ValueKey('tmdb-status-matched'));
     await _revealInViewport(tester, status);
     expect(

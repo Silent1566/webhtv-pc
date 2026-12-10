@@ -29,6 +29,7 @@ import 'poster_image.dart';
 import 'following_actions.dart';
 import 'following_air_data.dart';
 import 'following_badge.dart';
+import 'recommendation_detail_route.dart';
 import 'tmdb_episode_detail.dart';
 import 'search_page.dart';
 import 'shell_dock_insets.dart';
@@ -324,6 +325,14 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       externalMeta: _state.externalMetaService,
       recommendationDependencies: _state.recommendationDependencies,
       onSearchTitle: (title) => _searchRecommendation(title),
+      onOpenItem: (item) => unawaited(
+        openRecommendationDetail(
+          context,
+          _state,
+          item,
+          site: _state.selectedSite,
+        ),
+      ),
       onSearchSource: (title, identity) =>
           _searchRecommendation(title, identityHint: identity),
       resolveItem: item == null || entry.episode < 1

@@ -5,7 +5,7 @@
 ///   可以直接播放；
 /// - **当前站点搜不到 / 搜索失败** → 打开同一作品的「导航源形态」详情页：剧集卡片
 ///   由 TMDB 提供，播放只能经既有「换源」流程取得，绝不伪造可播放身份；
-/// - **没有 TMDB 身份的豆瓣条目** → 仍走既有按标题搜索（与改造前逐字一致）。
+/// - **没有 TMDB 身份的条目** → 同样先查当前站点，未命中才按标题搜索。
 ///
 /// 为什么单独成文件：两个详情页（站源详情页与纯 TMDB 详情页）共用同一条规则。
 /// 把判定做成纯函数，页面只负责「发一次搜索 + 按结果跳转」，两边不可能各写一套。
@@ -93,7 +93,6 @@ RecommendationTarget recommendationTargetFor({
   List<Vod> results = const [],
   required int similarityPercent,
 }) {
-  if (item.identity == null) return RecommendationTitleSearchTarget(item.title);
   final keyword = recommendationSearchKeyword(item);
   final match = keyword.isEmpty
       ? null
@@ -103,13 +102,14 @@ RecommendationTarget recommendationTargetFor({
           similarityPercent: similarityPercent,
         );
   if (match != null) return RecommendationSiteTarget(match);
+  if (item.identity == null) return RecommendationTitleSearchTarget(item.title);
   return RecommendationNavSourceTarget(recommendationFallbackVod(item));
 }
 
 /// 先搜索 [site] 再判定跳转目标（页面点击的统一入口）。
 ///
 /// 契约：
-/// - 没有 TMDB 身份 / 没有可用站点 / 标题为空 → 不搜索；
+/// - 没有可用站点 / 导航站 / 标题为空 → 不搜索；
 /// - 搜索**抛错或返回 `null`** 一律按「没命中」处理，退回导航源形态：推荐是
 ///   锦上添花，绝不能因为一次搜索失败就把点击变成异常或什么都不发生。
 Future<RecommendationTarget> resolveRecommendationTarget({
@@ -118,12 +118,14 @@ Future<RecommendationTarget> resolveRecommendationTarget({
   required int similarityPercent,
   required Future<List<Vod>?> Function(Site site, String keyword) search,
 }) async {
-  if (item.identity == null) return RecommendationTitleSearchTarget(item.title);
   final targetSite = site;
   if (targetSite == null) return RecommendationTitleSearchTarget(item.title);
   final keyword = recommendationSearchKeyword(item);
-  if (keyword.isEmpty) {
-    return RecommendationNavSourceTarget(recommendationFallbackVod(item));
+  if (targetSite.indexs == 1 || keyword.isEmpty) {
+    return recommendationTargetFor(
+      item: item,
+      similarityPercent: similarityPercent,
+    );
   }
   List<Vod>? results;
   try {

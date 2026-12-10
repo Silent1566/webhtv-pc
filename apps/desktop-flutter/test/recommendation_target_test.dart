@@ -212,6 +212,29 @@ void main() {
   });
 
   group('点击去向（含搜索）', () {
+    test('当前站点是导航站 → 不搜索，直接导航源回退', () async {
+      final calls = <String>[];
+      final target = await resolveRecommendationTarget(
+        item: _movie,
+        site: Site(
+          key: 'navigation',
+          name: '导航站',
+          type: 3,
+          api: 'csp_Navigation',
+          indexs: 1,
+        ),
+        similarityPercent: 30,
+        search: (site, keyword) async {
+          calls.add('${site.key}|$keyword');
+          return [_vod('navigation-entry', '推荐作品')];
+        },
+      );
+      expect(calls, isEmpty);
+      final vod = (target as RecommendationNavSourceTarget).vod;
+      expect(vod.vodId, isEmpty);
+      expect(vod.extra['tmdb_id'], _movie.tmdbId);
+    });
+
     test('搜索命中 → 站源条目', () async {
       final calls = <String>[];
       final target = await resolveRecommendationTarget(
@@ -262,7 +285,7 @@ void main() {
       expect(target, isA<RecommendationTitleSearchTarget>());
     });
 
-    test('没有 TMDB 身份时不发站源搜索', () async {
+    test('没有 TMDB 身份时仍先搜索当前站点，命中真实条目', () async {
       final calls = <String>[];
       final target = await resolveRecommendationTarget(
         item: _unboundDouban,
@@ -273,8 +296,40 @@ void main() {
           return [_vod('a', '豆瓣作品')];
         },
       );
+      expect(calls, ['豆瓣作品']);
+      expect((target as RecommendationSiteTarget).vod.vodId, 'a');
+    });
+
+    test('没有 TMDB 身份且未命中时仍回退标题搜索', () async {
+      final target = await resolveRecommendationTarget(
+        item: _unboundDouban,
+        site: _site(),
+        similarityPercent: 30,
+        search: (_, keyword) async => const [],
+      );
+      expect(target, isA<RecommendationTitleSearchTarget>());
+    });
+
+    test('导航站无 TMDB 身份时跳过该站搜索并保留标题回退', () async {
+      final calls = <String>[];
+      final target = await resolveRecommendationTarget(
+        item: _unboundDouban,
+        site: Site(
+          key: 'nav',
+          name: '导航站',
+          type: 1,
+          api: 'https://fixture.invalid/nav',
+          indexs: 1,
+        ),
+        similarityPercent: 30,
+        search: (_, keyword) async {
+          calls.add(keyword);
+          return const [];
+        },
+      );
       expect(calls, isEmpty);
       expect(target, isA<RecommendationTitleSearchTarget>());
+      expect((target as RecommendationTitleSearchTarget).title, '豆瓣作品');
     });
   });
 }
