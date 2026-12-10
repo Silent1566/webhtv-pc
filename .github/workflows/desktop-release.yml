@@ -542,7 +542,8 @@ jobs:
       - name: Unit tests
         run: xvfb-run -a flutter test
         working-directory: apps/desktop-flutter
-        timeout-minutes: 30
+        # The full Linux suite exceeded 30 minutes before completing (run 48464804684).
+        timeout-minutes: 45
         env:
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
