@@ -616,6 +616,193 @@ void main() {
     });
   });
 
+  group('人物页与作品角色信息隔离', () {
+    testWidgets('不把进入时饰演的角色当成人物资料展示', (tester) async {
+      tester.view.physicalSize = const Size(900, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final service = TmdbService(
+        config: () => const TmdbConfig(apiKey: 'k'),
+        client: _PersonClient({
+          'id': 287,
+          'name': '杨超越',
+          'known_for_department': 'Acting',
+          'biography': '个人简介',
+          'combined_credits': const {'cast': [], 'crew': []},
+        }),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: TmdbPersonPage(
+            service: service,
+            person: const TmdbPerson(
+              personId: 287,
+              name: '杨超越',
+              knownForDepartment: 'Acting',
+              subtitle: '郑玉',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('tmdb-person-name')), findsOneWidget);
+      expect(find.text('Acting'), findsOneWidget);
+      expect(find.text('郑玉'), findsNothing);
+    });
+  });
+
+  group('人物页补充资料', () {
+    Widget pageFor(Map<String, Object?> detail) => MaterialApp(
+      theme: buildAppTheme(Brightness.dark),
+      home: TmdbPersonPage(
+        service: TmdbService(
+          config: () => const TmdbConfig(apiKey: 'k'),
+          client: _PersonClient(detail),
+        ),
+        person: const TmdbPerson(personId: 287, name: '杨超越'),
+      ),
+    );
+
+    testWidgets('展示可用的作品数、性别、生日年龄、出生地和别名', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final birthYear = DateTime.now().year - 28;
+
+      await tester.pumpWidget(
+        pageFor({
+          'id': 287,
+          'name': '杨超越',
+          'known_for_department': 'Acting',
+          'birthday': '$birthYear-01-01',
+          'gender': 1,
+          'place_of_birth': 'Yancheng, Jiangsu Province, China',
+          'also_known_as': ['杨超越', 'Yang Chao Yue', 'YcY', '  '],
+          'combined_credits': {
+            'cast': [
+              {
+                'id': 900,
+                'media_type': 'movie',
+                'title': '示例作品',
+                'character': '示例角色',
+              },
+            ],
+            'crew': [],
+          },
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('参与作品数'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('tmdb-person-fact-works-value')),
+            )
+            .data,
+        '1',
+      );
+      expect(find.text('性别'), findsOneWidget);
+      expect(find.text('女'), findsOneWidget);
+      expect(find.text('生日'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('tmdb-person-fact-birthday-value')),
+            )
+            .data,
+        '$birthYear 年 01 月 01 日（28 岁）',
+      );
+      expect(find.text('出生地'), findsOneWidget);
+      expect(find.text('Yancheng, Jiangsu Province, China'), findsOneWidget);
+      expect(find.text('又名'), findsOneWidget);
+      expect(find.text('Yang Chao Yue、YcY'), findsOneWidget);
+      expect(find.text('Acting'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(371, 729);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('作品总数不重复统计同一作品的参演和幕后记录', (tester) async {
+      await tester.pumpWidget(
+        pageFor({
+          'id': 287,
+          'name': '杨超越',
+          'combined_credits': {
+            'cast': [
+              {'id': 900, 'media_type': 'movie', 'title': '同一作品'},
+            ],
+            'crew': [
+              {
+                'id': 900,
+                'media_type': 'movie',
+                'title': '同一作品',
+                'job': 'Director',
+              },
+              {
+                'id': 900,
+                'media_type': 'movie',
+                'title': '同一作品',
+                'job': 'Writer',
+              },
+            ],
+          },
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('tmdb-person-fact-works-value')),
+            )
+            .data,
+        '1',
+      );
+    });
+
+    testWidgets('已故人物按离世日期计算享年', (tester) async {
+      await tester.pumpWidget(
+        pageFor({
+          'id': 287,
+          'name': '杨超越',
+          'birthday': '1980-06-15',
+          'deathday': '2020-06-14',
+          'combined_credits': const {'cast': [], 'crew': []},
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('生卒'), findsOneWidget);
+      expect(find.textContaining('享年 39 岁'), findsOneWidget);
+    });
+
+    testWidgets('没有对应元数据时不显示空白资料项', (tester) async {
+      await tester.pumpWidget(
+        pageFor({
+          'id': 287,
+          'name': '杨超越',
+          'birthday': '',
+          'gender': 0,
+          'place_of_birth': '  ',
+          'also_known_as': ['', '  '],
+          'combined_credits': const {'cast': [], 'crew': []},
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('性别'), findsNothing);
+      expect(find.text('生日'), findsNothing);
+      expect(find.text('出生地'), findsNothing);
+      expect(find.text('又名'), findsNothing);
+    });
+  });
+
   group('人物页简介不折叠（用户反馈 2026-11-18）', () {
     testWidgets('长简介整段铺开：没有「展开」按钮，也不截断成 6 行', (tester) async {
       tester.view.physicalSize = const Size(900, 2000);
