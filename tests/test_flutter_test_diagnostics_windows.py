@@ -241,14 +241,44 @@ class WindowsDiagnosticWorkflowTests(unittest.TestCase):
 
 
 class WindowsReleaseWorkflowTests(unittest.TestCase):
-    def test_full_suite_keeps_measured_runtime_headroom(self):
+    def test_unit_tests_use_the_ci_four_shard_contract(self):
         document = yaml.load(
             (ROOT / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8"),
             Loader=yaml.BaseLoader,
         )
-        steps = document["jobs"]["build-windows"]["steps"]
-        unit_tests = next(step for step in steps if step["name"] == "Unit tests")
-        self.assertGreaterEqual(int(unit_tests["timeout-minutes"]), 45)
+        job = document["jobs"]["build-windows"]
+        self.assertEqual(
+            {"fail-fast": "false", "matrix": {"shardIndex": ["0", "1", "2", "3"]}},
+            job["strategy"],
+        )
+        self.assertIn("matrix.shardIndex", job["name"])
+
+        unit_tests = next(step for step in job["steps"] if step["name"] == "Unit tests")
+        self.assertEqual("45", unit_tests["timeout-minutes"])
+        commands = statements(unit_tests["run"])
+        self.assertEqual(
+            ["& ../../scripts/flutter_test_diagnostics_windows.ps1 -TotalShards 4 -ShardIndex ${{ matrix.shardIndex }}",
+             "if ($LASTEXITCODE -ne 0) { & ../../scripts/flutter_test_retry_load_failures.ps1 }",
+             "exit $LASTEXITCODE"],
+            commands[-3:],
+        )
+
+    def test_only_one_windows_shard_creates_release_artifacts(self):
+        document = yaml.load(
+            (ROOT / ".github/workflows/desktop-release.yml").read_text(encoding="utf-8"),
+            Loader=yaml.BaseLoader,
+        )
+        steps = {step["name"]: step for step in document["jobs"]["build-windows"]["steps"]}
+        for name in (
+            "Configure code signing (optional)",
+            "Prepare release notes",
+            "Package portable zip",
+            "Smoke test packaged client",
+            "Upload workflow artifact",
+            "Upload release notes",
+        ):
+            self.assertEqual("matrix.shardIndex == 0", steps[name].get("if"), name)
+        self.assertIn("build-windows", document["jobs"]["publish"]["needs"])
 
 
 if __name__ == "__main__":
