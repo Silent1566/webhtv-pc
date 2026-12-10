@@ -128,6 +128,10 @@ class LinuxWorkflowTests(unittest.TestCase):
             for required in ("validate_bundle", "bin/python3", "-I", "3.14.10", "requests", "Crypto", "lxml", "bs4"):
                 self.assertIn(required, smoke)
 
+    def test_release_unit_test_timeout_covers_full_suite(self):
+        unit_tests = step(workflow(RELEASE), "Unit tests")
+        self.assertGreaterEqual(int(unit_tests["timeout-minutes"]), 45)
+
     def test_embedded_shell_and_python_have_valid_syntax(self):
         for filename in (CI, RELEASE):
             for item in steps(workflow(filename)):
