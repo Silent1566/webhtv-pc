@@ -529,6 +529,7 @@ class TmdbDetailSections extends StatelessWidget {
     this.recommendationBottom,
     this.videos = const [],
     this.onPersonTap,
+    this.prefixCastCharacters = true,
     this.onRecommendationTap,
     this.onOpenVideo,
     this.onCopyVideo,
@@ -542,6 +543,7 @@ class TmdbDetailSections extends StatelessWidget {
   final Widget? recommendationBottom;
   final List<TmdbVideo> videos;
   final ValueChanged<TmdbPerson>? onPersonTap;
+  final bool prefixCastCharacters;
   final ValueChanged<TmdbItem>? onRecommendationTap;
   final Future<bool> Function(String url)? onOpenVideo;
   final Future<void> Function(String url)? onCopyVideo;
@@ -587,7 +589,7 @@ class TmdbDetailSections extends StatelessWidget {
               _PeopleWall(
                 people: data.allPeople.take(20).toList(),
                 onTap: onPersonTap,
-                subtitlePrefix: '饰演：',
+                subtitlePrefix: prefixCastCharacters ? '饰演：' : '',
               ),
             ],
             // 制作团队**紧跟演职人员**（用户反馈 2026-10-10：「制作团队应该放在演员

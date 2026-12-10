@@ -5935,6 +5935,7 @@ class _DetailPageState extends State<DetailPage> {
         recommendations: const [],
         videos: _relatedVideos,
         onPersonTap: sourceOnly ? null : _openPerson,
+        prefixCastCharacters: matched != null,
         onRecommendationTap: _openItemDetail,
         onOpenVideo: widget.state.openExternalUrl,
         onCopyVideo: copyToClipboard,
