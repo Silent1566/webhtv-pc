@@ -560,6 +560,40 @@ void main() {
   });
 
   group('演职人员（用户反馈 3：演职人员点击无效）', () {
+    testWidgets('演员角色明确标注为饰演，缺少角色信息时不显示标签', (tester) async {
+      Widget buildSections(TmdbDetailData data) =>
+          _host(SizedBox(width: 1200, child: TmdbDetailSections(data: data)));
+
+      await tester.pumpWidget(buildSections(_data()));
+      await tester.pump();
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey('tmdb-section-people')),
+      );
+      expect(find.text('饰演：主角'), findsOneWidget);
+
+      final personWithoutRole = TmdbDetailData.fromDetail(
+        {
+          'id': 1400,
+          'name': '缺少角色的剧集',
+          'aggregate_credits': {
+            'cast': [
+              {'id': 288, 'name': '无角色演员'},
+            ],
+          },
+        },
+        imageBase: _imageBase,
+        backdropBase: _backdropBase,
+      );
+      await tester.pumpWidget(buildSections(personWithoutRole));
+      await tester.pump();
+      await _scrollTo(
+        tester,
+        find.byKey(const ValueKey('tmdb-section-people')),
+      );
+      expect(find.text('饰演：'), findsNothing);
+    });
+
     testWidgets('点击头像回调携带该人物（用于打开人物页）', (tester) async {
       TmdbPerson? tapped;
       final data = _data();

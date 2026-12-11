@@ -529,6 +529,7 @@ class TmdbDetailSections extends StatelessWidget {
     this.recommendationBottom,
     this.videos = const [],
     this.onPersonTap,
+    this.prefixCastCharacters = true,
     this.onRecommendationTap,
     this.onOpenVideo,
     this.onCopyVideo,
@@ -542,6 +543,7 @@ class TmdbDetailSections extends StatelessWidget {
   final Widget? recommendationBottom;
   final List<TmdbVideo> videos;
   final ValueChanged<TmdbPerson>? onPersonTap;
+  final bool prefixCastCharacters;
   final ValueChanged<TmdbItem>? onRecommendationTap;
   final Future<bool> Function(String url)? onOpenVideo;
   final Future<void> Function(String url)? onCopyVideo;
@@ -587,6 +589,7 @@ class TmdbDetailSections extends StatelessWidget {
               _PeopleWall(
                 people: data.allPeople.take(20).toList(),
                 onTap: onPersonTap,
+                subtitlePrefix: prefixCastCharacters ? '饰演：' : '',
               ),
             ],
             // 制作团队**紧跟演职人员**（用户反馈 2026-10-10：「制作团队应该放在演员
@@ -2930,12 +2933,14 @@ class _PeopleWall extends StatelessWidget {
   const _PeopleWall({
     required this.people,
     this.onTap,
+    this.subtitlePrefix = '',
     this.keyPrefix = 'tmdb-person',
     this.keyValue = 'tmdb-people-wall',
   });
 
   final List<TmdbPerson> people;
   final ValueChanged<TmdbPerson>? onTap;
+  final String subtitlePrefix;
 
   /// 卡片 key 前缀。
   ///
@@ -2994,7 +2999,9 @@ class _PeopleWall extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      person.subtitle,
+                      person.subtitle.isEmpty
+                          ? ''
+                          : '$subtitlePrefix${person.subtitle}',
                       style: theme.textTheme.labelSmall,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -3526,6 +3533,47 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
     );
   }
 
+  Widget _buildPersonFacts(BuildContext context, List<_TmdbPersonFact> facts) {
+    final theme = Theme.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const spacing = 16.0;
+        final columns = constraints.maxWidth >= 520 ? 2 : 1;
+        final itemWidth =
+            (constraints.maxWidth - spacing * (columns - 1)) / columns;
+        return Wrap(
+          spacing: spacing,
+          runSpacing: 10,
+          children: [
+            for (final fact in facts)
+              SizedBox(
+                width: fact.fullWidth ? constraints.maxWidth : itemWidth,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      fact.label,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      fact.value,
+                      key: ValueKey('tmdb-person-fact-${fact.id}-value'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildContent(BuildContext context) {
     final theme = Theme.of(context);
     final detail = _detail ?? const <String, Object?>{};
@@ -3533,10 +3581,52 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
       detail['biography'],
       widget.person.biography,
     ]);
+    final personName = tmdbFirstNonEmpty([detail['name'], widget.person.name]);
     final department = tmdbFirstNonEmpty([
       detail['known_for_department'],
       widget.person.knownForDepartment,
     ]);
+    final facts = <_TmdbPersonFact>[];
+    if (detail['combined_credits'] is Map || widget.person.isExternal) {
+      facts.add(
+        _TmdbPersonFact(
+          id: 'works',
+          label: '参与作品数',
+          value: '${_workFilters?.all.length ?? _works.length}',
+        ),
+      );
+    }
+    final gender = _tmdbPersonGender(detail['gender']);
+    if (gender != null) {
+      facts.add(_TmdbPersonFact(id: 'gender', label: '性别', value: gender));
+    }
+    final birthday = _tmdbPersonBirthdayInfo(detail);
+    if (birthday.isNotEmpty) {
+      facts.add(
+        _TmdbPersonFact(
+          id: 'birthday',
+          label: _tmdbPersonText(detail['deathday']).isEmpty ? '生日' : '生卒',
+          value: birthday,
+        ),
+      );
+    }
+    final birthplace = _tmdbPersonText(detail['place_of_birth']);
+    if (birthplace.isNotEmpty) {
+      facts.add(
+        _TmdbPersonFact(id: 'birthplace', label: '出生地', value: birthplace),
+      );
+    }
+    final aliases = _tmdbPersonAliases(detail['also_known_as'], personName);
+    if (aliases.isNotEmpty) {
+      facts.add(
+        _TmdbPersonFact(
+          id: 'aliases',
+          label: '又名',
+          value: aliases.join('、'),
+          fullWidth: true,
+        ),
+      );
+    }
     return Material(
       type: MaterialType.transparency,
       child: ListView(
@@ -3566,7 +3656,7 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      tmdbFirstNonEmpty([detail['name'], widget.person.name]),
+                      personName,
                       key: const ValueKey('tmdb-person-name'),
                       style: theme.textTheme.headlineSmall,
                     ),
@@ -3574,12 +3664,9 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                       const SizedBox(height: 6),
                       Text(department, style: theme.textTheme.bodyMedium),
                     ],
-                    if (widget.person.subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.person.subtitle,
-                        style: theme.textTheme.bodySmall,
-                      ),
+                    if (facts.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      _buildPersonFacts(context, facts),
                     ],
                   ],
                 ),
@@ -3741,4 +3828,95 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
       ),
     );
   }
+}
+
+class _TmdbPersonFact {
+  const _TmdbPersonFact({
+    required this.id,
+    required this.label,
+    required this.value,
+    this.fullWidth = false,
+  });
+
+  final String id;
+  final String label;
+  final String value;
+  final bool fullWidth;
+}
+
+String? _tmdbPersonGender(Object? value) {
+  final code = value is num
+      ? value.toInt()
+      : int.tryParse(value?.toString() ?? '');
+  return switch (code) {
+    1 => '女',
+    2 => '男',
+    3 => '非二元',
+    _ => null,
+  };
+}
+
+String _tmdbPersonBirthdayInfo(Map<String, Object?> detail) {
+  final birthdayText = _tmdbPersonText(detail['birthday']);
+  if (birthdayText.isEmpty) return '';
+
+  final birthday = _tmdbPersonDate(birthdayText);
+  final deathdayText = _tmdbPersonText(detail['deathday']);
+  final deathday = _tmdbPersonDate(deathdayText);
+  if (birthday == null) {
+    return deathdayText.isEmpty
+        ? birthdayText
+        : '$birthdayText – $deathdayText';
+  }
+
+  final formattedBirthday = _formatTmdbPersonDate(birthday);
+  if (deathdayText.isNotEmpty) {
+    if (deathday == null) return '$formattedBirthday – $deathdayText';
+    final age = _tmdbPersonAgeAt(birthday, deathday);
+    final ageLabel = age == null ? '' : '（享年 $age 岁）';
+    return '$formattedBirthday – ${_formatTmdbPersonDate(deathday)}$ageLabel';
+  }
+
+  final age = _tmdbPersonAgeAt(birthday, DateTime.now());
+  return '$formattedBirthday${age == null ? '' : '（$age 岁）'}';
+}
+
+DateTime? _tmdbPersonDate(String value) {
+  final match = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(value);
+  if (match == null) return null;
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final date = DateTime(year, month, day);
+  if (date.year != year || date.month != month || date.day != day) return null;
+  return date;
+}
+
+int? _tmdbPersonAgeAt(DateTime birthday, DateTime date) {
+  var age = date.year - birthday.year;
+  if (date.month < birthday.month ||
+      (date.month == birthday.month && date.day < birthday.day)) {
+    age--;
+  }
+  return age < 0 ? null : age;
+}
+
+String _formatTmdbPersonDate(DateTime date) =>
+    '${date.year} 年 ${date.month.toString().padLeft(2, '0')} 月 ${date.day.toString().padLeft(2, '0')} 日';
+
+String _tmdbPersonText(Object? value) => value is String ? value.trim() : '';
+
+List<String> _tmdbPersonAliases(Object? value, String personName) {
+  if (value is! List) return const [];
+  final currentName = personName.trim().toLowerCase();
+  final seen = <String>{};
+  if (currentName.isNotEmpty) seen.add(currentName);
+  final aliases = <String>[];
+  for (final item in value) {
+    if (item is! String) continue;
+    final alias = item.trim();
+    if (alias.isEmpty || !seen.add(alias.toLowerCase())) continue;
+    aliases.add(alias);
+  }
+  return aliases;
 }

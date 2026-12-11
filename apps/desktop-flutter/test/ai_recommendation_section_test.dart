@@ -306,11 +306,20 @@ void main() {
     RecommendationFeedbackCollection? feedback;
     await tester.runAsync(() async {
       await tester.tap(find.byKey(const ValueKey('recommendation-info-hide')));
-      await Future<void>.delayed(const Duration(milliseconds: 400));
-      feedback = await state.aiIntegration.recommendation.loadFeedback();
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      do {
+        feedback = await state.aiIntegration.recommendation.loadFeedback();
+        if (feedback!.entries.any((entry) => entry.title == '新片A')) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      } while (DateTime.now().isBefore(deadline));
     });
     await tester.pumpAndSettle();
 
+    expect(
+      feedback!.entries.any((entry) => entry.title == '新片A'),
+      isTrue,
+      reason: '等待负反馈真实落盘后再验证卡片更新',
+    );
     expect(
       find.byKey(const ValueKey('recommendation-info-dialog')),
       findsNothing,
@@ -319,11 +328,6 @@ void main() {
       find.byKey(const ValueKey('recommendation-ai-新片A')),
       findsNothing,
       reason: '不感兴趣后该卡从条上移除',
-    );
-    expect(
-      feedback!.entries.any((entry) => entry.title == '新片A'),
-      isTrue,
-      reason: '负反馈必须落盘',
     );
   });
   testWidgets('指纹一致且缓存新鲜时复用缓存，不再消耗付费调用', (tester) async {
