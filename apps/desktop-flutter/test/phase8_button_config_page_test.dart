@@ -83,7 +83,8 @@ void main() {
   Finder rowOf(String id) => find.byKey(ValueKey('button-row-$id'));
   Finder handleOf(String id) => find.byKey(ValueKey('button-handle-$id'));
   Finder switchOf(String id) => find.byKey(ValueKey('button-visible-$id'));
-  Finder previewFinder() => find.byKey(const ValueKey('player-buttons-preview'));
+  Finder previewFinder() =>
+      find.byKey(const ValueKey('player-buttons-preview'));
 
   String previewText(WidgetTester tester) =>
       tester.widget<Text>(previewFinder()).data ?? '';
@@ -100,14 +101,14 @@ void main() {
   }
 
   const defaultPreview =
-      '上一集  ·  播放/暂停  ·  下一集  ·  静音  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏';
+      '上一集  ·  播放/暂停  ·  下一集  ·  刷新播放  ·  静音  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏';
 
-  testWidgets('列出全部 10 个按钮与中文名', (tester) async {
+  testWidgets('列出全部 11 个按钮与中文名', (tester) async {
     await pumpPage(tester);
     for (final spec in kPlayerButtons) {
       expect(find.text(spec.label), findsWidgets, reason: '缺少「${spec.label}」');
     }
-    // 9 行都真的建出来了，而不是只建了视口内那几行。
+    // 所有行都真的建出来了，而不是只建了视口内那几行。
     for (final spec in kPlayerButtons) {
       expect(rowOf(spec.id), findsOneWidget, reason: '缺少 ${spec.id} 行');
     }
@@ -122,6 +123,7 @@ void main() {
       'speed',
       'volume',
       'mute',
+      'refresh',
       'next',
       'play',
       'prev',
@@ -254,7 +256,7 @@ void main() {
     await pumpPage(tester);
     expect(previewText(tester), defaultPreview);
 
-    // 9 行在 600px 视口里放不下，`speed` 行的实际位置落在底部按钮栏下方，
+    // 按钮列表在 600px 视口里放不下，`speed` 行的实际位置落在底部按钮栏下方，
     // 不滚动过去 `tap` 会打在「完成」按钮上（实测：hit test 命中 FilledButton）。
     final toggle = switchOf('speed');
     await tester.ensureVisible(toggle);
@@ -265,7 +267,7 @@ void main() {
     expect(state.playerButtonHidden, {'speed'});
     expect(
       previewText(tester),
-      '上一集  ·  播放/暂停  ·  下一集  ·  静音  ·  音量  ·  画质  ·  剧集  ·  全屏',
+      '上一集  ·  播放/暂停  ·  下一集  ·  刷新播放  ·  静音  ·  音量  ·  画质  ·  剧集  ·  全屏',
     );
   });
 
@@ -335,7 +337,7 @@ void main() {
     // 字面量断言：顺序与分隔符都被锁住。
     expect(
       previewText(tester),
-      '下一集  ·  播放/暂停  ·  上一集  ·  静音  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏',
+      '下一集  ·  播放/暂停  ·  上一集  ·  刷新播放  ·  静音  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏',
     );
   });
 
@@ -344,7 +346,7 @@ void main() {
     await pumpPage(tester);
     expect(
       previewText(tester),
-      '上一集  ·  播放/暂停  ·  下一集  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏',
+      '上一集  ·  播放/暂停  ·  下一集  ·  刷新播放  ·  音量  ·  倍速  ·  画质  ·  剧集  ·  全屏',
     );
   });
 
@@ -374,6 +376,7 @@ void main() {
       'play',
       'prev',
       'next',
+      'refresh',
       'mute',
       'volume',
       'speed',
@@ -407,6 +410,7 @@ void main() {
       'play',
       'prev',
       'next',
+      'refresh',
       'mute',
       'volume',
       'speed',
@@ -457,7 +461,9 @@ void main() {
         (w) =>
             w is Material &&
             w.color ==
-                buildAppTheme(Brightness.dark).colorScheme.surfaceContainerHigh &&
+                buildAppTheme(Brightness.dark)
+                    .colorScheme
+                    .surfaceContainerHigh &&
             w.elevation == 0,
       ),
       findsOneWidget,

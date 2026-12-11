@@ -3,23 +3,24 @@ import 'package:webhtv_pc/core/player_buttons.dart';
 
 void main() {
   group('按钮定义（design/03 §3.2、§5.3）', () {
-    test('恰好 10 项，包含可配置画质入口', () {
-      expect(kPlayerButtons.length, 10);
-      expect(
-        kPlayerButtons.map((b) => b.id).toList(),
-        [
-          'prev',
-          'play',
-          'next',
-          'mute',
-          'volume',
-          'speed',
-          'quality',
-          'episodes',
-          'fullscreen',
-          'external_player',
-        ],
-      );
+    test('恰好 11 项，包含画质和下一集后的刷新播放入口', () {
+      expect(kPlayerButtons.length, 11);
+      expect(kPlayerButtons.map((b) => b.id).toList(), [
+        'prev',
+        'play',
+        'next',
+        'refresh',
+        'mute',
+        'volume',
+        'speed',
+        'quality',
+        'episodes',
+        'fullscreen',
+        'external_player',
+      ]);
+      final refresh = kPlayerButtons.singleWhere((b) => b.id == 'refresh');
+      expect(refresh.label, '刷新播放');
+      expect(refresh.group, PlayerButtonGroup.transport);
     });
 
     test('顶栏常驻的 subtitle/danmaku 不在可配置集合里', () {
@@ -65,7 +66,7 @@ void main() {
       expect(order.sublist(2), defaultButtonOrder().sublist(2));
     });
 
-    test('旧九按钮顺序末尾补画质且可隐藏', () {
+    test('旧九按钮顺序末尾补刷新和画质，两项均可隐藏', () {
       const old = [
         'prev',
         'play',
@@ -77,8 +78,11 @@ void main() {
         'fullscreen',
         'external_player',
       ];
-      expect(normalizeButtonOrder(old), [...old, 'quality']);
-      expect(normalizeButtonHidden(['quality']), {'quality'});
+      expect(normalizeButtonOrder(old), [...old, 'refresh', 'quality']);
+      expect(normalizeButtonHidden(['quality', 'refresh']), {
+        'quality',
+        'refresh',
+      });
     });
 
     test('接受逗号分隔字符串（兼容上游格式）', () {
@@ -110,10 +114,10 @@ void main() {
         normalizeButtonOrder([' play ', 'prev']),
         normalizeButtonOrder(['play', 'prev']),
       );
-      expect(
-        normalizeButtonHidden([' speed ', 'fullscreen']),
-        {'speed', 'fullscreen'},
-      );
+      expect(normalizeButtonHidden([' speed ', 'fullscreen']), {
+        'speed',
+        'fullscreen',
+      });
 
       // 只有空白的项必须被丢弃，而不是变成一个空 id。
       final withBlank = normalizeButtonOrder('play,  ,prev');
@@ -142,7 +146,10 @@ void main() {
     });
 
     test('接受逗号分隔字符串', () {
-      expect(normalizeButtonHidden('play,next'), normalizeButtonHidden(['play', 'next']));
+      expect(
+        normalizeButtonHidden('play,next'),
+        normalizeButtonHidden(['play', 'next']),
+      );
     });
 
     test('空输入得到空集', () {

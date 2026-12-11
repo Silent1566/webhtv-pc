@@ -61,6 +61,106 @@ Future<TestGesture> mousePointer(WidgetTester tester) async {
 const Offset blankSpot = Offset(700, 820);
 
 void main() {
+  testWidgets('长子列贴齐父项并在剩余空间内滚动', (tester) async {
+    const viewport = Size(1287, 800);
+    setSurface(tester, viewport);
+    late List<Rect> popupBounds;
+    final items = [
+      for (var i = 0; i < 12; i++)
+        PlayerMenuItem(id: 'play-$i', label: '播放项 $i'),
+    ];
+    await tester.pumpWidget(
+      wrap(
+        PlayerContextMenu(
+          anchor: const Offset(300, 389),
+          viewport: viewport,
+          sections: [PlayerMenuSection(title: '播放', items: items)],
+          onDismiss: () {},
+          onColumnBoundsChanged: (bounds) => popupBounds = bounds,
+        ),
+      ),
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+
+    final parent = find.byKey(const ValueKey('player-menu-item-section:播放'));
+    final flyout = columnSurfaces.at(1);
+    final rect = tester.getRect(flyout);
+    expect(rect.top, tester.getTopLeft(parent).dy);
+    expect(rect.bottom, viewport.height - 8);
+    expect(popupBounds, [columnRect(tester, 0), rect]);
+    final scrollable = find.descendant(
+      of: flyout,
+      matching: find.byType(Scrollable),
+    );
+    expect(scrollable, findsOneWidget);
+    expect(
+      tester.state<ScrollableState>(scrollable).position.maxScrollExtent,
+      greaterThan(0),
+    );
+  });
+
+  testWidgets('高亮铺满整行，首末行贴到列边缘', (tester) async {
+    late List<Rect> popupBounds;
+    const viewport = Size(738, 486);
+    setSurface(tester, viewport);
+    final sections = <PlayerMenuSection>[
+      PlayerMenuSection(
+        title: '播放',
+        items: [
+          PlayerMenuItem(
+            id: 'core',
+            label: '播放核心: MPV',
+            icon: Icons.memory,
+            children: const [
+              PlayerMenuItem(id: 'mpv', label: 'MPV', selected: true),
+              PlayerMenuItem(id: 'mdk', label: 'MDK'),
+            ],
+          ),
+          const PlayerMenuItem(
+            id: 'drag-pause',
+            label: '拖动进度条时暂停',
+            selected: true,
+          ),
+        ],
+      ),
+    ];
+    await tester.pumpWidget(
+      wrap(
+        PlayerContextMenu(
+          anchor: const Offset(16, 20),
+          viewport: viewport,
+          sections: sections,
+          onDismiss: () {},
+          onColumnBoundsChanged: (bounds) => popupBounds = bounds,
+        ),
+      ),
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('播放核心: MPV'));
+    await tester.pumpAndSettle();
+
+    Rect rowRect(String id) =>
+        tester.getRect(find.byKey(ValueKey('player-menu-item-$id')));
+    expect(rowRect('section:播放'), columnRect(tester, 0), reason: '单行列上下不留黑边');
+    expect(rowRect('mpv').top, columnRect(tester, 2).top);
+    expect(rowRect('drag-pause').bottom, columnRect(tester, 1).bottom);
+    expect(popupBounds, [for (var i = 0; i < 3; i++) columnRect(tester, i)]);
+
+    for (final (id, column) in [('mpv', 2), ('drag-pause', 1)]) {
+      final row = find.byKey(ValueKey('player-menu-item-$id'));
+      expect(row, findsOneWidget);
+      final fill = find.descendant(of: row, matching: find.byType(Ink));
+      expect(fill, findsOneWidget, reason: '选中底色必须绘制在整行而不是文字后');
+      expect(tester.getSize(fill), tester.getSize(row));
+      expect(tester.getSize(fill).width, columnRect(tester, column).width);
+      expect(tester.getSize(fill).height, 36);
+      final decoration = tester.widget<Ink>(fill).decoration! as BoxDecoration;
+      expect(decoration.color, AppPalette.magnitude.withValues(alpha: 0.14));
+    }
+  });
+
   testWidgets('悬停移到二级叶子只关闭三级列，鼠标下的菜单项不移动', (tester) async {
     const viewport = Size(1024, 640);
     setSurface(tester, viewport);
@@ -115,7 +215,7 @@ void main() {
     expect(selected, 1);
   });
 
-  testWidgets('屏幕下方弹出的长子菜单优先上移，显示所有能装下的行', (tester) async {
+  testWidgets('屏幕下方长子列贴齐父行并在剩余空间内滚动', (tester) async {
     const viewport = Size(1440, 900);
     setSurface(tester, viewport);
     await tester.pumpWidget(
@@ -136,18 +236,34 @@ void main() {
         ),
       ),
     );
+    final rootBefore = columnRect(tester, 0);
     final mouse = await mousePointer(tester);
     await mouse.moveTo(tester.getCenter(find.text('字幕')));
     await tester.pumpAndSettle();
+
+    final parent = find.byKey(const ValueKey('player-menu-item-section:字幕'));
+    final flyout = columnSurfaces.at(1);
+    final rect = columnRect(tester, 1);
+    expect(rect.top, tester.getTopLeft(parent).dy);
+    expect(rect.bottom, lessThanOrEqualTo(viewport.height - 8));
+    expect(columnRect(tester, 0), rootBefore);
     final scroll = tester.state<ScrollableState>(
-      find.descendant(
-        of: columnSurfaces.at(1),
-        matching: find.byType(Scrollable),
+      find.descendant(of: flyout, matching: find.byType(Scrollable)),
+    );
+    expect(scroll.position.maxScrollExtent, greaterThan(0));
+
+    await mouse.moveTo(rect.center);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        position: rect.center,
+        scrollDelta: const Offset(0, 480),
       ),
     );
-    expect(scroll.position.maxScrollExtent, 0);
+    await tester.pumpAndSettle();
+    final scrolledRect = columnRect(tester, 1);
+    expect(scrolledRect.top, tester.getTopLeft(parent).dy);
     expect(
-      columnRect(tester, 1).contains(tester.getCenter(find.text('字幕轨 11'))),
+      scrolledRect.contains(tester.getCenter(find.text('字幕轨 11'))),
       isTrue,
     );
   });
@@ -702,7 +818,7 @@ void main() {
       // 左上角 = clampMenuOrigin 的结果（不是窗口左上角，也不是锚点原值）。
       // 这一条同时排除「铺一层 Positioned.fill 全屏遮罩」和「进 Overlay」两种
       // 实现：前者左上角是 (0,0)，后者根本不在这个坐标空间。
-      expect(tester.getTopLeft(menuSurface), const Offset(1192, 848));
+      expect(tester.getTopLeft(menuSurface), const Offset(1192, 856));
       expect(tester.getSize(menuSurface).width, 240);
       // 项高 36 只在行上量得到，而行现在都在分组飞出列里。
       await tester.tap(find.text('播放'));
@@ -886,6 +1002,13 @@ void main() {
       // 超出部分真的可滚：内容高于视口。
       final scrollable = tester.state<ScrollableState>(find.byType(Scrollable));
       expect(scrollable.position.maxScrollExtent, greaterThan(0));
+
+      await tester.tap(find.text('分组 0'));
+      await tester.pumpAndSettle();
+      scrollable.position.jumpTo(96);
+      await tester.pumpAndSettle();
+      expect(tester.getBottomLeft(find.text('分组 0')).dy, lessThan(0));
+      expect(columnRect(tester, 1).top, greaterThanOrEqualTo(8));
     });
 
     testWidgets('窗口比 240 还窄时收窄菜单，右边缘仍留在留白内', (tester) async {
@@ -1113,6 +1236,16 @@ void main() {
       );
       // 反向：不得等于中性灰——那正是被修掉的行为。
       expect(color, isNot(darkScheme.onSurfaceVariant.withValues(alpha: 0.5)));
+      final row = find.byKey(const ValueKey('player-menu-item-rate-1'));
+      final fill = find.descendant(of: row, matching: find.byType(Ink));
+      expect(fill, findsOneWidget);
+      expect(tester.getSize(fill), const Size(240, 36));
+      final decoration = tester.widget<Ink>(fill).decoration! as BoxDecoration;
+      expect(decoration.color, AppPalette.magnitude.withValues(alpha: 0.07));
+      final checkIcon = tester.widget<Icon>(
+        find.descendant(of: row, matching: find.byIcon(Icons.check)),
+      );
+      expect(checkIcon.color, AppPalette.magnitude.withValues(alpha: 0.5));
     });
   });
 
