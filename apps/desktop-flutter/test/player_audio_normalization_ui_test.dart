@@ -209,7 +209,10 @@ Future<void> _toggleCache(WidgetTester tester) async {
   await tester.pump();
   await tester.tap(find.text('播放参数'));
   await tester.pump();
-  await tester.tap(find.text('缓存'));
+  final cache = find.text('缓存');
+  await tester.ensureVisible(cache);
+  await tester.pump();
+  await tester.tap(cache.hitTestable());
   await tester.pump();
 }
 

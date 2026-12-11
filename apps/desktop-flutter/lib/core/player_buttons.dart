@@ -4,13 +4,13 @@
 ///
 /// 上游依据：`PlayerButtonSetting.java`。**PC 端只取可用子集**——
 /// 上游 32 个按钮里，PC 端只沿用 6 个（`speed`/`quality`/`prev`/`next`/`episodes`/
-/// `fullscreen`），其余 26 个全部排除——它们没有真实实现，不得为了对齐而伪造入口
-/// （`PRODUCT.md` §Product Principles 第 5 条「不承诺能力范围」）。
+/// `fullscreen`）。「刷新播放」只重载当前媒体，使用独立 id `refresh`，不复用
+/// 安卓同时承载重播和刷新的 `reset`。
 library;
 
 /// 按钮分组。分组边界在渲染时插入一条发丝竖线（不可配置）。
 enum PlayerButtonGroup {
-  /// 传输：上一集 / 播放暂停 / 下一集。
+  /// 传输：上一集 / 播放暂停 / 下一集 / 刷新播放。
   transport('传输'),
 
   /// 音量：静音 / 音量滑杆。
@@ -51,14 +51,12 @@ class PlayerButtonSpec {
   final PlayerButtonGroup group;
 }
 
-/// PC 端**可配置**的按钮全集（10 个）。
+/// PC 端**可配置**的按钮全集。
 ///
-/// ## 为什么是 10 个而不是上游的 32 个
+/// ## 为什么不照搬上游的 32 个按钮
 ///
 /// 上游 `PlayerButtonSetting.java:21-52` 定义 32 个 id。PC 端只沿用其中 6 个
-/// （`speed` / `quality` / `prev` / `next` / `episodes` / `fullscreen`），其余 26 个全部排除，
-/// 因为它们**没有真实实现**——放一个点了没反应的按钮比不放更糟
-/// （`DESIGN.md` 关于筛选按钮的同类教训）。
+/// （`speed` / `quality` / `prev` / `next` / `episodes` / `fullscreen`）；其余 id 不沿用。
 ///
 /// 排除清单与理由：
 /// - `decode` / `player` / `play_params`：PC 只有 media-kit 一个引擎，无解码器切换
@@ -78,7 +76,7 @@ class PlayerButtonSpec {
 /// - `parse`：解析线路由站点配置决定，不暴露手动切换
 /// - `multi_thread_proxy`：代理是站点级配置，不是播放器按钮
 /// - `scale`：画面比例归顶栏菜单与右键菜单，不占控制栏按钮位
-/// - `reset`：PC 端「重置」语义不明确
+/// - `reset`：只取安卓 `onReset` 的刷新分支，使用明确的 `refresh`，不提供从头重播
 /// - `search`：播放中搜索是独立流程，不在播放器浮层
 /// - `display`：屏显开关归屏显设置（`docs/phase8/design/02` §5）
 /// - `title`：标题归顶栏
@@ -87,11 +85,12 @@ class PlayerButtonSpec {
 ///   PC 端无独立音轨/视频轨选择 UI
 /// - `danmaku`：顶栏常驻（被测试锁定），见下一节
 ///
-/// ## PC 端新增的 3 个 id（上游没有）
+/// ## PC 端使用独立 id 的按钮
 ///
 /// - `play`：上游的播放键是**中央大按钮**（`view_control_vod.xml:219-226`），
 ///   不在动作行里；PC 端把它放进动作行，因为它是最常碰的按钮。
 /// - `mute` / `volume`：上游音量走手势（`PlayerGesture` 的滑动），PC 无手势。
+/// - `refresh`：重新加载当前播放项。
 ///
 /// ## 为什么 `subtitle` / `danmaku` 也不在里面
 ///
@@ -120,30 +119,15 @@ const List<PlayerButtonSpec> kPlayerButtons = [
     group: PlayerButtonGroup.transport,
   ),
   PlayerButtonSpec(
-    id: 'mute',
-    label: '静音',
-    group: PlayerButtonGroup.volume,
+    id: 'refresh',
+    label: '刷新播放',
+    group: PlayerButtonGroup.transport,
   ),
-  PlayerButtonSpec(
-    id: 'volume',
-    label: '音量',
-    group: PlayerButtonGroup.volume,
-  ),
-  PlayerButtonSpec(
-    id: 'speed',
-    label: '倍速',
-    group: PlayerButtonGroup.rate,
-  ),
-  PlayerButtonSpec(
-    id: 'quality',
-    label: '画质',
-    group: PlayerButtonGroup.rate,
-  ),
-  PlayerButtonSpec(
-    id: 'episodes',
-    label: '剧集',
-    group: PlayerButtonGroup.rate,
-  ),
+  PlayerButtonSpec(id: 'mute', label: '静音', group: PlayerButtonGroup.volume),
+  PlayerButtonSpec(id: 'volume', label: '音量', group: PlayerButtonGroup.volume),
+  PlayerButtonSpec(id: 'speed', label: '倍速', group: PlayerButtonGroup.rate),
+  PlayerButtonSpec(id: 'quality', label: '画质', group: PlayerButtonGroup.rate),
+  PlayerButtonSpec(id: 'episodes', label: '剧集', group: PlayerButtonGroup.rate),
   PlayerButtonSpec(
     id: 'fullscreen',
     label: '全屏',
@@ -158,8 +142,7 @@ const List<PlayerButtonSpec> kPlayerButtons = [
 
 /// 默认顺序 = 定义顺序。
 ///
-/// 与改造前的实际排布一致（`player_page.dart:2144-2239`）——
-/// 可配置性是**新能力**，不是重新设计。
+/// 已保存的顺序按 [normalizeButtonOrder] 补齐，不因默认顺序变化而重排。
 List<String> defaultButtonOrder() =>
     kPlayerButtons.map((spec) => spec.id).toList();
 

@@ -44,6 +44,7 @@ import '../core/playback_queue.dart';
 export '../core/playback_request.dart';
 import '../core/playback_repeat.dart';
 import '../core/player_buttons.dart';
+import '../core/push_parser.dart' show pushSiteKey;
 import '../core/player_options.dart';
 import '../core/anime4k.dart';
 import '../core/voice_enhancement.dart';
@@ -425,6 +426,7 @@ class _PlayerPageState extends State<PlayerPage>
   List<TimedLyricLine> _karaokeLines = const [];
   bool _karaokeVisible = false;
   int _qualitySelectionRevision = 0;
+  int? _pendingQualitySelection;
   bool _fullscreen = false;
 
   /// 本页是否亲手把窗口切进了全屏。
@@ -654,6 +656,9 @@ class _PlayerPageState extends State<PlayerPage>
   /// 互相等（前一次的 open 还没放锁，后一次的 stop 已经排队），实测能把播放卡死。
   bool _reloadInFlight = false;
   Object? _seekReloadOwner;
+  Object? _refreshOwner;
+  Object? _refreshPauseOwner;
+  ({Duration? position, bool playing})? _refreshRestore;
 
   /// 重开期间用户又点了别处：只保留最后一次，由进行中的那一轮接力执行。
   Duration? _queuedSeekTarget;
@@ -1021,7 +1026,7 @@ class _PlayerPageState extends State<PlayerPage>
     _playLinesRevision++;
     if (_hasQueue) {
       _queueRestorePosition = _request.startPosition;
-      _clearQueueMediaView();
+      _clearMediaView();
     }
     _sessionRevision = widget.liveSession?.playbackRevision ?? 0;
     _episodesCache = const [];
@@ -2497,12 +2502,16 @@ class _PlayerPageState extends State<PlayerPage>
     final request = recovery?.request ?? _request;
     final volume = previous.volumeState;
     _endGestureSpeed();
+    final refreshing = _progressReady ? null : _refreshRestore;
     final playing =
-        recovery?.playing ?? (previous.isLoading || previous.isPlaying);
+        recovery?.playing ??
+        refreshing?.playing ??
+        (previous.isLoading || previous.isPlaying);
     final unresolvedResume =
         !_progressReady && previous.position == Duration.zero;
     final position =
         recovery?.request.startPosition ??
+        refreshing?.position ??
         (unresolvedResume
             ? request.startPosition ?? previous.position
             : previous.position);
@@ -2567,6 +2576,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _load({
     bool coreSwitch = false,
+    Object? refreshOwner,
     bool? restorePlaying,
     SeekRecovery? seekRecovery,
     Duration? preloadedStart,
@@ -2593,6 +2603,7 @@ class _PlayerPageState extends State<PlayerPage>
     _fallbackPending = false;
     final generation = _beginMediaTransition(
       coreSwitch: coreSwitch,
+      refreshOwner: refreshOwner,
       seekRecovery: seekRecovery,
       keepEpisodePreload: keepEpisodePreload,
       keepEpisodeSwitchFrame: keepEpisodeSwitchFrame,
@@ -2725,6 +2736,7 @@ class _PlayerPageState extends State<PlayerPage>
       }
       // 本地文件不走这条回退：directUrl 恒为 false，也没有「直播线路」可换。
       if (!coreSwitch &&
+          refreshOwner == null &&
           (_isLive ||
               (_request.directUrl &&
                   widget.onLiveSourceFallback != null &&
@@ -2745,6 +2757,7 @@ class _PlayerPageState extends State<PlayerPage>
       // 多一次微任务让步就会让 `_loadError` 晚一帧落地，失败态三出口（重试/续播/
       // 下一集）在首帧看不到——`player_history_lines_test` 的同集重试用例当场红。
       if (!coreSwitch &&
+          refreshOwner == null &&
           widget.state.playerOptions.failureFallback !=
               PlayerFailureFallback.off &&
           await _tryPlaybackFallback(outcome)) {
@@ -3116,11 +3129,10 @@ class _PlayerPageState extends State<PlayerPage>
     final generation = _mediaGeneration;
     final queueMedia = _hasQueue;
     bool isCurrent() =>
-        !queueMedia ||
-        (mounted &&
-            generation == _mediaGeneration &&
-            identical(request, _request) &&
-            identical(controller, _controller));
+        mounted &&
+        generation == _mediaGeneration &&
+        (!queueMedia || identical(request, _request)) &&
+        identical(controller, _controller);
     // 本集用户显式选过内嵌字幕轨，且那条轨真的在当前容器里：不再自动挂外挂字幕。
     // 两条路径都调 setSubtitleTrack，后到的会顶掉先到的，用户的选择不能赌时序。
     if (_hasResolvableRememberedSubtitle()) {
@@ -3365,7 +3377,10 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _configureDanmaku() async {
     // 换集/重新装配时先停旧直播会话：否则新一集没有直播源时，旧 ws
     // 仍会被当成「当前弹幕」，还会继续往新画面推流。
+    final generation = _mediaGeneration;
+    bool isCurrent() => mounted && generation == _mediaGeneration;
     await _teardownLiveSession('configure');
+    if (!isCurrent()) return;
     final sources = _request.danmaku;
     // 一次装载只该装配一次：这条日志让「同一 generation 出现两次」当场可见
     // （实测同一集会连跑两遍站源弹幕请求，白等 2–4 秒还多一条失败警告）。
@@ -3395,6 +3410,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (await _loadDanmakuSource(source, quiet: true, origin: 'configure')) {
         return;
       }
+      if (!isCurrent()) return;
     }
     await _autoSearchDanmaku();
   }
@@ -3469,6 +3485,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     final generation = _mediaGeneration;
     var entries = await _searchDanmakuEntries(sources, query);
+    if (!mounted || generation != _mediaGeneration) return;
     // 阈值必须比较**实际检索用的片名**：用 AI 改名重搜后仍拿旧名打分，
     // 真名与原名不相似时真实命中会被 0.6 阈值丢掉。
     var matchQuery = query;
@@ -3506,6 +3523,7 @@ class _PlayerPageState extends State<PlayerPage>
     final best = await autoLoadDanmakuCandidates(
       ranked: ranked,
       load: (entry) async {
+        if (!mounted || generation != _mediaGeneration) return false;
         attempted++;
         return _loadDanmakuSource(
           DanmakuSource(
@@ -3518,8 +3536,8 @@ class _PlayerPageState extends State<PlayerPage>
         );
       },
     );
+    if (!mounted || generation != _mediaGeneration) return;
     if (best == null) {
-      if (!mounted) return;
       _showPlayerMessage('没有可用的弹幕来源（已尝试 $attempted 个）');
       return;
     }
@@ -3585,15 +3603,22 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 连接直播弹幕（§13.1「直播弹幕」）。
   Future<void> _connectLiveDanmaku(DanmakuSource source) async {
+    final generation = _mediaGeneration;
+    bool isCurrent() => mounted && generation == _mediaGeneration;
     await _teardownLiveSession('replace');
+    if (!isCurrent()) return;
     _liveSourceUrl = source.url;
     widget.state.log.info(
       '直播弹幕连接 url=${redactUrl(source.url)} name=${source.displayName}',
       scope: 'danmaku',
     );
     final session = LiveDanmakuSession(
-      onEvent: _onLiveEvent,
-      onMessage: _onLiveMessage,
+      onEvent: (event) {
+        if (isCurrent()) _onLiveEvent(event);
+      },
+      onMessage: (message) {
+        if (isCurrent()) _onLiveMessage(message);
+      },
     );
     _liveSession = session;
     _liveStatus = '连接中';
@@ -3601,8 +3626,9 @@ class _PlayerPageState extends State<PlayerPage>
     try {
       await session.connect(source.url);
       // 渲染时钟：让屏幕上已有的弹幕在没有新消息时也能继续移动、到期消失。
-      _startLiveTicker();
+      if (isCurrent() && identical(session, _liveSession)) _startLiveTicker();
     } catch (error) {
+      if (!isCurrent() || !identical(session, _liveSession)) return;
       _liveStatus = null;
       _danmakuError = describeDanmakuFailure(error);
       widget.state.log.warning(
@@ -3723,9 +3749,8 @@ class _PlayerPageState extends State<PlayerPage>
     bool quiet = false,
     String origin = 'unknown',
   }) async {
-    final generation = _hasQueue ? _mediaGeneration : null;
-    bool isCurrent() =>
-        mounted && (generation == null || generation == _mediaGeneration);
+    final generation = _mediaGeneration;
+    bool isCurrent() => mounted && generation == _mediaGeneration;
     final stopwatch = Stopwatch()..start();
     try {
       final document = await _danmakuLoader.load(
@@ -4311,10 +4336,21 @@ class _PlayerPageState extends State<PlayerPage>
 
   int _beginMediaTransition({
     bool coreSwitch = false,
+    Object? refreshOwner,
     SeekRecovery? seekRecovery,
     _EpisodePreloadKey? keepEpisodePreload,
     bool keepEpisodeSwitchFrame = false,
   }) {
+    final interruptedRefresh =
+        _refreshOwner != null &&
+        !identical(_refreshOwner, refreshOwner) &&
+        (identical(_refreshPauseOwner, _refreshOwner) ||
+            _controller.hasPendingNativeOpen ||
+            _controller.subtitleBusy);
+    _refreshOwner = refreshOwner;
+    if (refreshOwner == null) _refreshRestore = null;
+    _pendingQualitySelection = null;
+    _loadError = null;
     _controller.invalidateMediaSpecs(notify: false);
     final interruptedCoreSwitch =
         !coreSwitch && identical(_controller, _coreSwitchController);
@@ -4364,6 +4400,7 @@ class _PlayerPageState extends State<PlayerPage>
     _saveTimer = null;
     if (!coreSwitch &&
         (interruptedCoreSwitch ||
+            interruptedRefresh ||
             ((widget.liveSession != null || _hasQueue) &&
                 (_liveOpenInFlight ||
                     _controller.hasPendingNativeOpen ||
@@ -4627,7 +4664,15 @@ class _PlayerPageState extends State<PlayerPage>
   /// 不能只靠 dispose()：dispose 时路由已经出栈，用户会先看到一帧
   /// 「全屏的列表页」；而且 pop 之后页面没了，没有任何 UI 能提示失败。
   Future<void> _onPopInvokedWithResult(bool didPop, Object? result) async {
-    if (didPop || _popAfterRestore) return;
+    if (didPop) {
+      // pop 动画期间页面仍 mounted；未完成的刷新不能趁退场重新打开媒体。
+      if (_refreshOwner != null) {
+        _refreshOwner = null;
+        _mediaGeneration++;
+      }
+      return;
+    }
+    if (_popAfterRestore) return;
     _popAfterRestore = true;
     await restoreWindowedMode();
     _enteredFullscreen = false;
@@ -4683,7 +4728,7 @@ class _PlayerPageState extends State<PlayerPage>
     return displayFlag == _request.flag ? _request.playbackFlag : displayFlag;
   }
 
-  void _clearQueueMediaView() {
+  void _clearMediaView() {
     _episodesCache = const [];
     _danmakuItems = const [];
     _danmakuSourceUrl = null;
@@ -4707,13 +4752,14 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  void _queueFailure(Object error) {
+  void _reportPlaybackFailure(Object error) {
     final failure = error is AppError
         ? error
         : AppError(AppErrorKind.unknown, '$error', cause: error);
     setState(() => _loadError = failure.userMessage);
     _controller.clearCompleted();
-    widget.state.log.error('目录队列播放失败 ${failure.logLine}', scope: 'player');
+    final action = _hasQueue ? '目录队列播放失败' : '刷新播放失败';
+    widget.state.log.error('$action ${failure.logLine}', scope: 'player');
   }
 
   Future<void> _openQueueItem(String key) async {
@@ -4740,13 +4786,13 @@ class _PlayerPageState extends State<PlayerPage>
         _pendingQueueItemKey = null;
         _queueRestorePosition = request.startPosition;
         _queueRestorePlaying = true;
-        _clearQueueMediaView();
+        _clearMediaView();
       });
       await _teardownLiveSession('queue-file-change');
       if (!isCurrent()) return;
       await _load();
     } catch (error) {
-      if (isCurrent()) _queueFailure(error);
+      if (isCurrent()) _reportPlaybackFailure(error);
     }
   }
 
@@ -4818,7 +4864,61 @@ class _PlayerPageState extends State<PlayerPage>
       if (next < 0 || next >= snapshot.items.length) return;
       await _openQueueItem(snapshot.items[next].key);
     } catch (error) {
-      if (isCurrent()) _queueFailure(error);
+      if (isCurrent()) _reportPlaybackFailure(error);
+    }
+  }
+
+  bool get _refreshUsesPlayableUrl =>
+      _request.isLocal ||
+      _request.directUrl ||
+      _request.isLive ||
+      _isLive ||
+      _isCatchup ||
+      _request.siteKey.trim().isEmpty ||
+      (_request.playLines.isEmpty &&
+          (_request.siteKey == 'cli' || _request.siteKey == pushSiteKey));
+
+  bool get _canRefreshPlayback =>
+      mounted &&
+      _refreshOwner == null &&
+      _externalPlayerRunning == null &&
+      !_launchingExternalPlayer &&
+      !_popAfterRestore &&
+      _navigationOpenCurrent &&
+      !_coreSwitching &&
+      _coreSwitchRetry == null &&
+      _coreSwitchRestore == null &&
+      _pendingQualitySelection == null &&
+      !_advanceInFlight &&
+      !_episodeVersionSelectionInFlight &&
+      !_reloadInFlight &&
+      !_controller.isLoading &&
+      !_controller.isRepositioning &&
+      !_controller.isSeeking &&
+      !_controller.subtitleBusy &&
+      _pendingQueueItemKey == null &&
+      _pendingQueueStep == null &&
+      (_progressReady || _loadError != null) &&
+      (_refreshUsesPlayableUrl ? _request.url : _request.episodeTarget)
+          .trim()
+          .isNotEmpty;
+
+  Future<void> _refreshPlayback() async {
+    if (!_canRefreshPlayback) return;
+    final owner = Object();
+    final previous = _refreshRestore;
+    final reload = _hasQueue ? _reloadQueueCurrent : _reloadCurrentPlayback;
+    setState(() => _refreshOwner = owner);
+    try {
+      await reload(
+        refreshOwner: owner,
+        position: previous?.position,
+        restorePlaying: previous?.playing,
+      );
+    } finally {
+      if (mounted && identical(_refreshOwner, owner)) {
+        setState(() => _refreshOwner = null);
+      }
     }
   }
 
@@ -4830,6 +4930,10 @@ class _PlayerPageState extends State<PlayerPage>
     }
     if (_coreSwitchRestore != null) {
       await _load(coreSwitch: true);
+      return;
+    }
+    if (_refreshRestore != null) {
+      await _refreshPlayback();
       return;
     }
     if (!_hasQueue) {
@@ -4849,70 +4953,108 @@ class _PlayerPageState extends State<PlayerPage>
     await _reloadQueueCurrent();
   }
 
-  Future<void> _reloadQueueCurrent({Duration? position}) async {
+  Future<void> _reloadQueueCurrent({
+    Duration? position,
+    bool? restorePlaying,
+    Object? refreshOwner,
+  }) => _reloadCurrentPlayback(
+    position: position ?? (_progressReady ? null : _queueRestorePosition),
+    restorePlaying:
+        restorePlaying ?? (_progressReady ? null : _queueRestorePlaying),
+    refreshOwner: refreshOwner,
+  );
+
+  Future<void> _reloadCurrentPlayback({
+    Duration? position,
+    bool? restorePlaying,
+    Object? refreshOwner,
+  }) async {
     final intent = _request;
-    final start =
-        position ??
-        (_progressReady
-            ? _controller.position
-            : _queueRestorePosition ?? intent.startPosition);
-    final playing = _progressReady
-        ? _controller.isPlaying
-        : _queueRestorePlaying ?? _controller.isPlaying;
-    final generation = _beginMediaTransition();
-    _pendingQueueItemKey = null;
-    _pendingQueueStep = null;
+    final live = _isLive || intent.isLive;
+    final start = live
+        ? null
+        : position ??
+              (_progressReady ? _controller.position : intent.startPosition);
+    final playing = restorePlaying ?? _controller.isPlaying;
+    var generation = _beginMediaTransition(refreshOwner: refreshOwner);
+    if (refreshOwner != null) {
+      // 临时静音不是用户暂停：失败重试和中途换核都要恢复点击刷新时的意图。
+      _refreshRestore = (position: start, playing: playing);
+    }
     bool isCurrent() =>
-        mounted &&
-        generation == _mediaGeneration &&
-        identical(intent, _request);
+        mounted && generation == _mediaGeneration && _navigationOpenCurrent;
     try {
-      // 本地文件没有站点可重新解析：重试＝直接重开同一个路径。
-      if (intent.isLocal) {
-        await _load(restorePlaying: playing);
-        return;
-      }
-      final route = intent.lineRoutes[intent.flag];
-      final decision = await _resolvePlayback(
-        episodeTarget: intent.episodeTarget,
-        flag: intent.playbackFlag,
-        vodId: route?.vodId ?? intent.vodId,
-        route: route,
-        qualityIndex: intent.qualityIndex,
-        isCurrent: isCurrent,
-      );
-      if (!isCurrent()) return;
-      if (decision?.url == null) {
-        throw AppError(AppErrorKind.playbackUrlMissing, '本文件没有可用播放地址');
-      }
-      // 新结果没有可切换解析源时丢掉上一次的手动指定：留着它会被带到
-      // 下一个需要解析的集，变成用户没选过的解析器。
-      if (decision!.parseSources.isEmpty) _parseSourceOverride = null;
-      setState(() {
-        _request = intent.copyWith(
-          tmdb: intent.tmdb,
+      var current = intent;
+      final usePlayableUrl = _refreshUsesPlayableUrl;
+      if (!usePlayableUrl) {
+        if (refreshOwner != null && _controller.isPlaying) {
+          _refreshPauseOwner = refreshOwner;
+          try {
+            await _controller.pause();
+          } finally {
+            if (identical(_refreshPauseOwner, refreshOwner)) {
+              _refreshPauseOwner = null;
+            }
+          }
+          if (!isCurrent()) return;
+        }
+        final route = intent.lineRoutes[intent.flag];
+        final decision = await _resolvePlayback(
+          episodeTarget: intent.episodeTarget,
+          flag: intent.playbackFlag,
+          vodId: route?.vodId ?? intent.vodId,
+          route: route,
+          qualityIndex: intent.qualityIndex,
+          preferredParseName: intent.parseSources.contains(intent.parseSource)
+              ? intent.parseSource
+              : null,
+          isCurrent: isCurrent,
+        );
+        if (!isCurrent()) return;
+        if (decision == null || (decision.url ?? '').trim().isEmpty) {
+          throw AppError(AppErrorKind.playbackUrlMissing, '当前媒体没有可用播放地址');
+        }
+        _releaseProxySession = widget.state.captureProxySessionRelease(
+          decision.url!,
+        );
+        if (decision.parseSources.isEmpty) _parseSourceOverride = null;
+        // 同集等待期间可能补齐过历史线路；合并决策，不还原过时的请求快照。
+        current = _request.copyWith(
+          tmdb: _request.tmdb,
           url: decision.url!,
           headers: decision.headers?.asRequestHeaders ?? const {},
           subtitleHeaders: decision.assetHeaders?.asRequestHeaders ?? const {},
           qualities: decision.qualities,
           qualityIndex: decision.qualityIndex,
-          // 解析选项随本次决策**无条件**覆盖（含空值）：直链结果必须清掉
-          // 上一次解析留下的入口，否则控制区会挂着点了不生效的解析条。
           parseSources: decision.parseSources,
           parseSource: decision.parseSource,
           subtitles: decision.subs,
           danmaku: decision.danmaku,
+        );
+      }
+      setState(() {
+        _request = current.copyWith(
+          tmdb: current.tmdb,
           startPosition: start,
           clearStartPosition: start == null,
           clearResumeSeed: true,
         );
-        _clearQueueMediaView();
+        if (_hasQueue || !usePlayableUrl) _clearMediaView();
       });
-      await _teardownLiveSession('queue-retry');
-      if (!mounted || generation != _mediaGeneration) return;
-      await _load(restorePlaying: playing);
+      await _teardownLiveSession('reload-current');
+      if (!isCurrent()) return;
+      final opening = _load(
+        restorePlaying: playing,
+        refreshOwner: refreshOwner,
+      );
+      generation = _mediaGeneration;
+      await opening;
     } catch (error) {
-      if (isCurrent()) _queueFailure(error);
+      if (isCurrent()) _reportPlaybackFailure(error);
+    } finally {
+      if (isCurrent() && refreshOwner != null && _loadError == null) {
+        _refreshRestore = null;
+      }
     }
   }
 
@@ -5012,6 +5154,7 @@ class _PlayerPageState extends State<PlayerPage>
     required String vodId,
     SwapLineRoute? route,
     int? qualityIndex,
+    String? preferredParseName,
     bool Function()? isCurrent,
   }) async {
     final labels = _request.adBlockLabelsFor(
@@ -5024,11 +5167,14 @@ class _PlayerPageState extends State<PlayerPage>
       vodId: vodId,
       route: route,
       qualityIndex: qualityIndex,
+      preferredParseName: preferredParseName,
       isCurrent: isCurrent,
     );
     // 解析过程中每次撤销会话都会清空归属，所以只能**成功之后**登记：
     // 随后的清单请求由代理读取它记账，换集时不会继承上一集的标签。
-    if (decision != null) widget.state.noteAdBlockPlayback(labels);
+    if (decision != null && (isCurrent == null || isCurrent())) {
+      widget.state.noteAdBlockPlayback(labels);
+    }
     return decision;
   }
 
@@ -5039,6 +5185,7 @@ class _PlayerPageState extends State<PlayerPage>
     required String vodId,
     SwapLineRoute? route,
     int? qualityIndex,
+    String? preferredParseName,
     bool Function()? isCurrent,
   }) {
     // 本地文件没有站点可问：解析＝把磁盘路径当播放入口发给站源，只会拿到业务
@@ -5055,19 +5202,27 @@ class _PlayerPageState extends State<PlayerPage>
         episodeTarget: episodeTarget,
         flag: flag,
         vodId: vodId,
-        preferredParseName: _parseSourceOverride,
+        preferredParseName: preferredParseName ?? _parseSourceOverride,
       );
+    }
+    final siteKey = route?.siteKey ?? _request.siteKey;
+    final site = route == null
+        ? state.siteInActiveSource(siteKey)
+        : state.siteByKey(siteKey);
+    if (site == null &&
+        state.selectedSite != null &&
+        state.selectedSite!.key != siteKey) {
+      // resolvePlayback 的空覆盖会退到全局选中站，不能拿别站去解析这条线路。
+      return Future<PlaybackDecision?>.value();
     }
     return state.resolvePlayback(
       episodeTarget: episodeTarget,
       flag: flag,
       vodId: vodId,
-      siteOverride: route == null
-          ? state.siteInActiveSource(_request.siteKey)
-          : state.siteByKey(route.siteKey),
+      siteOverride: site,
       qualityIndex: qualityIndex,
       isCurrent: isCurrent,
-      preferredParseName: _parseSourceOverride,
+      preferredParseName: preferredParseName ?? _parseSourceOverride,
     );
   }
 
@@ -5078,31 +5233,40 @@ class _PlayerPageState extends State<PlayerPage>
   /// 只在 UI 层记事：外部进程什么时候退出我们不知道，也不去轮询。它只用来
   /// 回答一个问题——换集前要不要提醒用户「外部播放会断」。
   String? _externalPlayerRunning;
+  bool _launchingExternalPlayer = false;
 
   /// 用外部本地播放器打开当前这一集。
   ///
   /// 入口只放在播放器页：外部播放器要的是**已经解析好的媒体地址**，而地址、
   /// Header 注入与代理会话都只在这一层存在（详情页手里只有站点入口目标）。
   Future<void> _openInExternalPlayer() async {
-    final previous = widget.state.externalPlayerPath;
-    final missing = previous != null && !File(previous).existsSync();
-    final executable = await _pickExternalPlayer(pathMissing: missing);
-    if (!mounted || executable == null) return;
+    if (_refreshOwner != null || _launchingExternalPlayer) return;
+    final generation = _mediaGeneration;
+    bool isCurrent() => mounted && generation == _mediaGeneration;
+    setState(() => _launchingExternalPlayer = true);
+    try {
+      final previous = widget.state.externalPlayerPath;
+      final missing = previous != null && !File(previous).existsSync();
+      final executable = await _pickExternalPlayer(pathMissing: missing);
+      if (!isCurrent() || executable == null) return;
 
-    final result = await ExternalPlayers.launch(
-      executable: executable,
-      url: _request.url,
-      starter: widget.externalPlayerStarter,
-    );
-    if (!mounted) return;
-    if (!result.ok) {
-      _showPlayerMessage(result.error ?? '外部播放器启动失败', kind: ToastKind.error);
-      return;
+      final result = await ExternalPlayers.launch(
+        executable: executable,
+        url: _request.url,
+        starter: widget.externalPlayerStarter,
+      );
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        _showPlayerMessage(result.error ?? '外部播放器启动失败', kind: ToastKind.error);
+        return;
+      }
+      // 外调成功后暂停内置：否则两个播放器同时出声。
+      unawaited(_controller.pause());
+      setState(() => _externalPlayerRunning = executable);
+      _showPlayerMessage('已用外部播放器打开', kind: ToastKind.success);
+    } finally {
+      if (mounted) setState(() => _launchingExternalPlayer = false);
     }
-    // 外调成功后暂停内置：否则两个播放器同时出声。
-    unawaited(_controller.pause());
-    setState(() => _externalPlayerRunning = executable);
-    _showPlayerMessage('已用外部播放器打开', kind: ToastKind.success);
   }
 
   /// 上次路径只预选，只有确认使用后才记录并外调。
@@ -6920,6 +7084,11 @@ class _PlayerPageState extends State<PlayerPage>
             onPressed: _isCatchup ? null : _playNext,
             icon: const Icon(Icons.skip_next),
           ),
+          'refresh' => IconButton(
+            tooltip: '刷新播放',
+            onPressed: _canRefreshPlayback ? _refreshPlayback : null,
+            icon: const Icon(Icons.refresh),
+          ),
           'mute' => IconButton(
             tooltip: _controller.muted || _controller.volume == 0
                 ? '取消静音（M）'
@@ -7096,6 +7265,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (index < 0 || index >= _request.qualities.length) return;
     if (index == _request.qualityIndex) return;
     final selection = ++_qualitySelectionRevision;
+    setState(() => _pendingQualitySelection = selection);
     final intent = _request;
     final generation = _mediaGeneration;
     int? restoreGeneration;
@@ -7158,6 +7328,10 @@ class _PlayerPageState extends State<PlayerPage>
       if (!current) return;
       _showPlayerMessage('画质切换失败：$error', kind: ToastKind.error);
       widget.state.log.error('画质切换失败 $error', scope: 'player');
+    } finally {
+      if (mounted && _pendingQualitySelection == selection) {
+        setState(() => _pendingQualitySelection = null);
+      }
     }
   }
 

@@ -43,13 +43,14 @@
 （"不承诺能力范围"）与 `DESIGN.md` 关于筛选按钮的教训（"一个点了什么也没有的按钮
 比没有按钮更糟"）都指向同一条：**不得为了对齐上游而伪造入口**。
 
-### 3.2 保留的按钮（15 个存在，其中 10 个可配置）
+### 3.2 保留的按钮（16 个存在，其中 11 个可配置）
 
 | id | 中文名 | 现状来源 | 默认 | 分组 | **可配置** |
 | --- | --- | --- | --- | --- | --- |
 | `prev` | 上一集 | `player_page.dart:2144-2148` | ✅ | 传输 | ✅ |
 | `play` | 播放/暂停 | `2149-2155` | ✅ | 传输 | ✅ |
 | `next` | 下一集 | `2156-2160` | ✅ | 传输 | ✅ |
+| `refresh` | 刷新播放 | 安卓 `VideoActivity.onRefresh`：保存进度后重取当前媒体 | ✅ | 传输 | ✅ |
 | `mute` | 静音 | `2164-2174` | ✅ | 音量 | ✅ |
 | `volume` | 音量滑杆 | `2175-2182` | ✅ | 音量 | ✅ |
 | `speed` | 倍速 | `2184-2202` | ✅ | 速率/选集 | ✅ |
@@ -63,8 +64,8 @@
 | `media_info` | 媒体信息 | 顶栏菜单 `1375-1379` | ✅ | 显示 | ❌ |
 | `diagnostics` | 播放诊断 | 顶栏菜单 `1382-1390` | ✅ | 显示 | ❌ |
 
-15 个现有控件中，5 个顶栏常驻或菜单项不进入配置集合。
-`kPlayerButtons` 有 10 项。画质不同于剧集线路：切换保留当前进度及播放/暂停状态，换集重新取得候选，不新增全局画质记忆。
+16 个现有控件中，5 个顶栏常驻或菜单项不进入配置集合。
+`kPlayerButtons` 有 11 项。画质不同于剧集线路：切换保留当前进度及播放/暂停状态，换集重新取得候选，不新增全局画质记忆。
 
 **`line`（线路下拉）已删除**：动作行里那条线路下拉是重复入口——切线路并入了
 选集面板（那一屏本来就要回答「哪条线路的哪一集」）。删除后 `line` 不再属于
@@ -91,7 +92,7 @@
 | `play_params` | 无播放参数面板 |
 | `multi_thread_proxy` | 代理是站点级配置，不是播放器按钮 |
 | `scale` | 画面比例归顶栏菜单与右键菜单（`02` §6、`04` §4.1），不占控制栏按钮位 |
-| `reset` | PC 端的"重置"语义不明确（重置什么？），排除 |
+| `reset` | 不移植安卓的「刷新／从头重播」双模式；刷新操作单独用 `refresh` 提供 |
 | `search` | 播放中搜索是独立流程，不在播放器浮层 |
 | `repeat` | 原记载：未实现（无循环模式）。2026-11-20 复核：已实现，实现位置 `apps/desktop-flutter/lib/core/playback_repeat.dart`（关/单集/列表）+ 播放器循环菜单 `apps/desktop-flutter/lib/ui/player_page.dart:3107-3146`（选中即 `_repeat = mode`，连播决策 `:1376`），会话级不落盘 |
 | `display` | 屏显开关归 `02` 的屏显设置，不占控制栏按钮位 |
@@ -100,15 +101,16 @@
 | `text` / `audio` / `video` | 轨道选择归顶栏（字幕轨）与右键菜单；PC 端无独立音轨/视频轨选择 UI |
 | `danmaku` | 顶栏常驻（被测试锁定），不参与可配置集合（§5.3） |
 
-**PC 端新增的 3 个 id（上游没有）**：
+**PC 端独立命名的按钮**：
 
 | id | 中文名 | 为什么上游没有 |
 | --- | --- | --- |
 | `play` | 播放/暂停 | 上游的播放键是**中央大按钮**（`view_control_vod.xml:219-226`），不在动作行里；PC 端把它放进动作行，因为它是最常碰的按钮 |
 | `mute` | 静音 | 上游音量走手势（`PlayerGesture` 的滑动），PC 无手势 |
 | `volume` | 音量滑杆 | 同上 |
+| `refresh` | 刷新播放 | 安卓的 `reset` 随设置决定刷新或重播，桌面明确只做刷新 |
 
-**PC 端曾有第 4 个新增 id `line`（线路下拉），现已移除**：切线路并入选集面板，
+**PC 端曾有 `line`（线路下拉），现已移除**：切线路并入选集面板，
 动作行里不再保留重复入口（见 §3.2 末段）。
 
 **这 26 个的排除理由必须写在代码注释里**，否则后续会有人"顺手补上"。
@@ -117,7 +119,7 @@
 ### 3.4 默认顺序
 
 ```
-prev, play, next, │ mute, volume, │ speed, quality, episodes, │ fullscreen, external_player
+prev, play, next, refresh, │ mute, volume, │ speed, quality, episodes, │ fullscreen, external_player
 ```
 
 与现状一致（`player_page.dart:2144-2239`），**不改变用户已经熟悉的排布**。
@@ -157,6 +159,7 @@ const List<PlayerButtonSpec> kPlayerButtons = [
   PlayerButtonSpec(id: 'prev',       label: '上一集',   group: PlayerButtonGroup.transport),
   PlayerButtonSpec(id: 'play',       label: '播放/暂停', group: PlayerButtonGroup.transport),
   PlayerButtonSpec(id: 'next',       label: '下一集',   group: PlayerButtonGroup.transport),
+  PlayerButtonSpec(id: 'refresh',    label: '刷新播放', group: PlayerButtonGroup.transport),
   PlayerButtonSpec(id: 'mute',       label: '静音',     group: PlayerButtonGroup.volume),
   PlayerButtonSpec(id: 'volume',     label: '音量',     group: PlayerButtonGroup.volume),
   PlayerButtonSpec(id: 'speed',      label: '倍速',     group: PlayerButtonGroup.rate),
@@ -184,7 +187,7 @@ const List<PlayerButtonSpec> kPlayerButtons = [
 
 **与上游的差异**：上游用逗号分隔字符串（`"a,b,c"`），PC 端用 **JSON 数组**。
 理由：PC 端已有 JSON 设置文件，数组可读性更好、无需处理转义；
-且 id 里不含逗号（§3.2 的 10 个**可配置** id 全部是下划线/小写字母），两种格式等价。
+且 id 里不含逗号（§3.2 的 11 个**可配置** id 全部是下划线/小写字母），两种格式等价。
 **但必须处理上游格式的兼容**——见 §4.5。
 
 ### 4.3 读取时的归一化（纯函数）
@@ -219,7 +222,7 @@ List<PlayerButtonSpec> resolveVisibleButtons({
 
 | 差异 | 上游 | PC 端 | 理由 |
 | --- | --- | --- | --- |
-| 播种默认隐藏 | 首次运行把 `DEFAULT` 中 `visible=false` 的项写入 `player_button_hidden`（`PlayerButtonSetting.java:220-225`） | **不播种** | PC 端 10 个可配置按钮默认全可见（§3.2），没有默认隐藏项，播种是空操作。保留机制只会引入一个"用户删了隐藏项但它又回来"的困惑 |
+| 播种默认隐藏 | 首次运行把 `DEFAULT` 中 `visible=false` 的项写入 `player_button_hidden`（`PlayerButtonSetting.java:220-225`） | **不播种** | PC 端 11 个可配置按钮默认全可见（§3.2），没有默认隐藏项，播种是空操作。保留机制只会引入一个"用户删了隐藏项但它又回来"的困惑 |
 | 格式 | 逗号分隔字符串 | JSON 数组 | §4.2 |
 
 **兼容性**：如果 `order` 的值是**字符串**（用户从安卓迁移设置，或手改了文件），
@@ -246,6 +249,7 @@ for spec in resolveVisibleButtons(order, hidden):
 | `prev` | `IconButton` | `'上一集（[）'` |
 | `play` | `IconButton` | `'暂停（空格）'` / `'播放（空格）'` |
 | `next` | `IconButton` | `'下一集（]）'` |
+| `refresh` | `IconButton` | `'刷新播放'` |
 | `mute` | `IconButton` | `'静音（M）'` / `'取消静音（M）'` |
 | `fullscreen` | `IconButton` | `'全屏（F11）'` |
 | `subtitle` | `IconButton` | `'字幕轨'` |
@@ -270,16 +274,16 @@ for spec in resolveVisibleButtons(order, hidden):
 | `danmaku` | **顶栏常驻** | ❌ |
 | `video_fit` / `media_info` / `diagnostics` | 顶栏「更多」菜单 + 右键菜单 | ❌（菜单项，不是按钮） |
 
-**因此 `kPlayerButtons` 实际只有 10 个可配置项**：
+**因此 `kPlayerButtons` 实际只有 11 个可配置项**：
 
 ```
-prev, play, next, mute, volume, speed, quality, episodes, fullscreen, external_player
+prev, play, next, refresh, mute, volume, speed, quality, episodes, fullscreen, external_player
 ```
 
-§3.2 表格里的 15 个是"PC 端存在的按钮"，其中 5 个（`subtitle`/`danmaku`/
+§3.2 表格里的 16 个是"PC 端存在的按钮"，其中 5 个（`subtitle`/`danmaku`/
 `video_fit`/`media_info`/`diagnostics`）**不进入配置集合**。
 
-**这个修正必须同步到 §3.2 的表格与代码注释**，否则实现者会按 15 个去做。
+**这个修正必须同步到 §3.2 的表格与代码注释**，否则实现者会按 16 个去做。
 
 **为什么不把顶栏按钮也做成可配置**：
 

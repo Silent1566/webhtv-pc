@@ -140,12 +140,12 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(rects, [
-      [300, 150, 660, 216],
+      [300, 150, 660, 204],
     ]);
     tester.view.devicePixelRatio = 1;
     await tester.pumpAndSettle();
     expect(rects, [
-      [300, 150, 540, 194],
+      [300, 150, 540, 186],
     ]);
   });
 

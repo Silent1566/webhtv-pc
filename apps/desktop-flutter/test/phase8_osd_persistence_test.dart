@@ -110,7 +110,11 @@ void main() {
           reason: '非法 id 不得落盘（不能靠读取时过滤来掩盖）',
         );
       }
-      expect(store.hasExplicitOsd, isFalse, reason: '非法 id 不应让 hasExplicitOsd 变真');
+      expect(
+        store.hasExplicitOsd,
+        isFalse,
+        reason: '非法 id 不应让 hasExplicitOsd 变真',
+      );
     });
 
     test('只改 ui 段：sync 段保留', () async {
@@ -139,6 +143,37 @@ void main() {
       expect(store.hasExplicitPlayerButtons, isFalse);
     });
 
+    test('读取旧十按钮配置：保留顺序和隐藏集，只在末尾追加刷新，不改写文件', () async {
+      const oldOrder = [
+        'quality',
+        'play',
+        'next',
+        'speed',
+        'mute',
+        'volume',
+        'prev',
+        'episodes',
+        'external_player',
+        'fullscreen',
+      ];
+      const saved = {
+        'ui': {
+          'playerButtons': {
+            'order': oldOrder,
+            'hidden': ['speed', 'prev'],
+          },
+        },
+      };
+      final original = '${jsonEncode(saved)}\n';
+      final file = File(settingsPath)..writeAsStringSync(original);
+
+      final store = UiPreferencesStore(path: settingsPath);
+      await store.load();
+      expect(store.buttonOrder, [...oldOrder, 'refresh']);
+      expect(store.buttonHidden, {'speed', 'prev'});
+      expect(file.readAsStringSync(), original);
+    });
+
     test('写入顺序与隐藏集后重新 load 得到同一结果', () async {
       final store = UiPreferencesStore(path: settingsPath);
       await store.load();
@@ -148,7 +183,11 @@ void main() {
       final reloaded = UiPreferencesStore(path: settingsPath);
       await reloaded.load();
       expect(reloaded.buttonOrder.take(3).toList(), ['next', 'play', 'prev']);
-      expect(reloaded.buttonOrder.length, kPlayerButtons.length, reason: '缺失项补全到末尾');
+      expect(
+        reloaded.buttonOrder.length,
+        kPlayerButtons.length,
+        reason: '缺失项补全到末尾',
+      );
       expect(reloaded.buttonHidden, {'speed', 'fullscreen'});
       expect(reloaded.hasExplicitPlayerButtons, isTrue);
     });
@@ -199,7 +238,7 @@ void main() {
     // 为什么必须有这一条：`buttonOrder` getter 自己会补全缺失项，
     // 所以只断言 getter 分不清「写盘时补全」与「读取时补全」——
     // 变异测试实测确认：去掉 `rememberButtonOrder` 的补全，用例仍绿。
-    test('写入时即补全缺失项（文件里的 order 长度就是 8）', () async {
+    test('写入时即补全缺失项（文件里的 order 包含所有可配置按钮）', () async {
       final store = UiPreferencesStore(path: settingsPath);
       await store.load();
       await store.rememberButtonOrder(['next', 'play']);
