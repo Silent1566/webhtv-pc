@@ -137,10 +137,14 @@ jobs:
           PRERELEASE_INPUT: ${{ inputs.prerelease }}
 
   build-windows:
-    name: Build and package (Windows x64)
+    name: Build and package (Windows x64, shard ${{ matrix.shardIndex }})
     needs: meta
     runs-on: windows-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shardIndex: [0, 1, 2, 3]
 
     steps:
       - name: Checkout
@@ -260,7 +264,7 @@ jobs:
       - name: Unit tests
         working-directory: apps/desktop-flutter
         shell: pwsh
-        # Windows 全量用例在旧 30 分钟上限到期时仍在执行（run 46097490166）。
+        # 与 Desktop CI 相同使用四分片，每片保留独立超时。
         timeout-minutes: 45
         run: |
           $ErrorActionPreference = 'Stop'
@@ -306,10 +310,13 @@ jobs:
           Copy-Item -LiteralPath $litertSource -Destination (Join-Path $litertDir 'libLiteRt.dll') -Force
           Write-Host "audio_ai native：$nativeDir"
           Write-Host "libLiteRt：$litertDir"
-          flutter test
+          & ../../scripts/flutter_test_diagnostics_windows.ps1 -TotalShards 4 -ShardIndex ${{ matrix.shardIndex }}
+          if ($LASTEXITCODE -ne 0) { & ../../scripts/flutter_test_retry_load_failures.ps1 }
+          exit $LASTEXITCODE
 
       # 可选代码签名：配置了 secrets 就必须成功，不静默降级成未签名。
       - name: Configure code signing (optional)
+        if: matrix.shardIndex == 0
         id: sign
         shell: pwsh
         env:
@@ -351,6 +358,7 @@ jobs:
           }
 
       - name: Prepare release notes
+        if: matrix.shardIndex == 0
         id: notes
         shell: pwsh
         env:
@@ -380,6 +388,7 @@ jobs:
           Write-Host $body
 
       - name: Package portable zip
+        if: matrix.shardIndex == 0
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -396,6 +405,7 @@ jobs:
             -NotesFile 'build/release-notes.md'
 
       - name: Smoke test packaged client
+        if: matrix.shardIndex == 0
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -408,6 +418,7 @@ jobs:
           ./scripts/smoke_windows.ps1 -ExePath $exe.FullName -ExpectedVersion '${{ needs.meta.outputs.version }}'
 
       - name: Upload workflow artifact
+        if: matrix.shardIndex == 0
         uses: actions/upload-artifact@v4
         with:
           name: webhtv-pc-${{ needs.meta.outputs.tag }}-windows-x64
@@ -417,6 +428,7 @@ jobs:
 
       # publish 是独立 job：发布说明必须跨 job 传递，否则 publish 里没有 build/release-notes.md。
       - name: Upload release notes
+        if: matrix.shardIndex == 0
         uses: actions/upload-artifact@v4
         with:
           name: webhtv-pc-${{ needs.meta.outputs.tag }}-release-notes
@@ -542,7 +554,8 @@ jobs:
       - name: Unit tests
         run: xvfb-run -a flutter test
         working-directory: apps/desktop-flutter
-        timeout-minutes: 30
+        # The full Linux suite exceeded 30 minutes before completing (run 48464804684).
+        timeout-minutes: 45
         env:
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'

@@ -83,7 +83,6 @@ import 'detail_comments_section.dart';
 import 'detail_reviews_section.dart';
 import 'detail_recommendations.dart';
 import 'layout_scale.dart';
-import 'tmdb_detail_page.dart';
 import 'episode_match_dialog.dart';
 import 'tmdb_detail_view.dart';
 import 'media_spec_badges.dart';
@@ -5936,6 +5935,7 @@ class _DetailPageState extends State<DetailPage> {
         recommendations: const [],
         videos: _relatedVideos,
         onPersonTap: sourceOnly ? null : _openPerson,
+        prefixCastCharacters: matched != null,
         onRecommendationTap: _openItemDetail,
         onOpenVideo: widget.state.openExternalUrl,
         onCopyVideo: copyToClipboard,
@@ -6162,7 +6162,7 @@ class _DetailPageState extends State<DetailPage> {
       sourceOnly:
           site != null &&
           !widget.state.tmdbConfig.isSiteEnabled(site.key, site.name),
-      onOpenItem: (item) => _openRecommendation(item, site: _pageSite),
+      onOpenItem: _openRecommendationOnSelectedSite,
       onSearchTitle: _searchRecommendationTitle,
       // AI 推荐行排在底部推荐区的最下方，与上面三行同一套卡片与点击去向；
       // 未配置 AI 时区块自身返回 SizedBox.shrink()，不占位也不请求。
@@ -6170,13 +6170,13 @@ class _DetailPageState extends State<DetailPage> {
         framed: false,
         state: widget.state,
         seedTitle: vod.vodName,
-        onOpenItem: (item) => _openRecommendation(item, site: _pageSite),
+        onOpenItem: _openRecommendationOnSelectedSite,
         onSearchTitle: _searchRecommendationTitle,
       ),
     );
   }
 
-  /// 豆瓣作品没有 TMDB 身份：只按标题走站源搜索，绝不伪造可播放身份。
+  /// 无可用站源条目或作品身份时保留标题搜索。
   void _searchRecommendationTitle(String title) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -6188,7 +6188,7 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 推荐卡片点击：先在**本页所在站点**按标题搜一次，再交给纯逻辑判定去向。
+  /// 推荐卡片点击：先在**当前选中站点**按标题搜一次，再交给纯逻辑判定去向。
   ///
   /// 规则只有一份（见 [resolveRecommendationTarget]），两个详情页共用：命中 →
   /// 该站点的真实条目（可直接播放）；没命中 / 搜索失败 → 导航源形态的回退页
@@ -6222,9 +6222,9 @@ class _DetailPageState extends State<DetailPage> {
     if (!mounted) return;
     switch (target) {
       case RecommendationSiteTarget(:final vod):
-        await _pushRecommendationDetail(vod);
+        await _pushRecommendationDetail(vod, site: site);
       case RecommendationNavSourceTarget(:final vod):
-        await _pushRecommendationDetail(vod);
+        await _pushRecommendationDetail(vod, site: site);
       case RecommendationTitleSearchTarget(:final title):
         _searchRecommendationTitle(title);
     }
@@ -6235,7 +6235,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 命中与回退只差 `vod` 本身：命中是站点真实条目（可直接播放），回退是合成
   /// 条目（`vodId` 为空 → 页面按导航源形态渲染）。共用一个路由构造，避免长出
   /// 第二条「推荐 → 详情」的跳转路径。
-  Future<void> _pushRecommendationDetail(Vod vod) async {
+  Future<void> _pushRecommendationDetail(Vod vod, {required Site? site}) async {
     if (_holdingRecommendationDetail) return;
     if (!_observingRecommendationExit) {
       _observingRecommendationExit = true;
@@ -6254,13 +6254,8 @@ class _DetailPageState extends State<DetailPage> {
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
-          builder: (_) => DetailPage(
-            state: widget.state,
-            vod: vod,
-            // 原来源记录（另一份配置）看详情时，点进去的页面要落在同一个站点/服务上。
-            sourceContext: widget.sourceContext,
-            sourceSiteKey: widget.sourceSiteKey,
-          ),
+          builder: (_) =>
+              DetailPage(state: widget.state, vod: vod, siteOverride: site),
         ),
       );
       if (!mounted) return;
@@ -6336,60 +6331,12 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 人物页的作品已带 TMDB 身份；直接走站源详情页的导航展示与换源入口，
-  /// 不再绕去纯 TMDB 详情，也不为已有身份重复搜索站源。
-  void _openPersonWorkDetail(TmdbItem item) {
-    if (item.identity == null) return;
-    unawaited(_pushRecommendationDetail(recommendationFallbackVod(item)));
-  }
+  void _openPersonWorkDetail(TmdbItem item) =>
+      _openRecommendationOnSelectedSite(item);
 
-  /// 打开某个 TMDB 作品详情（相关推荐入口）。
-  void _openItemDetail(TmdbItem item) {
-    final identity = item.identity;
-    if (identity == null) return;
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => TmdbDetailPage(
-          service: widget.state.tmdbService,
-          externalMeta: widget.state.externalMetaService,
-          recommendationDependencies: widget.state.recommendationDependencies,
-          ratingService: widget.state.detailRatingService,
-          omdbApiKey: widget.state.tmdbConfig.omdbApiKey,
-          onSearchTitle: _searchRecommendationTitle,
-          // 底部推荐与相关推荐/人物作品共用这一个 item 回调：纯页内部只有
-          // `_openItem` 一个入口（见 TmdbDetailPage），因此这里接的必须是
-          // 「先搜当前站点」的推荐规则，而不是再开一层纯 TMDB 页。
-          onOpenItem: _openRecommendationOnSelectedSite,
-          identity: identity,
-          initialItem: item,
-          // 纯 TMDB 页的推荐区同样以 AI 行收尾（种子是这部作品本身）。
-          aiRecommendations: AiRecommendationSection(
-            framed: false,
-            state: widget.state,
-            seedTitle: item.title,
-            onOpenItem: _openRecommendationOnSelectedSite,
-            onSearchTitle: _searchRecommendationTitle,
-          ),
-          onSearchSource: (title, hint) {
-            Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => SearchRoutePage(
-                  title: '搜索站源',
-                  child: SearchPage(
-                    state: widget.state,
-                    initialKeyword: title,
-                    identityHint: hint,
-                  ),
-                ),
-              ),
-            );
-          },
-          onOpenVideo: widget.state.openExternalUrl,
-          onCopyVideo: copyToClipboard,
-        ),
-      ),
-    );
-  }
+  /// 站源剧集里的相关推荐与人物作品也走当前选中站点。
+  void _openItemDetail(TmdbItem item) =>
+      _openRecommendationOnSelectedSite(item);
 
   /// 当前线路（未选定时取第一条）。
   ///

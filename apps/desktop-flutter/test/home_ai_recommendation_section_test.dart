@@ -660,43 +660,54 @@ void main() {
   });
 
   for (final brightness in [Brightness.light, Brightness.dark]) {
-    testWidgets('both navigation callbacks and keyboard work in $brightness', (
-      tester,
-    ) async {
-      configureView(tester);
-      final opened = <TmdbItem>[];
-      final searched = <String>[];
-      await _mount(
-        tester,
-        state,
-        brightness: brightness,
-        onOpenItem: opened.add,
-        onSearchTitle: searched.add,
-      );
-      await _waitFor(tester, () => _card('Matched card').evaluate().isNotEmpty);
-      await tester.tap(_card('Matched card'));
-      await tester.tap(_card('Title only'));
-      expect(opened.single.tmdbId, 501);
-      expect(opened.single.mediaType, TmdbMediaType.movie);
-      expect(searched, ['Title only']);
-      opened.clear();
-      searched.clear();
+    testWidgets(
+      'primary callbacks retain title-only items and keyboard works in $brightness',
+      (tester) async {
+        configureView(tester);
+        final opened = <TmdbItem>[];
+        final searched = <String>[];
+        await _mount(
+          tester,
+          state,
+          brightness: brightness,
+          onOpenItem: opened.add,
+          onSearchTitle: searched.add,
+        );
+        await _waitFor(
+          tester,
+          () => _card('Matched card').evaluate().isNotEmpty,
+        );
+        await tester.tap(_card('Matched card'));
+        await tester.tap(_card('Title only'));
+        expect(opened.map((item) => item.tmdbId), [501, 0]);
+        expect(opened.first.mediaType, TmdbMediaType.movie);
+        expect(opened.last.title, 'Title only');
+        expect(opened.last.identity, isNull);
+        expect(searched, isEmpty);
+        opened.clear();
+        searched.clear();
 
-      FocusManager.instance.primaryFocus?.unfocus();
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await tester.pump();
-      expect(opened.single.title, 'Matched card');
-      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.space);
-      await tester.pump();
-      expect(searched, ['Title only']);
-      expect(completion.calls, 1);
-      expect(find.byType(AiRecommendationSection), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(opened.single.title, 'Matched card');
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(opened.map((item) => item.title), [
+          'Matched card',
+          'Title only',
+        ]);
+        expect(opened.last.identity, isNull);
+        expect(searched, isEmpty);
+        expect(completion.calls, 1);
+        expect(find.byType(AiRecommendationSection), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }
