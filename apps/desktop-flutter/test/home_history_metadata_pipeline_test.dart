@@ -79,6 +79,56 @@ TmdbService metadata({bool enabled = true}) {
 }
 
 void main() {
+  test('历史已有TMDB身份时仍通过匹配回调重验', () async {
+    final history = row();
+    var matchCalls = 0;
+    var loadedTmdbId = 0;
+    final corrected = TmdbItem(
+      tmdbId: 341707,
+      mediaType: TmdbMediaType.tv,
+      title: history.vodName,
+    );
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (identity, {includeRelated = true}) async {
+        loadedTmdbId = identity.tmdbId;
+        return posterOnly;
+      },
+    );
+    await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async {
+        matchCalls++;
+        return corrected;
+      },
+    );
+    expect(matchCalls, 1);
+    expect(loadedTmdbId, 341707);
+  });
+
+  test('已知历史身份重验无候选时不再使用旧身份加载元数据', () async {
+    final history = row();
+    var loadCalls = 0;
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (identity, {includeRelated = true}) async {
+        loadCalls++;
+        return posterOnly;
+      },
+    );
+    final resolved = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async => null,
+    );
+    expect(loadCalls, 0);
+    expect(resolved, hasLength(1));
+    expect(resolved.values.single.backdrop, isNull);
+  });
+
   test('真实poster-only字段：首页和详情使用相同背景，不再排除海报兜底', () async {
     final history = row();
     final service = HomeMetaService(

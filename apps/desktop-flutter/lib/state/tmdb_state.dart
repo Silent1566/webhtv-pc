@@ -712,7 +712,6 @@ class TmdbState extends ChangeNotifier {
         );
     final withoutPlayback =
         navSource || playLines.every((line) => line.episodes.isEmpty);
-    final seededIdentity = withoutPlayback ? knownIdentity : null;
 
     // 保持「换线路时选定的线路」（`04` §3.1 ④）。
     //
@@ -769,6 +768,11 @@ class TmdbState extends ChangeNotifier {
       vodId: vod.vodId,
       sourceTitle: vod.vodName,
     );
+    // 已核验的历史身份也能用于可播放线路；普通站源声明仍沿用原有校验。
+    final verified = vod.verifiedHistoryIdentity;
+    final seededIdentity = verified != null && manualRecord != null
+        ? null
+        : verified ?? (withoutPlayback ? knownIdentity : null);
     if (manualRecord == null &&
         _matchResult is TmdbMatchHit &&
         (_matchResult as TmdbMatchHit).record.isManual) {
@@ -879,13 +883,13 @@ class TmdbState extends ChangeNotifier {
 
       await loadEpisodes(generation: generation);
       if (!_valid(generation)) return;
-      if (seededIdentity?.isTv == true) {
+      if (withoutPlayback && seededIdentity?.isTv == true) {
         await ensureAllSeasonEpisodes(
           generation: generation,
           allowAnySource: true,
         );
         if (!_valid(generation)) return;
-        if (_episodesBySeason.isEmpty) {
+        if (_episodesBySeason.isEmpty && verified == null) {
           _matchResult = null;
           notifyListeners();
           return;

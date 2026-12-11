@@ -38,15 +38,29 @@ void main() {
   late List<Uri> calls;
   Completer<http.Response>? pendingSearch;
   Completer<void>? searchStarted;
+  List<Map<String, Object?>>? tmdbSearchResults;
+  var failTmdbSearch = false;
 
   setUp(() async {
     calls = <Uri>[];
     pendingSearch = null;
     searchStarted = null;
+    tmdbSearchResults = null;
+    failTmdbSearch = false;
     tempDir = await Directory.systemTemp.createTemp('webhtv-history-identity');
     // 任何真实 HTTP 都记下来：本文件的断言核心是「零请求」。
     Future<http.Response> respond(http.Request request) async {
       calls.add(request.url);
+      if (failTmdbSearch && request.url.path.contains('/search/')) {
+        throw http.ClientException('offline', request.url);
+      }
+      if (request.url.path.contains('/search/') && tmdbSearchResults != null) {
+        return http.Response(
+          jsonEncode({'page': 1, 'results': tmdbSearchResults}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
       if (pendingSearch != null && request.url.path.contains('/search/')) {
         if (!(searchStarted?.isCompleted ?? true)) searchStarted!.complete();
         return pendingSearch!.future;
@@ -57,6 +71,7 @@ void main() {
         headers: {'content-type': 'application/json; charset=utf-8'},
       );
     }
+
     // 身份匹配走 TmdbService，不是 AppState 的站点客户端：两处都必须注入。
     final metadata = TmdbService(
       config: () => state.tmdbConfig,
@@ -117,6 +132,96 @@ void main() {
   PlaybackHistory row(String name) =>
       state.recentHistory(sourceKey: '').firstWhere((r) => r.vodName == name);
 
+  DatabaseTmdbMatchStore matches() => DatabaseTmdbMatchStore(
+    database: state.database!,
+    configId: state.tmdbConfigId,
+  );
+
+  Future<PlaybackHistory> seedResumeMatch({
+    String sourceTitle = '重紫',
+    String cachedTitle = '九重紫',
+    String cachedYear = '2023',
+    int cachedId = 900,
+    bool manual = false,
+  }) async {
+    expect(
+      await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture')),
+      isTrue,
+    );
+    state.database!.upsertHistory(
+      siteKey: siteKey,
+      vodId: vodId,
+      vodName: sourceTitle,
+      vodYear: '2023',
+      flag: '瓜子专线',
+      episodeName: '第1集',
+      episodeId: 'https://cdn/e1.m3u8',
+      positionMs: 250806,
+      durationMs: 722760,
+      updatedAt: 1000,
+      sourceKey: state.activeSourceKey,
+      tmdbId: cachedId,
+      mediaType: 'tv',
+    );
+    final item = TmdbItem(
+      tmdbId: cachedId,
+      mediaType: TmdbMediaType.tv,
+      title: cachedTitle,
+      subtitle: cachedYear,
+    );
+    if (manual) {
+      matches().putManual(
+        siteKey: siteKey,
+        vodId: vodId,
+        sourceTitles: [sourceTitle],
+        item: item,
+        matchedAt: 1,
+      );
+    } else {
+      matches().putAuto(
+        siteKey: siteKey,
+        vodId: vodId,
+        sourceTitle: sourceTitle,
+        item: item,
+        matchedAt: 1,
+      );
+    }
+    return row(sourceTitle);
+  }
+
+  for (final (title, year) in [('九重紫', '2023'), ('重紫', '2024')]) {
+    test('重验旧自动匹配 $title（$year），选择重紫（2023）并回写', () async {
+      final before = await seedResumeMatch(
+        cachedTitle: title,
+        cachedYear: year,
+      );
+      tmdbSearchResults = [
+        {
+          'id': 903,
+          'media_type': 'tv',
+          'name': '九重紫',
+          'first_air_date': '2023-01-01',
+        },
+        {
+          'id': 901,
+          'media_type': 'tv',
+          'name': '重紫',
+          'first_air_date': '2024-01-01',
+        },
+        {
+          'id': 902,
+          'media_type': 'tv',
+          'name': '重紫',
+          'first_air_date': '2023-01-01',
+        },
+      ];
+      expect((await state.historyTmdbItem(before))?.tmdbId, 902);
+      expect(calls.any((uri) => uri.path.endsWith('/search/multi')), isTrue);
+      expect(row('重紫').tmdbId, 902);
+      expect(row('重紫').positionMs, before.positionMs);
+    });
+  }
+
   test('详情页匹配过的作品：首页读到身份零请求，并把身份回写历史行', () async {
     final before = row(vodName);
     expect(before.tmdbId, 0, reason: '前置：历史行确实没有身份');
@@ -139,6 +244,60 @@ void main() {
     final after = row(vodName);
     expect(after.tmdbId, 341707, reason: '身份必须回写到历史行，下次读历史就有时它');
     expect(after.mediaType, 'tv');
+  });
+
+  test('没有完全同名候选时，选同年合格近似候选中标题最接近的', () async {
+    final before = await seedResumeMatch(sourceTitle: '云海山河故事');
+    tmdbSearchResults = [
+      {
+        'id': 901,
+        'media_type': 'tv',
+        'name': '云海山河故事外篇传奇',
+        'first_air_date': '2023-01-01',
+      },
+      {
+        'id': 902,
+        'media_type': 'tv',
+        'name': '云海山河故事外篇',
+        'first_air_date': '2023-01-01',
+      },
+    ];
+    expect((await state.historyTmdbItem(before))?.tmdbId, 902);
+  });
+
+  test('确认没有候选时，不用旧的错误自动身份加载详情', () async {
+    final before = await seedResumeMatch();
+    tmdbSearchResults = [];
+    expect(await state.historyTmdbItem(before), isNull);
+    expect(
+      matches().find(siteKey: siteKey, vodId: vodId, sourceTitle: '重紫'),
+      isNull,
+    );
+  });
+
+  test('离线不是无候选：保留已有身份和缓存', () async {
+    final before = await seedResumeMatch();
+    failTmdbSearch = true;
+    expect((await state.historyTmdbItem(before))?.tmdbId, before.tmdbId);
+    expect(
+      matches()
+          .find(siteKey: siteKey, vodId: vodId, sourceTitle: '重紫')
+          ?.identity
+          .tmdbId,
+      before.tmdbId,
+    );
+  });
+
+  test('标题、年份都吻合的自动历史缓存零请求', () async {
+    final before = await seedResumeMatch(cachedTitle: '重紫', cachedId: 902);
+    expect((await state.historyTmdbItem(before))?.tmdbId, 902);
+    expect(calls, isEmpty);
+  });
+
+  test('手动匹配即使标题和年份都不符也不重验', () async {
+    final before = await seedResumeMatch(manual: true, cachedYear: '2024');
+    expect((await state.historyTmdbItem(before))?.tmdbId, before.tmdbId);
+    expect(calls, isEmpty);
   });
 
   test('跨源同site/vod/title的历史只读自身配置匹配，不读取当前配置结论', () async {

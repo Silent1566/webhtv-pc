@@ -222,7 +222,7 @@ class HomeMetaService {
     );
   }
 
-  /// 续播保留原始历史身份，复用与追剧/详情相同的逐字段解析。
+  /// 续播优先保留历史身份；首页调用方可请求重验自动身份，再复用详情的逐字段解析。
   Future<Map<String, HomeMeta>> resolveHistory(
     Iterable<PlaybackHistory> items, {
     required Future<TmdbItem?> Function(PlaybackHistory) match,
@@ -231,6 +231,7 @@ class HomeMetaService {
     required MetaPipeline pipeline,
     ExternalMetaService? external,
     MetaIdentity? Function(PlaybackHistory)? pinned,
+    bool revalidateKnownIdentity = false,
     bool Function()? isCurrent,
     int concurrency = 2,
     Duration timeout = const Duration(seconds: 8),
@@ -247,7 +248,7 @@ class HomeMetaService {
             poster: row.vodPic,
             year: row.vodYear,
             mediaType: TmdbMediaType.parse(row.mediaType),
-            item: row.hasTmdbIdentity
+            item: !revalidateKnownIdentity && row.hasTmdbIdentity
                 ? TmdbItem(
                     tmdbId: row.tmdbId,
                     mediaType: TmdbMediaType.parse(row.mediaType)!,
