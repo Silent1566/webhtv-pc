@@ -2754,6 +2754,27 @@ class AppDatabase {
     );
   }
 
+  /// 仅删除读到的自动结论，不碰其他标题、手动绑定或新版本。
+  void removeObservedAutomaticTmdbMatch(Row row) {
+    _db.execute(
+      'DELETE FROM tmdb_matches WHERE config_id=? AND site_key=? AND vod_id=? '
+      'AND source_title=? AND scope=? AND manual=0 AND media_type=? AND tmdb_id=? '
+      'AND matched_at=? AND title=? AND subtitle IS ?;',
+      [
+        row['config_id'],
+        row['site_key'],
+        row['vod_id'],
+        row['source_title'],
+        row['scope'],
+        row['media_type'],
+        row['tmdb_id'],
+        row['matched_at'],
+        row['title'],
+        row['subtitle'],
+      ],
+    );
+  }
+
   /// 删除某条目（含全部标题键）的匹配结论。
   int removeTmdbMatches({
     required int configId,

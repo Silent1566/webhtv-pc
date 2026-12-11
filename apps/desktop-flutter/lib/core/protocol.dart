@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 
 import 'live_catchup.dart';
+import 'tmdb_identity.dart';
 import 'tmdb_source_payload.dart';
 
 // ---------------------------------------------------------------------------
@@ -986,6 +987,7 @@ class Vod {
     this.vodPlayFrom,
     this.vodPlayUrl,
     this.vodTag,
+    this.verifiedHistoryIdentity,
     Map<String, Object?> extra = const {},
   }) : extra = Map.unmodifiable(extra);
 
@@ -1029,6 +1031,9 @@ class Vod {
       (vodTag == null && isBridgeFolderVodId(vodId));
 
   final Map<String, Object?> extra;
+
+  /// 本次历史详情已核验的作品；不从站源 JSON 读取，也不写入协议或缓存。
+  final TmdbIdentity? verifiedHistoryIdentity;
 
   TmdbSourcePayload? get tmdb => TmdbSourcePayload.fromJson(extra['tmdb']);
 

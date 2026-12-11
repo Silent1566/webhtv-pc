@@ -259,6 +259,332 @@ void main() {
       expect(outcome.requestCount, 0);
     });
 
+    const historyRequest = TmdbMatchRequest(
+      siteKey: 's',
+      vodId: 'v',
+      sourceTitle: '同名剧',
+      vodYear: '2024',
+    );
+    const rejected = TmdbItem(
+      tmdbId: 1,
+      mediaType: TmdbMediaType.tv,
+      title: '同名剧',
+      subtitle: '1990',
+    );
+    const current = TmdbItem(
+      tmdbId: 2,
+      mediaType: TmdbMediaType.tv,
+      title: '同名剧',
+      subtitle: '2024',
+    );
+
+    TmdbIdentityService historyMatcher(
+      InMemoryTmdbMatchStore store,
+      _FakeClient client,
+    ) => TmdbIdentityService(
+      config: _ready,
+      service: TmdbService(config: _ready, client: client),
+      store: store,
+    );
+
+    test(
+      'history: agreeing automatic title and year make zero HTTP requests',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: current,
+            matchedAt: 1,
+          );
+        final client = _FakeClient()..route('/tv/2', {'id': 2, 'name': '同名剧'});
+        final matcher = historyMatcher(store, client);
+        final history = await matcher.match(
+          historyRequest,
+          revalidateAutomaticCache: true,
+        );
+        expect(history.item?.tmdbId, current.tmdbId);
+        expect(client.requests, isEmpty);
+        final detail = await matcher.match(historyRequest);
+        expect(detail.item?.tmdbId, current.tmdbId);
+        expect(
+          client.requests.map((uri) => uri.path),
+          contains(endsWith('/tv/2')),
+        );
+      },
+    );
+
+    test('history: confirmed miss removes the rejected fallback, not sibling aliases', () async {
+      final store = InMemoryTmdbMatchStore()
+        ..putManual(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitles: ['别名'],
+          item: const TmdbItem(
+            tmdbId: 3,
+            mediaType: TmdbMediaType.tv,
+            title: '另一部剧',
+          ),
+          matchedAt: 1,
+        )
+        ..putAuto(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitle: '同名剧',
+          item: rejected,
+          matchedAt: 2,
+        )
+        ..putAuto(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitle: '另一条线',
+          item: rejected,
+          matchedAt: 3,
+        );
+      final matcher = historyMatcher(
+        store,
+        _FakeClient()..route('/search/multi', {'results': []}),
+      );
+      expect(
+        (await matcher.match(
+          historyRequest,
+          revalidateAutomaticCache: true,
+        )).result,
+        isA<TmdbMatchMiss>(),
+      );
+      expect(store.cache.find('s', 'v')?.isManual, isTrue);
+      expect(
+        store.cache.findScoped('s', 'v', '另一条线')?.identity.tmdbId,
+        rejected.tmdbId,
+      );
+      expect(
+        (await matcher.match(historyRequest)).result,
+        isA<TmdbMatchMiss>(),
+      );
+    });
+
+    for (final hasCandidate in [false, true]) {
+      test(
+        'history: manual choice made during search wins (candidate: $hasCandidate)',
+        () async {
+          final store = InMemoryTmdbMatchStore()
+            ..putAuto(
+              siteKey: 's',
+              vodId: 'v',
+              sourceTitle: '同名剧',
+              item: rejected,
+              matchedAt: 1,
+            );
+          final client = _FakeClient()
+            ..route('/search/multi', {
+              'results': [
+                if (hasCandidate)
+                  _tvResult(id: 4, name: '同名剧', firstAirDate: '2024-01-01'),
+              ],
+            });
+          final pending = historyMatcher(
+            store,
+            client,
+          ).match(historyRequest, revalidateAutomaticCache: true);
+          store.putManual(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitles: ['同名剧'],
+            item: current,
+            matchedAt: 2,
+          );
+          final result = await pending;
+          expect(result.level, 'manual');
+          expect(result.item?.tmdbId, current.tmdbId);
+          expect(store.cache.find('s', 'v')?.isManual, isTrue);
+        },
+      );
+    }
+
+    test(
+      'history: a successful retry cannot demote a manual title alias',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: rejected,
+            matchedAt: 1,
+          );
+        final client = _FakeClient()
+          ..route('/search/multi', {
+            'results': [
+              _tvResult(
+                id: current.tmdbId,
+                name: '同名剧',
+                firstAirDate: '2024-01-01',
+              ),
+            ],
+          });
+        final pending = historyMatcher(
+          store,
+          client,
+        ).match(historyRequest, revalidateAutomaticCache: true);
+        store.putManual(
+          siteKey: 'other',
+          vodId: 'v',
+          sourceTitles: ['同名剧'],
+          item: current,
+          matchedAt: 2,
+        );
+        expect((await pending).item?.tmdbId, current.tmdbId);
+        expect(
+          store
+              .find(siteKey: 'third', vodId: 'v', sourceTitle: '同名剧')
+              ?.isManual,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'history: a miss respects a new title fallback behind the rejected scope',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: rejected,
+            matchedAt: 1,
+          );
+        final matcher = historyMatcher(
+          store,
+          _FakeClient()..route('/search/multi', {'results': []}),
+        );
+        final pending = matcher.match(
+          historyRequest,
+          revalidateAutomaticCache: true,
+        );
+        store.putManual(
+          siteKey: 'other',
+          vodId: 'v',
+          sourceTitles: ['同名剧'],
+          item: current,
+          matchedAt: 2,
+        );
+        final result = await pending;
+        expect(result.level, 'manual');
+        expect(result.item?.tmdbId, current.tmdbId);
+      },
+    );
+
+    test(
+      'history: cleanup only discards fallback versions observed before search',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: rejected,
+            matchedAt: 1,
+          );
+        final matcher = historyMatcher(
+          store,
+          _FakeClient()..route('/search/multi', {'results': []}),
+        );
+        final pending = matcher.match(
+          historyRequest,
+          revalidateAutomaticCache: true,
+        );
+        store.putAuto(
+          siteKey: 'other',
+          vodId: 'v',
+          sourceTitle: '同名剧',
+          item: rejected,
+          matchedAt: 2,
+        );
+        expect((await pending).result, isA<TmdbMatchMiss>());
+        expect(
+          store.find(siteKey: 's', vodId: 'v', sourceTitle: '同名剧')?.matchedAt,
+          2,
+        );
+      },
+    );
+
+    test(
+      'history: failed season year evidence is not a confirmed miss',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: rejected,
+            matchedAt: 1,
+          );
+        final client = _FakeClient()
+          ..route('/search/multi', {
+            'results': [
+              _tvResult(id: 1, name: '同名剧', firstAirDate: '1990-01-01'),
+            ],
+          })
+          ..route('/tv/1', 'temporarily invalid detail JSON');
+        final matcher = historyMatcher(store, client);
+        final outcome = await matcher.match(
+          const TmdbMatchRequest(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            vodRemarks: 'S02',
+            vodYear: '2024',
+          ),
+          revalidateAutomaticCache: true,
+        );
+        expect(client.requests.map((u) => u.path), contains(endsWith('/tv/1')));
+        expect(
+          store.cache.findScoped('s', 'v', '同名剧')?.identity.tmdbId,
+          rejected.tmdbId,
+        );
+        expect(
+          (outcome.result as TmdbMatchMiss).reason,
+          TmdbMissReason.networkFailure,
+        );
+      },
+    );
+
+    test(
+      'history: a refreshed automatic identity survives an older search miss',
+      () async {
+        final store = InMemoryTmdbMatchStore()
+          ..putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: '同名剧',
+            item: rejected,
+            matchedAt: 1,
+          );
+        final matcher = historyMatcher(
+          store,
+          _FakeClient()..route('/search/multi', {'results': []}),
+        );
+        final pending = matcher.match(
+          historyRequest,
+          revalidateAutomaticCache: true,
+        );
+        store.putAuto(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitle: '同名剧',
+          item: current,
+          matchedAt: 2,
+        );
+        expect((await pending).item?.tmdbId, current.tmdbId);
+        expect(
+          store.cache.findScoped('s', 'v', '同名剧')?.identity.tmdbId,
+          current.tmdbId,
+        );
+      },
+    );
+
     test('候选查询词上限为 3（§4 步骤 3）', () async {
       final client = _FakeClient()..route('/search/multi', {'results': []});
       final service = TmdbIdentityService(
