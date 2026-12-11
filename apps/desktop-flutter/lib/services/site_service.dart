@@ -10,6 +10,7 @@ import 'dart:async';
 
 import '../core/app_error.dart';
 import '../core/detail_source_merge.dart';
+import '../core/history_share_detail.dart';
 import '../core/http_api.dart';
 import '../core/parse_failover.dart';
 import '../core/parse_runtime.dart';
@@ -473,17 +474,25 @@ class SiteService {
     final entryVodIds = <String, String>{};
     final warnings = <AppError>[];
     // 顺序读取，兼容使用共享 Spider 上下文的网关；离开页面后不再发后续请求。
+    final recovered = parent is RecoveredHistoryDirectory ? parent : null;
     for (final entry in entries) {
       checkCurrent();
+      if (entry.vodId == recovered?.saved.vodId) continue;
       var added = false;
       try {
-        final items = playLinesOf(entry).isNotEmpty
+        final responses = playLinesOf(entry).isNotEmpty
             ? [entry]
             : (await _folderRequest(site, () {
                 checkCurrent();
                 return detail(site, entry.vodId, isCurrent: isCurrent);
               })).value.list;
         checkCurrent();
+        final items = recovered == null
+            ? responses
+            : responses.where(recovered.accepts);
+        if (recovered != null && items.isEmpty) {
+          throw AppError(AppErrorKind.playbackUrlMissing, '未能确认该线路属于历史中的作品');
+        }
         displayEntries.addAll(items);
         final lines = items.expand(playLinesOf).toList();
         if (lines.isEmpty) {
@@ -540,7 +549,7 @@ class SiteService {
       }
     }
     checkCurrent();
-    if (names.isEmpty) {
+    if (names.isEmpty && recovered == null) {
       throw AppError(
         AppErrorKind.playbackUrlMissing,
         '该影片的线路均未返回分集，请刷新重试或换源',

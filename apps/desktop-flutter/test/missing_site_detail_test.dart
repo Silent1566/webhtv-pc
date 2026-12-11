@@ -17,6 +17,7 @@ import 'package:webhtv_pc/services/tmdb_enrichment_service.dart';
 import 'package:webhtv_pc/services/tmdb_identity_service.dart';
 import 'package:webhtv_pc/services/tmdb_season_service.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
+import 'package:webhtv_pc/services/tmdb_stores.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/tmdb_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
@@ -34,8 +35,12 @@ const _poster = 'https://fixture.invalid/poster.jpg';
 const _deletedId = 'deleted-vod';
 
 class _State extends AppState with ExternalMetaOff {
-  _State(Directory dir, http.Client client, this.metadata)
-    : super(
+  _State(
+    Directory dir,
+    http.Client client,
+    this.metadata,
+    TmdbService tmdbService,
+  ) : super(
         paths: AppPaths.resolve(
           overrides: {
             'config': dir.path,
@@ -46,6 +51,7 @@ class _State extends AppState with ExternalMetaOff {
         ),
         log: MemoryOnlyLogService(),
         httpClient: client,
+        tmdbService: tmdbService,
       );
 
   final TmdbState metadata;
@@ -66,16 +72,24 @@ void main() {
   late _State state;
   late TmdbState metadata;
   late List<Uri> requests;
+  late List<Map<String, Object?>> searchResults;
+  late String stationTitle;
 
   setUp(() async {
     dismissAllToasts();
     dir = await Directory.systemTemp.createTemp('missing-site-detail-');
     requests = [];
+    searchResults = [];
+    stationTitle = '站点详情';
     final client = MockClient((request) async {
       requests.add(request.url);
       final path = request.url.path;
       Object body = {'results': []};
-      if (path.endsWith('/movie/550')) {
+      if (path.endsWith('/search/multi')) {
+        body = {'results': searchResults};
+      } else if (path.endsWith('/tv/902')) {
+        body = {'id': 902, 'name': '重紫', 'first_air_date': '2023-01-01'};
+      } else if (path.endsWith('/movie/550')) {
         body = {'id': 550, 'title': _title, 'overview': '保留身份的元数据'};
       } else if (path == '/station') {
         body = {
@@ -84,7 +98,7 @@ void main() {
               ? [
                   {
                     'vod_id': request.url.queryParameters['ids'],
-                    'vod_name': '站点详情',
+                    'vod_name': stationTitle,
                     'vod_play_from': '线路一',
                     'vod_play_url': '第1集\$https://fixture.invalid/ep1',
                   },
@@ -114,7 +128,7 @@ void main() {
         config: config,
       ),
     );
-    state = _State(dir, client, metadata);
+    state = _State(dir, client, metadata, service);
     await state.bootstrap();
   });
 
@@ -147,24 +161,28 @@ void main() {
 
   PlaybackHistory seedHistory({
     String site = 'deleted',
+    String? sourceKey,
+    String title = _title,
+    String year = '',
     int tmdbId = 550,
     String mediaType = 'movie',
   }) {
     state.database!.upsertHistory(
       siteKey: site,
       vodId: _deletedId,
-      vodName: _title,
+      vodName: title,
+      vodYear: year,
       vodPic: _poster,
       flag: '线路一',
       episodeName: '第1集',
       episodeId: 'https://fixture.invalid/ep1',
       positionMs: 30000,
       durationMs: 100000,
-      sourceKey: state.activeSourceKey,
+      sourceKey: sourceKey ?? state.activeSourceKey,
       tmdbId: tmdbId,
       mediaType: mediaType,
     );
-    return state.recentHistory().first;
+    return state.recentHistory(sourceKey: sourceKey).first;
   }
 
   Following seedFollowing({
@@ -202,13 +220,14 @@ void main() {
   Future<DetailPage> expectDetail(
     WidgetTester tester, {
     bool missing = true,
+    String title = _title,
   }) async {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(DetailPage), findsOneWidget);
     final page = tester.widget<DetailPage>(find.byType(DetailPage));
     expect(page.vod.vodId, missing ? isEmpty : _deletedId);
-    expect(page.vod.vodName, _title);
+    expect(page.vod.vodName, title);
     expect(page.vod.vodPic, _poster);
     expect(find.textContaining('已不在当前配置中'), findsNothing);
     expect(
@@ -548,6 +567,146 @@ void main() {
         isFalse,
         reason: 'The earlier empty-ID title must not own this missing-site fallback',
       );
+    },
+  );
+
+  for (final foreign in [false, true]) {
+    testWidgets(
+      'history details use the corrected match in the original source (foreign=$foreign)',
+      (tester) async {
+        await seedSites();
+        await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+        final active = state.activeSourceKey;
+        const other = 'local|https://fixture.invalid/other.json';
+        final configId = foreign
+            ? state.database!.saveConfig(
+                name: 'other',
+                origin: 'https://fixture.invalid/other.json',
+                sourceKey: other,
+                json: {
+                  'sites': [
+                    {
+                      'key': 'original',
+                      'name': 'original',
+                      'type': 4,
+                      'api': 'https://fixture.invalid/station',
+                    },
+                  ],
+                },
+                makeActive: false,
+              )
+            : state.tmdbConfigId;
+        stationTitle = '重紫';
+        final item = seedHistory(
+          site: 'original',
+          sourceKey: foreign ? other : active,
+          title: stationTitle,
+          year: '2023',
+          tmdbId: 900,
+          mediaType: 'tv',
+        );
+        DatabaseTmdbMatchStore(
+          database: state.database!,
+          configId: configId,
+        ).putAuto(
+          siteKey: item.siteKey,
+          vodId: item.vodId,
+          sourceTitle: item.vodName,
+          item: const TmdbItem(
+            tmdbId: 900,
+            mediaType: TmdbMediaType.tv,
+            title: '九重紫',
+          ),
+          matchedAt: 1,
+        );
+        searchResults = [
+          {
+            'id': 900,
+            'media_type': 'tv',
+            'name': '九重紫',
+            'first_air_date': '2024-01-01',
+          },
+          {
+            'id': 901,
+            'media_type': 'tv',
+            'name': '重紫',
+            'first_air_date': '2024-01-01',
+          },
+          {
+            'id': 902,
+            'media_type': 'tv',
+            'name': '重紫',
+            'first_air_date': '2023-01-01',
+          },
+        ];
+        await pumpPage(
+          tester,
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  unawaited(openHistoryDetail(context, state, item)),
+              child: const Text('查看详情'),
+            ),
+          ),
+        );
+        await tester.tap(find.text('查看详情'));
+        final page = await expectDetail(
+          tester,
+          missing: false,
+          title: stationTitle,
+        );
+        expect(page.vod.extra['tmdb_id'], 902);
+        await tester.pumpAndSettle();
+        expect(metadata.identity?.tmdbId, 902);
+        expect(metadata.detail?['name'], stationTitle);
+        expect(page.historyEpisodeId, item.episodeId);
+        expect(state.activeSourceKey, active);
+        expect(
+          state.recentHistory(sourceKey: item.sourceKey).first.tmdbId,
+          902,
+        );
+        expect(requests.any((uri) => uri.path.endsWith('/tv/900')), isFalse);
+      },
+    );
+  }
+
+  testWidgets(
+    'revalidates a stale history match before opening fallback detail',
+    (tester) async {
+      final item = seedHistory(tmdbId: 900, mediaType: 'movie');
+      expect(
+        await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture')),
+        isTrue,
+      );
+      DatabaseTmdbMatchStore(
+        database: state.database!,
+        configId: state.tmdbConfigId,
+      ).putAuto(
+        siteKey: item.siteKey,
+        vodId: item.vodId,
+        item: const TmdbItem(
+          tmdbId: 900,
+          mediaType: TmdbMediaType.movie,
+          title: '九重紫',
+        ),
+        sourceTitle: item.vodName,
+        matchedAt: 1,
+      );
+      await pumpPage(
+        tester,
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => unawaited(openHistoryDetail(context, state, item)),
+            child: const Text('查看详情'),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('查看详情'));
+      await expectDetail(tester);
+
+      expect(requests.any((uri) => uri.path.endsWith('/search/multi')), isTrue);
+      expect(requests.any((uri) => uri.path.endsWith('/movie/900')), isFalse);
     },
   );
 

@@ -104,7 +104,12 @@ Future<void> openHistoryFromOtherSource(
       // 连当前配置都没有时没有可匹配的站点；「看详情」仍按导航详情打开，
       // 与当前站点缺失时的兜底一致（起播仍只能提示，不能伪造播放源）。
       if (!wantsPlay && (state.effectiveConfig?.sites.isEmpty ?? true)) {
-        await _openMissingSiteDetail(context, state, item, entryTrace: trace);
+        await _openOriginalHistoryDetail(
+          context,
+          state,
+          item,
+          entryTrace: trace,
+        );
         return;
       }
       trace?.finish('fallback');
@@ -152,12 +157,12 @@ Future<String?> _tryOriginalSource(
     if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
       return null;
     }
-    await _openDetailFromSource(
+    await _openOriginalHistoryDetail(
       context,
       state,
       item,
-      sourceContext,
-      site,
+      sourceContext: sourceContext,
+      site: site,
       entryTrace: entryTrace,
     );
     return null;
@@ -235,59 +240,37 @@ Future<String?> _tryOriginalSource(
   }
 }
 
-/// 用原配置打开详情页：站点、线路、集入口都来自那份配置，**不**切生效配置。
-Future<void> _openDetailFromSource(
-  BuildContext context,
-  AppState state,
-  PlaybackHistory item,
-  PlaybackSourceContext sourceContext,
-  Site site, {
-  DetailEntryTrace? entryTrace,
-}) async {
-  entryTrace?.routePushed();
-  await Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => DetailPage(
-        state: state,
-        vod: Vod(vodId: item.vodId, vodName: item.vodName, vodPic: item.vodPic),
-        historyFlag: item.flag,
-        historyEpisodeId: item.episodeId,
-        resumeSeed: resumeSeedOf(item),
-        sourceContext: sourceContext,
-        sourceSiteKey: site.key,
-        entryTrace: entryTrace,
-      ),
-    ),
-  );
-}
-
-/// 原来源与当前配置都不可用：仍按导航详情打开已保存的条目。
-///
-/// 与 [openHistoryDetail] 的缺站点分支同一结果：空 `vodId` 让详情页走
-/// TMDB/换源的导航形态，绝不拿旧站点 id 去请求当前站点。
-Future<void> _openMissingSiteDetail(
+/// 使用原配置；如果原站点不存在，只带作品身份打开导航详情。
+Future<void> _openOriginalHistoryDetail(
   BuildContext context,
   AppState state,
   PlaybackHistory item, {
+  PlaybackSourceContext? sourceContext,
+  Site? site,
   DetailEntryTrace? entryTrace,
 }) async {
+  bool current() =>
+      context.mounted && ModalRoute.of(context)?.isCurrent != false;
+  final vod = await state.historyDetailVod(
+    item,
+    site: site,
+    serviceOverride: sourceContext?.service,
+    isCurrent: current,
+  );
+  if (!context.mounted || !current()) return;
+  final keepResume = site == null || vod.vodId == item.vodId;
   entryTrace?.routePushed();
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => DetailPage(
         state: state,
+        vod: vod,
+        historyFlag: keepResume ? item.flag : '',
+        historyEpisodeId: keepResume ? item.episodeId : '',
+        resumeSeed: keepResume ? resumeSeedOf(item) : null,
+        sourceContext: sourceContext,
+        sourceSiteKey: site?.key ?? '',
         entryTrace: entryTrace,
-        vod: Vod(
-          vodId: '',
-          vodName: item.vodName,
-          vodPic: item.vodPic,
-          extra: item.hasTmdbIdentity
-              ? {'tmdb_id': item.tmdbId, 'media_type': item.mediaType}
-              : const {},
-        ),
-        historyFlag: item.flag,
-        historyEpisodeId: item.episodeId,
-        resumeSeed: resumeSeedOf(item),
       ),
     ),
   );

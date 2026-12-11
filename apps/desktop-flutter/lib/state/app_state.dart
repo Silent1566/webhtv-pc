@@ -91,6 +91,7 @@ import '../services/sniff_runtime.dart';
 import '../core/history_aggregation.dart';
 import '../core/history_grouping.dart';
 import '../core/history_scope.dart';
+import '../core/history_share_detail.dart';
 import '../core/history_view.dart';
 import '../core/history_cross_site.dart';
 import '../core/live_settings.dart';
@@ -109,6 +110,7 @@ import '../core/parse_failover.dart';
 import '../core/player_options.dart';
 import '../core/edited_hls_timeline.dart';
 import '../core/player_tracks.dart';
+import '../core/pan_check.dart';
 import '../core/protocol.dart';
 import '../core/proxy_policy.dart';
 import '../core/realtime_sync.dart';
@@ -424,6 +426,28 @@ final class EpisodePreload {
   PlaybackDecision? _decision;
   int _startMs = 0;
   int _durationMs = 0;
+}
+
+/// 在这一次打开详情时复用刚核验的站源响应，避免再次请求分享链接。
+class _CheckedHistoryShare extends Vod {
+  _CheckedHistoryShare(Vod saved, this.expected, this._response)
+    : super(
+        vodId: saved.vodId,
+        vodName: saved.vodName,
+        vodPic: saved.vodPic,
+        vodYear: saved.vodYear,
+        verifiedHistoryIdentity: expected.identity,
+        extra: saved.extra,
+      );
+
+  final TmdbItem expected;
+  SiteCallResult<SiteResult>? _response;
+
+  SiteCallResult<SiteResult>? takeResponse() {
+    final first = _response;
+    _response = null;
+    return first;
+  }
 }
 
 class AppState extends ChangeNotifier
@@ -5225,27 +5249,146 @@ class AppState extends ChangeNotifier
 
   /// 仅解析一条历史行的 TMDB 身份，不切换站点或当前详情的 TMDB 状态。
   ///
-  /// 先读**已落盘的匹配结论**：详情页（`state/tmdb_state.dart`）早就匹配过的
-  /// 作品在这里零请求，也不会再触发分季变体探测；只有从未匹配过才按片名走一次
-  /// [TmdbIdentityService.match]。两种命中都回写历史行（[rememberHistoryIdentity]），
-  /// 于是下一次读历史（首页取图、历史页聚合）直接就有身份，不必再匹配。
+  /// 先读**已落盘的匹配结论**：手动匹配和标题、年份证据一致的自动匹配零搜索请求；
+  /// 自动匹配证据较弱时交给 [TmdbIdentityService.match] 重验。命中后回写历史行
+  /// （[rememberHistoryIdentity]），让下一次读历史直接复用更新后的身份。
   ///
   /// 匹配不到返回 `null`，调用方保留站点海报，不编造元数据。
   Future<TmdbItem?> historyTmdbItem(
     PlaybackHistory row, {
     bool Function()? isCurrent,
+  }) => _resolveHistoryTmdbItem(row, isCurrent: isCurrent);
+
+  /// 按历史记录自己的来源核对身份，保留用户点中的站源条目和年份。
+  Future<Vod> historyDetailVod(
+    PlaybackHistory row, {
+    required Site? site,
+    SiteService? serviceOverride,
+    required bool Function() isCurrent,
   }) async {
+    final item = await _resolveHistoryTmdbItem(
+      row,
+      forDetail: true,
+      isCurrent: isCurrent,
+    );
+    final saved = Vod(
+      vodId: site == null ? '' : row.vodId,
+      vodName: row.vodName,
+      vodPic: row.vodPic,
+      vodYear: row.vodYear,
+      extra: item == null
+          ? const {}
+          : {'tmdb_id': item.tmdbId, 'media_type': item.mediaType.wireName},
+    );
+    if (item == null ||
+        site == null ||
+        site.type != SiteType.jsonApiBase64Ext ||
+        !(row.vodId.startsWith('https://') ||
+            row.vodId.startsWith('http://')) ||
+        parsePanShareLink(row.vodId).isUnknown) {
+      return saved;
+    }
+    return _checkHistoryShare(
+      saved,
+      item,
+      site,
+      serviceOverride ?? _siteService,
+      isCurrent,
+    );
+  }
+
+  Future<Vod> _checkHistoryShare(
+    Vod saved,
+    TmdbItem expected,
+    Site site,
+    SiteService? service,
+    bool Function() isCurrent,
+  ) async {
+    final fallback = Vod(
+      vodId: '',
+      vodName: saved.vodName,
+      vodPic: saved.vodPic,
+      vodYear: saved.vodYear,
+      verifiedHistoryIdentity: expected.identity,
+      extra: saved.extra,
+    );
+    bool live() => !_disposed && isCurrent();
+    if (service == null || !live()) return fallback;
+    try {
+      final response = await service.detail(site, saved.vodId, isCurrent: live);
+      if (!live()) return fallback;
+      if (response.value.list.length == 1 &&
+          historyShareMatchesWork(
+            response.value.list.single,
+            saved,
+            expected,
+          )) {
+        return _CheckedHistoryShare(saved, expected, response);
+      }
+      if (site.searchable) {
+        // 共享搜索缓存按 siteKey 标记，不足以区分两个配置里的同名站点。
+        final title = expected.title.trim().isEmpty
+            ? saved.vodName
+            : expected.title;
+        final result = await service.search(
+          site,
+          keyword: cleanTitle(title),
+          cache: false,
+        );
+        if (!live()) return fallback;
+        final directory = historyShareDirectory(
+          result.value.list,
+          saved,
+          expected,
+        );
+        if (directory != null) {
+          log.info(
+            'event=history_share_detail target=work_directory tmdbId=${expected.tmdbId}',
+            scope: 'history',
+          );
+          return RecoveredHistoryDirectory(directory, saved, expected);
+        }
+      }
+    } catch (_) {
+      // 不能核实的分享链接不能拼到已确认的作品上，仍保留作品的换源入口。
+    }
+    if (live()) {
+      log.info(
+        'event=history_share_detail target=metadata_only tmdbId=${expected.tmdbId}',
+        scope: 'history',
+      );
+    }
+    return fallback;
+  }
+
+  Future<TmdbItem?> _resolveHistoryTmdbItem(
+    PlaybackHistory row, {
+    bool forDetail = false,
+    bool Function()? isCurrent,
+  }) async {
+    if (_disposed || !(isCurrent?.call() ?? true) || row.vodId.trim().isEmpty) {
+      return null;
+    }
+    TmdbItem? savedItem() => row.hasTmdbIdentity
+        ? TmdbItem(
+            tmdbId: row.tmdbId,
+            mediaType: TmdbMediaType.parse(row.mediaType)!,
+            title: row.vodName,
+          )
+        : null;
     final database = _database;
-    if (database == null || row.vodId.trim().isEmpty) return null;
+    if (database == null) return savedItem();
+    PlaybackHistory? latestRow() => database.findHistory(
+      siteKey: row.siteKey,
+      vodId: row.vodId,
+      sourceKey: row.sourceKey,
+      flag: row.flag,
+      episodeId: row.episodeId,
+    );
+    if (forDetail) row = latestRow() ?? row;
     bool current() {
       if (_disposed || !(isCurrent?.call() ?? true)) return false;
-      final latest = database.findHistory(
-        siteKey: row.siteKey,
-        vodId: row.vodId,
-        sourceKey: row.sourceKey,
-        flag: row.flag,
-        episodeId: row.episodeId,
-      );
+      final latest = latestRow();
       // UI尚未重建时generation可能没变，数据库中的新身份仍必须优先。
       return latest == null ||
           (latest.tmdbId == row.tmdbId && latest.mediaType == row.mediaType);
@@ -5269,6 +5412,7 @@ class AppState extends ChangeNotifier
             .firstOrNull
             ?.name ??
         '';
+    final mediaType = TmdbMediaType.parse(row.mediaType);
     TmdbItem? item;
     try {
       item = store
@@ -5281,29 +5425,39 @@ class AppState extends ChangeNotifier
     } catch (_) {
       // 读匹配表失败时仍可按标题解析。
     }
-    if (item == null) {
-      try {
-        final outcome =
-            await TmdbIdentityService(
-              config: () => tmdbConfig,
-              service: _tmdbService,
-              store: store,
-            ).match(
-              TmdbMatchRequest(
-                siteKey: row.siteKey,
-                vodId: row.vodId,
-                sourceTitle: row.vodName,
-                siteName: siteName,
-                vodName: row.vodName,
-                vodYear: row.vodYear,
-                expectedMediaType: TmdbMediaType.parse(row.mediaType),
-              ),
-              isCurrent: current,
-            );
-        item = outcome.item;
-      } catch (_) {
+    item ??= savedItem();
+    // 首次匹配留给详情页自身的加载链，不阻塞打开没有旧匹配的记录。
+    if (forDetail && item == null) return null;
+    try {
+      final outcome =
+          await TmdbIdentityService(
+            config: () => tmdbConfig,
+            service: _tmdbService,
+            store: store,
+          ).match(
+            TmdbMatchRequest(
+              siteKey: row.siteKey,
+              vodId: row.vodId,
+              sourceTitle: row.vodName,
+              siteName: siteName,
+              vodName: row.vodName,
+              vodYear: row.vodYear,
+              expectedMediaType: mediaType,
+            ),
+            isCurrent: current,
+            revalidateAutomaticCache: true,
+          );
+      final result = outcome.result;
+      if (result is TmdbMatchMiss &&
+          (result.reason == TmdbMissReason.noCandidates ||
+              result.reason == TmdbMissReason.ambiguous)) {
         return null;
       }
+      item = outcome.item ?? item;
+    } on TmdbCancelledException {
+      return null;
+    } catch (_) {
+      // 服务暂不可用时，保留历史或匹配表中的身份。
     }
     if (item == null || !current()) return null;
     rememberHistoryIdentity(
@@ -8589,40 +8743,46 @@ class AppState extends ChangeNotifier
       trace.mark('source_start');
       // 已知 atvp_detail 桥接协议先取资源，再逐个取分享链分集。
       // 在服务层合并成普通详情后，一次交给标准线路 UI 和 TMDB。
-      final outcome = vod.isFolder
-          ? await service.folderDetail(
-              site,
-              vod,
-              isCurrent: () => !_disposed && runId == _detailRunId,
-              onProgress: (partial) {
-                if (_disposed || runId != _detailRunId) return;
-                final source = partial.list.first;
-                final effective = mergeSourceDetailDisplay(
-                  detail: source,
-                  listing: vod,
-                  nameOverride: pushNameOverride,
-                );
-                _detailResult = partial.copyWith(list: [effective]);
-                _selectedVod = effective;
-                trace.mark('first_lines');
-                _notifyIfAlive();
-              },
-            )
-          : await service.detail(
-              site,
-              vod.vodId,
-              // 详情请求自带 ids：上游漏填 vod_id/vod_name 时用它兜底，
-              // 否则整条被丢弃、详情页报「列表条目缺少 vod_id/vod_name」。
-              identity: VodIdentityHint(vodId: vod.vodId, vodName: vod.vodName),
-              // 运行时解析不计入 callMs，站点调用计入；分开记录才能定位等待。
-              onStage: (stage) => trace.mark(
-                stage,
-                fields: stage == 'runtime_preflight_start'
-                    ? 'preparedBefore=${service.router.preparedAvailability(site) != null}'
-                    : '',
-              ),
-              isCurrent: () => !_disposed && runId == _detailRunId,
-            );
+      final checked = vod is _CheckedHistoryShare ? vod.takeResponse() : null;
+      final outcome =
+          checked ??
+          (vod.isFolder
+              ? await service.folderDetail(
+                  site,
+                  vod,
+                  isCurrent: () => !_disposed && runId == _detailRunId,
+                  onProgress: (partial) {
+                    if (_disposed || runId != _detailRunId) return;
+                    final source = partial.list.first;
+                    final effective = mergeSourceDetailDisplay(
+                      detail: source,
+                      listing: vod,
+                      nameOverride: pushNameOverride,
+                    );
+                    _detailResult = partial.copyWith(list: [effective]);
+                    _selectedVod = effective;
+                    trace.mark('first_lines');
+                    _notifyIfAlive();
+                  },
+                )
+              : await service.detail(
+                  site,
+                  vod.vodId,
+                  // 详情请求自带 ids：上游漏填 vod_id/vod_name 时用它兜底，
+                  // 否则整条被丢弃、详情页报「列表条目缺少 vod_id/vod_name」。
+                  identity: VodIdentityHint(
+                    vodId: vod.vodId,
+                    vodName: vod.vodName,
+                  ),
+                  // 运行时解析不计入 callMs，站点调用计入；分开记录才能定位等待。
+                  onStage: (stage) => trace.mark(
+                    stage,
+                    fields: stage == 'runtime_preflight_start'
+                        ? 'preparedBefore=${service.router.preparedAvailability(site) != null}'
+                        : '',
+                  ),
+                  isCurrent: () => !_disposed && runId == _detailRunId,
+                ));
       if (runId != _detailRunId) {
         // 已被更新的请求（或已离开详情页）取代：结果直接丢弃，不写回状态。
         log.debug(
@@ -8635,6 +8795,18 @@ class AppState extends ChangeNotifier
         'source_return',
         fields: 'callMs=${outcome.latency.inMilliseconds}',
       );
+      if (vod is _CheckedHistoryShare &&
+          (outcome.value.list.length != 1 ||
+              !historyShareMatchesWork(
+                outcome.value.list.single,
+                vod,
+                vod.expected,
+              ))) {
+        throw AppError(
+          AppErrorKind.playbackUrlMissing,
+          '分享链接已指向其他作品，请重新打开历史详情或换源',
+        );
+      }
       final returnedDetail = outcome.value.list.firstOrNull;
       final effective = returnedDetail == null
           ? vod

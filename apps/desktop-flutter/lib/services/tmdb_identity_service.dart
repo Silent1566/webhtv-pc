@@ -54,6 +54,14 @@ abstract interface class TmdbMatchStore {
     required int matchedAt,
   });
 
+  /// 搜索前记下请求可读的自动证据；调用返回的函数只会删除未变的记录。
+  void Function() prepareAutomaticDiscard({
+    required String siteKey,
+    required String vodId,
+    required String sourceTitle,
+    required bool Function(TmdbMatchRecord) rejects,
+  });
+
   /// 删除条目的全部键。
   void remove({required String siteKey, required String vodId});
 }
@@ -103,6 +111,14 @@ class InMemoryTmdbMatchStore implements TmdbMatchStore {
     item,
     matchedAt: matchedAt,
   );
+
+  @override
+  void Function() prepareAutomaticDiscard({
+    required String siteKey,
+    required String vodId,
+    required String sourceTitle,
+    required bool Function(TmdbMatchRecord) rejects,
+  }) => _cache.prepareAutomaticDiscard(siteKey, vodId, sourceTitle, rejects);
 
   @override
   void remove({required String siteKey, required String vodId}) =>
@@ -213,6 +229,7 @@ class TmdbIdentityService {
   Future<TmdbMatchOutcome> match(
     TmdbMatchRequest request, {
     bool Function()? isCurrent,
+    bool revalidateAutomaticCache = false,
   }) async {
     bool live() => isCurrent?.call() ?? true;
     final config = _config();
@@ -230,15 +247,34 @@ class TmdbIdentityService {
     }
 
     // 步骤 1：缓存查询
-    final cached = _store.find(
+    TmdbMatchRecord? readCache() => _store.find(
       siteKey: request.siteKey,
       vodId: request.vodId,
       sourceTitle: request.sourceTitle,
     );
-    if (cached != null) {
-      // 缓存命中同样要校验分季变体防护（`01` §4 步骤 1）
-      if (!cached.isManual &&
-          await _isUnwantedSplitVariant(cached.toItem(), request.matchSourceText)) {
+    final cached = readCache();
+    final revalidate =
+        cached != null &&
+        revalidateAutomaticCache &&
+        !cached.isManual &&
+        _automaticCacheNeedsRevalidation(cached, request);
+    final discardRejected = revalidate
+        ? _store.prepareAutomaticDiscard(
+            siteKey: request.siteKey,
+            vodId: request.vodId,
+            sourceTitle: request.sourceTitle,
+            rejects: (record) =>
+                record.sameIdentity(cached) &&
+                _automaticCacheNeedsRevalidation(record, request),
+          )
+        : null;
+    if (cached != null && !revalidate) {
+      if (!revalidateAutomaticCache &&
+          !cached.isManual &&
+          await _isUnwantedSplitVariant(
+            cached.toItem(),
+            request.matchSourceText,
+          )) {
         if (!live()) throw const TmdbCancelledException();
         _store.remove(siteKey: request.siteKey, vodId: request.vodId);
       } else {
@@ -254,8 +290,18 @@ class TmdbIdentityService {
     final queries = _candidateQueries(request);
 
     var requests = 0;
+    var searchFailed = false;
     // 记录最后一次可恢复错误，用于区分「无候选」与「网络失败」（`01` §8）。
     AppError? lastError;
+
+    void incompleteEvidence(Object error) {
+      if (error is AppError) {
+        if (error.kind == AppErrorKind.tmdbNotConfigured) throw error;
+        lastError = error;
+      } else {
+        searchFailed = true;
+      }
+    }
 
     /// 单次搜索：计数 + 可恢复错误返回 `null`（鉴权失败与取消向上传播）。
     Future<List<TmdbItem>?> search(String query) async {
@@ -269,20 +315,67 @@ class TmdbIdentityService {
         rethrow;
       } on TmdbCancelledException {
         rethrow;
-      } on AppError catch (error) {
-        // 未配置/站点禁用之外的可恢复错误 → 记录后继续尝试下一个查询词
-        if (error.kind == AppErrorKind.tmdbNotConfigured) rethrow;
-        lastError = error;
-        return null;
-      } catch (_) {
+      } catch (error) {
+        incompleteEvidence(error);
         return null;
       }
+    }
+
+    Future<({TmdbItem item, String level})?> choose(
+      List<TmdbItem> items,
+      String keyword, {
+      int? yearOverride,
+    }) async {
+      final year =
+          yearOverride ??
+          sourceYear(
+            vodYear: request.vodYear,
+            sourceTitle: request.sourceTitle,
+            keyword: keyword,
+          );
+      final groups = revalidateAutomaticCache && items.length > 1
+          ? _historyCandidateGroups(items, request.sourceTitle, year, config)
+          : [items];
+      for (final group in groups) {
+        final picked = await _chooseBest(
+          group,
+          keyword,
+          request,
+          year,
+          onSeasonError: revalidateAutomaticCache ? incompleteEvidence : null,
+        );
+        if (picked != null) return picked;
+      }
+      return null;
+    }
+
+    TmdbMatchOutcome cacheHit(TmdbMatchRecord record) => TmdbMatchOutcome(
+      result: TmdbMatchHit(record),
+      level: record.isManual ? 'manual' : 'cache',
+      queryCount: queries.length,
+      requestCount: requests,
+    );
+
+    // 搜索期间可能有手动绑定或更新的自动证据；旧请求不能覆盖它或返回旧结论。
+    TmdbMatchOutcome? interveningHit() {
+      if (!revalidateAutomaticCache) return null;
+      final latest = readCache();
+      if (latest == null) return null;
+      final unchanged =
+          !latest.isManual &&
+          latest.sameIdentity(cached) &&
+          latest.matchedAt == cached?.matchedAt &&
+          latest.title == cached?.title &&
+          latest.subtitle == cached?.subtitle;
+      return unchanged ? null : cacheHit(latest);
     }
 
     /// 命中即落盘并返回（步骤 6，不覆盖手动）。
     TmdbMatchOutcome hitOf(({TmdbItem item, String level}) picked) {
       // 失效请求不得落盘：否则下一轮读历史会捡起这条陈旧身份并回写。
       if (!live()) throw const TmdbCancelledException();
+      final newer = interveningHit();
+      if (newer != null) return newer;
       _store.putAuto(
         siteKey: request.siteKey,
         vodId: request.vodId,
@@ -319,7 +412,7 @@ class TmdbIdentityService {
       if (filtered.isEmpty) continue;
 
       // 步骤 5：三级选择
-      final picked = await _chooseBest(filtered, candidate.query, request);
+      final picked = await choose(filtered, candidate.query);
       if (picked == null) continue;
       return hitOf(picked);
     }
@@ -354,10 +447,9 @@ class TmdbIdentityService {
         request.expectedMediaType,
       );
       if (filtered.isNotEmpty) {
-        final picked = await _chooseBest(
+        final picked = await choose(
           filtered,
           split.query,
-          request,
           yearOverride: split.year,
         );
         if (picked != null) {
@@ -368,12 +460,27 @@ class TmdbIdentityService {
 
     // 全部失败 → 区分「网络失败」与「无候选」（`01` §8）
     final recoverable = lastError;
+    final noCandidates = !searchFailed && recoverable == null;
+    if (revalidateAutomaticCache && !live()) {
+      throw const TmdbCancelledException();
+    }
+    final newer = interveningHit();
+    if (newer != null) return newer;
+    if (discardRejected != null && noCandidates && requests > 0) {
+      discardRejected();
+      final fallback = readCache();
+      if (fallback != null &&
+          (fallback.isManual ||
+              !_automaticCacheNeedsRevalidation(fallback, request))) {
+        return cacheHit(fallback);
+      }
+    }
     return TmdbMatchOutcome(
-      result: recoverable == null
+      result: noCandidates
           ? const TmdbMatchMiss(TmdbMissReason.noCandidates)
           : TmdbMatchMiss(
               TmdbMissReason.networkFailure,
-              detail: recoverable.detail,
+              detail: recoverable?.detail ?? 'TMDB title search failed',
             ),
       queryCount: queries.length,
       requestCount: requests,
@@ -479,14 +586,59 @@ class TmdbIdentityService {
     }
   }
 
+  bool _automaticCacheNeedsRevalidation(
+    TmdbMatchRecord cached,
+    TmdbMatchRequest request,
+  ) {
+    final item = cached.toItem();
+    if (request.expectedMediaType != null &&
+        request.expectedMediaType != item.mediaType) {
+      return true;
+    }
+    final sourceYearValue = sourceYear(
+      vodYear: request.vodYear,
+      sourceTitle: request.sourceTitle,
+      keyword: request.searchKeyword ?? request.sourceTitle,
+    );
+    final titleScore = titleSimilarityScore(
+      item.title,
+      request.sourceTitle,
+      titleYear: item.year,
+    );
+    if (titleScore < 1000) return true;
+    if (sourceYearValue <= 0) return false;
+    return item.year != sourceYearValue;
+  }
+
+  /// 先比源标题相似度，再比年份距离；同一档内仍用原有的分季与三级选择规则。
+  Iterable<List<TmdbItem>> _historyCandidateGroups(
+    List<TmdbItem> items,
+    String title,
+    int year,
+    TmdbConfig config,
+  ) {
+    final ordered = List.of(items);
+    _sortSearchResults(ordered, title, config, sourceYearOverride: year);
+    final groups = <(int, int), List<TmdbItem>>{};
+    for (final item in ordered) {
+      final rank = (
+        titleSimilarityScore(item.title, title, titleYear: item.year),
+        yearDistance(item.year, year),
+      );
+      (groups[rank] ??= []).add(item);
+    }
+    return groups.values;
+  }
+
   /// 搜索列表排序（`01` §5.6）。
   void _sortSearchResults(
     List<TmdbItem> items,
     String keyword,
-    TmdbConfig config,
-  ) {
+    TmdbConfig config, {
+    int? sourceYearOverride,
+  }) {
     if (items.length < 2) return;
-    final sourceYearValue = firstYear(keyword);
+    final sourceYearValue = sourceYearOverride ?? firstYear(keyword);
     final preferredLanguage = preferredLanguageOf(config.language);
     final preferredCountry = preferredCountryOf(config.language);
     items.sort((a, b) {
@@ -602,24 +754,25 @@ class TmdbIdentityService {
 
   /// 三级选择（`01` §5.3）。
   ///
-  /// [yearOverride] 供年份拆分重试用：重试查询已不含年份，必须用拆分出的年份
+  /// [sourceYearValue] 包含年份拆分重试的覆盖值：重试查询已不含年份，必须用拆分出的年份
   /// 做年份裁决（上游把 `split.year` 作为 `sourceYear` 传入 `chooseTmdbMatch`）。
   Future<({TmdbItem item, String level})?> _chooseBest(
     List<TmdbItem> items,
     String keyword,
-    TmdbMatchRequest request, {
-    int? yearOverride,
+    TmdbMatchRequest request,
+    int sourceYearValue, {
+    void Function(Object)? onSeasonError,
   }) async {
     final config = _config();
-    final sourceYearValue = yearOverride ??
-        sourceYear(
-          vodYear: request.vodYear,
-          sourceTitle: request.sourceTitle,
-          keyword: keyword,
-        );
     final matchText = request.matchSourceText;
 
-    final strict = await _chooseStrict(items, keyword, matchText, sourceYearValue);
+    final strict = await _chooseStrict(
+      items,
+      keyword,
+      matchText,
+      sourceYearValue,
+      onSeasonError: onSeasonError,
+    );
     if (strict != null) return (item: strict, level: 'strict');
 
     final contained = await _chooseContainedYear(
@@ -647,8 +800,9 @@ class TmdbIdentityService {
     List<TmdbItem> items,
     String keyword,
     String matchText,
-    int sourceYearValue,
-  ) async {
+    int sourceYearValue, {
+    void Function(Object)? onSeasonError,
+  }) async {
     final normalized = normalizeTitle(keyword);
     final season = sourceSeasonNumber(matchText);
     final matches = <TmdbItem>[];
@@ -663,7 +817,12 @@ class TmdbIdentityService {
         matches.add(item);
         continue;
       }
-      if (await _seasonYearMatches(item, season, sourceYearValue)) {
+      if (await _seasonYearMatches(
+        item,
+        season,
+        sourceYearValue,
+        onSeasonError,
+      )) {
         matches.add(item);
       }
     }
@@ -812,6 +971,7 @@ class TmdbIdentityService {
     TmdbItem item,
     int seasonNumber,
     int sourceYearValue,
+    void Function(Object)? onError,
   ) async {
     if (item.mediaType != TmdbMediaType.tv ||
         seasonNumber <= 0 ||
@@ -834,7 +994,8 @@ class TmdbIdentityService {
       rethrow;
     } on TmdbCancelledException {
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      onError?.call(error);
       return false;
     }
   }

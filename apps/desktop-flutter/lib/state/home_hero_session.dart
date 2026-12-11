@@ -877,6 +877,7 @@ class HomeHeroSession extends ChangeNotifier {
       row.mediaType,
       _state.tmdbConfigRevision,
       row.vodName,
+      row.vodYear,
     ]);
     return _heroMatches.putIfAbsent(key, () async {
       if (row.siteKey == pushSiteKey) {
@@ -924,6 +925,7 @@ class HomeHeroSession extends ChangeNotifier {
             '',
         external: external,
         pinned: (entry) => overrides.of(entry.vodId),
+        revalidateKnownIdentity: state.database != null,
         isCurrent: current,
       );
     } else if (item.following case final row?) {
@@ -1028,6 +1030,7 @@ class HomeHeroSession extends ChangeNotifier {
             pipeline: pipeline,
             external: enabled ? state.externalMetaService : null,
             pinned: (row) => overrides.of(row.vodId),
+            revalidateKnownIdentity: state.database != null,
             isCurrent: current,
           );
       if (!completed.isCompleted) completed.complete();
