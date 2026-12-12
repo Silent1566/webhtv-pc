@@ -59,6 +59,98 @@ enum CalendarSource {
   final String label;
 }
 
+/// 追剧日历顶栏的数据源切换（对齐安卓 `FollowingCalendarPolicy.CalendarSource`）。
+enum CalendarFeedSource {
+  following('我的追更'),
+  tmdb('TMDB'),
+  bangumi('Bangumi'),
+  trakt('Trakt'),
+  all('全部源');
+
+  const CalendarFeedSource(this.label);
+
+  final String label;
+
+  bool get includesFollowing => this == following || this == all;
+  bool get includesTmdb => this == tmdb || this == all;
+  bool get includesBangumi => this == bangumi || this == all;
+  bool get includesTrakt => this == trakt || this == all;
+  bool get hasDiscovery => this != following;
+
+  static CalendarFeedSource fromName(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    for (final candidate in values) {
+      if (candidate.name == normalized) return candidate;
+    }
+    return CalendarFeedSource.following;
+  }
+}
+
+/// 公开排期发现数据源提供方（对齐安卓 `FollowingCalendarPolicy.Provider`）。
+enum CalendarDiscoveryProvider {
+  tmdb('TMDB'),
+  bangumi('Bangumi'),
+  trakt('Trakt');
+
+  const CalendarDiscoveryProvider(this.label);
+
+  final String label;
+}
+
+/// 公开排期发现条目（TMDB 公开排期 / Bangumi 每日放送 / Trakt 排期）。
+class CalendarDiscoveryEntry {
+  CalendarDiscoveryEntry({
+    required String identityKey,
+    required String title,
+    this.poster = '',
+    this.subtitle = '',
+    this.seasonNumber = 0,
+    this.episodeNumber = 0,
+    required DateTime date,
+    required this.provider,
+    this.weekly = false,
+    String searchKeyword = '',
+    this.originalTitle = '',
+    this.overview = '',
+    this.year = '',
+    this.tmdbId,
+  }) : identityKey = identityKey.trim(),
+       title = title.trim(),
+       date = DateTime(date.year, date.month, date.day),
+       searchKeyword = searchKeyword.trim().isNotEmpty
+           ? searchKeyword.trim()
+           : title.trim();
+
+  final String identityKey;
+  final String title;
+  final String poster;
+
+  /// 副标题：TMDB / Bangumi 为评分（如 `★ 8.4`），Trakt 为单集标题。
+  final String subtitle;
+
+  /// 季号（1 基；未知或每周放送为 0）。
+  final int seasonNumber;
+
+  /// 集号（1 基；未知或每周放送为 0）。
+  final int episodeNumber;
+
+  /// 本地自然日 0:00。
+  final DateTime date;
+
+  final CalendarDiscoveryProvider provider;
+
+  /// 是否为每周放送索引（如 Bangumi 每日放送，不伪造集号）。
+  final bool weekly;
+
+  final String searchKeyword;
+  final String originalTitle;
+  final String overview;
+  final String year;
+
+  /// 关联的 TMDB TV ID（已知时用于站内搜索提示与去重）。
+  final int? tmdbId;
+}
+
 /// 一种「真实播出时间」的输入（由调用方从 TMDB 等来源查到后传入）。
 class FollowingAirTime {
   const FollowingAirTime({
@@ -121,6 +213,14 @@ class CalendarEntry {
     this.episodeTitle = '',
     this.aired = true,
     this.airingThroughEpisode = 0,
+    this.discovery = false,
+    this.discoveryProvider,
+    this.weekly = false,
+    this.searchKeyword = '',
+    this.originalTitle = '',
+    this.overview = '',
+    this.year = '',
+    this.tmdbId,
   });
 
   final String seriesKey;
@@ -162,6 +262,31 @@ class CalendarEntry {
   /// 该剧该季 TMDB 排期的最大集号（`0` 表示未知）；用于「TMDB 排期至 E14」。
   final int airingThroughEpisode;
 
+  /// 是否来自公开排期发现源（TMDB 公开 / Bangumi / Trakt），而非本地追更。
+  final bool discovery;
+
+  /// 公开排期发现来源；本地追更条目为 null。
+  final CalendarDiscoveryProvider? discoveryProvider;
+
+  /// Bangumi 等每周放送条目：不伪造季集号。
+  final bool weekly;
+
+  /// 点击发现条目跳转站内搜索的关键词。
+  final String searchKeyword;
+
+  /// 原名 / 简介 / 年份（响应内已有字段，零额外请求支撑详情弹窗）。
+  final String originalTitle;
+  final String overview;
+  final String year;
+
+  /// 发现条目已知的 TMDB TV ID。
+  final int? tmdbId;
+
+  bool get isDiscovery => discovery;
+
+  String get effectiveSearchKeyword =>
+      searchKeyword.trim().isNotEmpty ? searchKeyword.trim() : vodName;
+
   /// 这一集已播出（集号未知不算）。
   bool get episodeAired => episode >= 1 && aired;
 
@@ -191,7 +316,8 @@ class CalendarEntry {
   int get episodeEnd => episode;
 
   /// `followingIdentityKey` 格式的身份键。
-  String get identityKey => followingIdentityKey(seriesKey, season);
+  String get identityKey =>
+      discovery ? seriesKey : followingIdentityKey(seriesKey, season);
 
   /// 本条包含的集数：集号已知为 1，未知为 0。
   int get episodeCount => episode >= 1 ? 1 : 0;
@@ -217,10 +343,26 @@ class CalendarEntry {
 
   /// 紧凑集号 `S01E23`（季、集各补到两位）；集号未知时只给季 `S01`。
   String get code {
+    if (discovery) {
+      if (episode >= 1) {
+        final seasonCode = 'S${math.max(0, season).toString().padLeft(2, '0')}';
+        return '${seasonCode}E${episode.toString().padLeft(2, '0')}';
+      }
+      if (weekly) return '每周放送';
+      return '';
+    }
     final seasonCode =
         'S${(math.max(0, season) + 1).toString().padLeft(2, '0')}';
     if (episode < 1) return seasonCode;
     return '${seasonCode}E${episode.toString().padLeft(2, '0')}';
+  }
+
+  /// 卡片 widget key 后缀：保证发现条目（可能无集号）同样唯一。
+  String get cardKeySuffix {
+    final label = code;
+    if (label.isNotEmpty) return label;
+    final provider = discoveryProvider?.name ?? 'item';
+    return '$provider-s$season-e$episode';
   }
 
   /// 集号展示文案，规则见 [followingCalendarEpisodeLabel]。
@@ -340,6 +482,22 @@ DateTime followingCalendarDateOf(int epochMs) {
   return DateTime(time.year, time.month, time.day);
 }
 
+final RegExp _calendarIsoDatePattern = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
+
+/// 严格校验 `YYYY-MM-DD` 并转为本地自然日 0:00；非法日期（如 2 月 30 日）返回 null。
+DateTime? followingCalendarParseIsoDate(String? raw) {
+  final text = raw?.trim() ?? '';
+  if (text.isEmpty) return null;
+  final match = _calendarIsoDatePattern.firstMatch(text);
+  if (match == null) return null;
+  final year = int.parse(match.group(1)!);
+  final month = int.parse(match.group(2)!);
+  final day = int.parse(match.group(3)!);
+  final date = DateTime(year, month, day);
+  if (date.year != year || date.month != month || date.day != day) return null;
+  return date;
+}
+
 /// 集号区间文案。
 ///
 /// - 单集（`start == end`）：`S1E16 · 共 1 集`
@@ -454,6 +612,9 @@ Map<DateTime, List<CalendarEntry>> followingCalendarByDay({
   required int nowMs,
   List<FollowingAirTime> airTimes = const [],
   Map<String, int> officialTotalEpisodes = const {},
+  List<CalendarDiscoveryEntry> discoveryEntries = const [],
+  bool includeFollowing = true,
+  Map<String, int> followingTmdbIds = const {},
 }) {
   final airTimesByIdentity = <String, List<FollowingAirTime>>{};
   for (final airTime in airTimes) {
@@ -465,62 +626,140 @@ Map<DateTime, List<CalendarEntry>> followingCalendarByDay({
   final byDay = <DateTime, List<CalendarEntry>>{};
   // 同一集只允许出现一次（重复的 airTime 不应画成两行）。
   final seen = <String>{};
+  final followedIdentityOnDay = <String>{};
+  final followedTmdbOnDay = <String>{};
+  final followedTitleOnDay = <String>{};
 
-  for (final item in items) {
-    final identity = item.identityKey;
-    final watched = math.max(0, item.watchedEpisode);
-    final lineReleased = math.max(0, item.releasedEpisode);
-    final official = math.max(0, officialTotalEpisodes[identity] ?? 0);
-    final totalEpisodes = official > 0 ? official : lineReleased;
-    final totalSource = official > 0
-        ? CalendarTotalSource.official
-        : (lineReleased > 0
-              ? CalendarTotalSource.line
-              : CalendarTotalSource.unknown);
-    final ongoing =
-        FollowingStatus.normalize(item.status) == FollowingStatus.returning;
+  if (includeFollowing) {
+    for (final item in items) {
+      final identity = item.identityKey;
+      final watched = math.max(0, item.watchedEpisode);
+      final lineReleased = math.max(0, item.releasedEpisode);
+      final official = math.max(0, officialTotalEpisodes[identity] ?? 0);
+      final totalEpisodes = official > 0 ? official : lineReleased;
+      final totalSource = official > 0
+          ? CalendarTotalSource.official
+          : (lineReleased > 0
+                ? CalendarTotalSource.line
+                : CalendarTotalSource.unknown);
+      final ongoing =
+          FollowingStatus.normalize(item.status) == FollowingStatus.returning;
+      final itemTmdbId = followingTmdbIds[identity] ?? 0;
+      final normalizedTitle = _normalizeCalendarTitle(item.vodName);
 
-    void put(
-      DateTime day,
-      int episode,
-      CalendarSource source, {
-      String episodeTitle = '',
-      bool aired = true,
-      int airingThroughEpisode = 0,
-    }) {
-      final known = episode >= 1;
+      void put(
+        DateTime day,
+        int episode,
+        CalendarSource source, {
+        String episodeTitle = '',
+        bool aired = true,
+        int airingThroughEpisode = 0,
+      }) {
+        final known = episode >= 1;
+        final dayKey = '${day.year}-${day.month}-${day.day}';
+        final dedupeKey = '$identity|$dayKey|$episode';
+        if (!seen.add(dedupeKey)) return;
+        followedIdentityOnDay.add('$identity|$dayKey');
+        if (itemTmdbId > 0) followedTmdbOnDay.add('$itemTmdbId|$dayKey');
+        if (normalizedTitle.isNotEmpty) {
+          followedTitleOnDay.add('$normalizedTitle|$dayKey');
+        }
+        byDay
+            .putIfAbsent(day, () => <CalendarEntry>[])
+            .add(
+              CalendarEntry(
+                seriesKey: item.seriesKey,
+                season: item.season,
+                vodName: item.vodName,
+                vodPic: item.vodPic,
+                episode: known ? episode : 0,
+                totalEpisodes: totalEpisodes,
+                watchedEpisode: watched,
+                // 未看只按真实已看集号判定，且必须已经播出；水位不参与。
+                unwatchedCount: known && aired && episode > watched ? 1 : 0,
+                ongoing: ongoing,
+                source: source,
+                totalSource: totalSource,
+                episodeTitle: episodeTitle,
+                aired: aired,
+                airingThroughEpisode: airingThroughEpisode,
+              ),
+            );
+      }
+
+      _collectItem(
+        item,
+        nowMs: nowMs,
+        airTimes: airTimesByIdentity[identity] ?? const <FollowingAirTime>[],
+        put: put,
+      );
+    }
+  }
+
+  if (discoveryEntries.isNotEmpty) {
+    final nowDay = followingCalendarDateOf(nowMs);
+    final specificDiscoveryOnDay = <String>{};
+    for (final entry in discoveryEntries) {
+      if (entry.identityKey.isEmpty || entry.title.isEmpty) continue;
+      if (entry.episodeNumber >= 1) {
+        final dayKey =
+            '${entry.date.year}-${entry.date.month}-${entry.date.day}';
+        specificDiscoveryOnDay.add('${entry.identityKey}|$dayKey');
+      }
+    }
+    final seenDiscovery = <String>{};
+    for (final entry in discoveryEntries) {
+      if (entry.identityKey.isEmpty || entry.title.isEmpty) continue;
+      final day = entry.date;
+      final dayKey = '${day.year}-${day.month}-${day.day}';
+      if (followedIdentityOnDay.contains('${entry.identityKey}|$dayKey')) {
+        continue;
+      }
+      if (entry.tmdbId != null &&
+          entry.tmdbId! > 0 &&
+          followedTmdbOnDay.contains('${entry.tmdbId}|$dayKey')) {
+        continue;
+      }
+      final normalizedTitle = _normalizeCalendarTitle(entry.title);
+      if (normalizedTitle.isNotEmpty &&
+          followedTitleOnDay.contains('$normalizedTitle|$dayKey')) {
+        continue;
+      }
+      if (entry.episodeNumber < 1 &&
+          specificDiscoveryOnDay.contains('${entry.identityKey}|$dayKey')) {
+        continue;
+      }
       final dedupeKey =
-          '$identity|${day.year}-${day.month}-${day.day}|$episode';
-      if (!seen.add(dedupeKey)) return;
+          '${entry.identityKey}|$dayKey|${entry.seasonNumber}|${entry.episodeNumber}';
+      if (!seenDiscovery.add(dedupeKey)) continue;
       byDay
           .putIfAbsent(day, () => <CalendarEntry>[])
           .add(
             CalendarEntry(
-              seriesKey: item.seriesKey,
-              season: item.season,
-              vodName: item.vodName,
-              vodPic: item.vodPic,
-              episode: known ? episode : 0,
-              totalEpisodes: totalEpisodes,
-              watchedEpisode: watched,
-              // 未看只按真实已看集号判定，且必须已经播出；水位不参与。
-              unwatchedCount: known && aired && episode > watched ? 1 : 0,
-              ongoing: ongoing,
-              source: source,
-              totalSource: totalSource,
-              episodeTitle: episodeTitle,
-              aired: aired,
-              airingThroughEpisode: airingThroughEpisode,
+              seriesKey: entry.identityKey,
+              season: entry.seasonNumber,
+              vodName: entry.title,
+              vodPic: entry.poster.isEmpty ? null : entry.poster,
+              episode: entry.episodeNumber >= 1 ? entry.episodeNumber : 0,
+              totalEpisodes: 0,
+              watchedEpisode: 0,
+              unwatchedCount: 0,
+              ongoing: true,
+              source: CalendarSource.real,
+              totalSource: CalendarTotalSource.unknown,
+              episodeTitle: entry.subtitle,
+              aired: !day.isAfter(nowDay),
+              discovery: true,
+              discoveryProvider: entry.provider,
+              weekly: entry.weekly,
+              searchKeyword: entry.searchKeyword,
+              originalTitle: entry.originalTitle,
+              overview: entry.overview,
+              year: entry.year,
+              tmdbId: entry.tmdbId,
             ),
           );
     }
-
-    _collectItem(
-      item,
-      nowMs: nowMs,
-      airTimes: airTimesByIdentity[identity] ?? const <FollowingAirTime>[],
-      put: put,
-    );
   }
 
   final days = byDay.keys.toList()..sort();
@@ -678,6 +917,33 @@ CalendarWeek followingCalendarWeek(
   );
 }
 
+/// 在当前范围为空时，寻找距离 [reference] 最近的已排期自然日（等距时优先较晚日期，
+/// 对齐安卓 `FollowingCalendarViewModel.nearestScheduledDay`）。
+DateTime? followingCalendarNearestScheduledDay(
+  Map<DateTime, List<CalendarEntry>> byDay,
+  DateTime reference,
+) {
+  if (byDay.isEmpty) return null;
+  final ref = DateTime(reference.year, reference.month, reference.day);
+  DateTime? floor;
+  DateTime? ceiling;
+  for (final entry in byDay.entries) {
+    if (entry.value.isEmpty) continue;
+    final day = DateTime(entry.key.year, entry.key.month, entry.key.day);
+    if (!day.isAfter(ref)) {
+      if (floor == null || day.isAfter(floor)) floor = day;
+    }
+    if (!day.isBefore(ref)) {
+      if (ceiling == null || day.isBefore(ceiling)) ceiling = day;
+    }
+  }
+  if (floor == null) return ceiling;
+  if (ceiling == null) return floor;
+  final floorDist = ref.difference(floor).inDays.abs();
+  final ceilDist = ceiling.difference(ref).inDays.abs();
+  return ceilDist <= floorDist ? ceiling : floor;
+}
+
 // ---------------------------------------------------------------------------
 // 内部实现
 // ---------------------------------------------------------------------------
@@ -785,3 +1051,6 @@ int _compareEntries(CalendarEntry a, CalendarEntry b) {
   if (bySeason != 0) return bySeason;
   return a.episode.compareTo(b.episode);
 }
+
+String _normalizeCalendarTitle(String raw) =>
+    raw.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');

@@ -639,9 +639,20 @@ class FollowingSettings {
     this.enabled = true,
     this.notifyEnabled = false,
     this.intervalMinutes = 360,
+    this.calendarSource = defaultCalendarSource,
+    this.traktClientId = '',
   });
 
   static const FollowingSettings defaults = FollowingSettings();
+
+  static const String defaultCalendarSource = 'following';
+  static const List<String> validCalendarSources = [
+    'following',
+    'tmdb',
+    'bangumi',
+    'trakt',
+    'all',
+  ];
 
   /// 自动检查开关（应用运行期间生效；PC 没有后台服务）。
   ///
@@ -654,6 +665,12 @@ class FollowingSettings {
 
   /// 自动检查间隔（分钟），默认 6 小时，夹取 15–1440。
   final int intervalMinutes;
+
+  /// 追剧日历数据源（`following` / `tmdb` / `bangumi` / `trakt` / `all`）。
+  final String calendarSource;
+
+  /// 用户自行配置的 Trakt API Client ID（可选；为空时不发起 Trakt 请求）。
+  final String traktClientId;
 
   /// 「每 N 小时 / 每 N 分钟」文案（非整小时显示分钟）。
   String get intervalLabel => formatInterval(intervalMinutes);
@@ -668,10 +685,16 @@ class FollowingSettings {
     bool? enabled,
     bool? notifyEnabled,
     int? intervalMinutes,
+    String? calendarSource,
+    String? traktClientId,
   }) => FollowingSettings(
     enabled: enabled ?? this.enabled,
     notifyEnabled: notifyEnabled ?? this.notifyEnabled,
     intervalMinutes: _clamp(intervalMinutes ?? this.intervalMinutes),
+    calendarSource: _normalizeCalendarSource(
+      calendarSource ?? this.calendarSource,
+    ),
+    traktClientId: (traktClientId ?? this.traktClientId).trim(),
   );
 
   static int _clamp(int value) {
@@ -680,10 +703,20 @@ class FollowingSettings {
     return value;
   }
 
+  static String _normalizeCalendarSource(String? raw) {
+    final value = (raw ?? '').trim().toLowerCase();
+    return validCalendarSources.contains(value)
+        ? value
+        : defaultCalendarSource;
+  }
+
   Map<String, Object?> toJson() => {
     'enabled': enabled,
     'notifyEnabled': notifyEnabled,
     'intervalMinutes': intervalMinutes,
+    if (calendarSource != defaultCalendarSource)
+      'calendarSource': calendarSource,
+    if (traktClientId.isNotEmpty) 'traktClientId': traktClientId,
   };
 
   factory FollowingSettings.fromJson(Object? raw) {
@@ -702,6 +735,12 @@ class FollowingSettings {
             ? (map['intervalMinutes'] as num).toInt()
             : defaults.intervalMinutes,
       ),
+      calendarSource: _normalizeCalendarSource(
+        map['calendarSource'] is String ? map['calendarSource'] as String : null,
+      ),
+      traktClientId: map['traktClientId'] is String
+          ? (map['traktClientId'] as String).trim()
+          : '',
     );
   }
 
@@ -710,8 +749,16 @@ class FollowingSettings {
       other is FollowingSettings &&
       other.enabled == enabled &&
       other.notifyEnabled == notifyEnabled &&
-      other.intervalMinutes == intervalMinutes;
+      other.intervalMinutes == intervalMinutes &&
+      other.calendarSource == calendarSource &&
+      other.traktClientId == traktClientId;
 
   @override
-  int get hashCode => Object.hash(enabled, notifyEnabled, intervalMinutes);
+  int get hashCode => Object.hash(
+    enabled,
+    notifyEnabled,
+    intervalMinutes,
+    calendarSource,
+    traktClientId,
+  );
 }
