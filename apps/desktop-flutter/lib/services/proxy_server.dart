@@ -120,6 +120,7 @@ class LocalProxyServer {
   );
 
   HttpServer? _server;
+  Zone? _serverZone;
   int _activeRequests = 0;
 
   /// 并发请求上限，避免被当作压测目标（§11.3「限制单请求大小和总并发」）。
@@ -547,6 +548,12 @@ class LocalProxyServer {
       );
 
   void _pumpPrefetch() {
+    final serverZone = _serverZone;
+    if (serverZone != null &&
+        !_isSameOrDescendantZone(Zone.current, serverZone)) {
+      serverZone.run(_pumpPrefetch);
+      return;
+    }
     for (final key in _prefetchSessions.keys.toList()) {
       final state = _prefetchSessions[key]!;
       if (!state.session.usable ||
@@ -1120,6 +1127,7 @@ class LocalProxyServer {
       shared: false,
     );
     _server = server;
+    _serverZone = Zone.current;
     log.info('本地代理已启动 base=$baseUrl', scope: 'proxy');
     unawaited(_serve(server));
   }
@@ -1141,6 +1149,7 @@ class LocalProxyServer {
     _server = null;
     cancelPrefetch();
     await _preemptPrefetch();
+    _serverZone = null;
     for (final session in _episodePrefetches.keys.toList()) {
       finishEpisodePrefetch(session);
     }
@@ -1357,6 +1366,13 @@ class LocalProxyServer {
     // RFC 3986 resolution: a file BaseURL drops its last segment for a
     // relative child, while a directory BaseURL appends normally.
     return base.resolveUri(relative);
+  }
+
+  static bool _isSameOrDescendantZone(Zone current, Zone ancestor) {
+    for (Zone? cursor = current; cursor != null; cursor = cursor.parent) {
+      if (identical(cursor, ancestor)) return true;
+    }
+    return false;
   }
 
   ({List<int> bytes, String note}) _renderHlsForPlayback(

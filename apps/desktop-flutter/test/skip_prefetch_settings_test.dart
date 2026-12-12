@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/player_options.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/proxy_policy.dart';
 import 'package:webhtv_pc/services/proxy_server.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
@@ -539,6 +540,113 @@ void main() {
           );
         });
         await unmount(tester);
+      }, _RealHttpOverrides());
+    },
+  );
+
+  testWidgets(
+    'prefetch primed inside FakeAsync does not deadlock foreground preemption in runAsync',
+    (tester) async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final gate = Completer<void>();
+        final requests = <String>[];
+        final server = await tester.runAsync(() async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          server.listen((request) async {
+            requests.add(request.uri.path);
+            if (request.uri.path.endsWith('.m3u8')) {
+              request.response.headers.contentType = ContentType(
+                'application',
+                'vnd.apple.mpegurl',
+              );
+              request.response.write(
+                [
+                  '#EXTM3U',
+                  '#EXT-X-TARGETDURATION:10',
+                  for (var i = 0; i < 6; i++) ...['#EXTINF:10,', 's$i.ts'],
+                  '#EXT-X-ENDLIST',
+                  '',
+                ].join(String.fromCharCode(10)),
+              );
+            } else if (request.uri.path == '/s3.ts') {
+              request.response.headers.contentType = ContentType(
+                'video',
+                'mp2t',
+              );
+              request.response.contentLength = 4;
+              request.response.add([1]);
+              await request.response.flush();
+              await Future.any([gate.future, request.response.done]);
+              request.response.add([2, 3, 4]);
+            } else {
+              request.response.headers.contentType = ContentType(
+                'video',
+                'mp2t',
+              );
+              request.response.add([1, 2, 3, 4]);
+            }
+            try {
+              await request.response.close();
+            } catch (_) {}
+          });
+          return server;
+        });
+        final log = LogService();
+        final proxy = LocalProxyServer(
+          log: log,
+          policy: const ProxyTargetPolicy(allowLoopback: true),
+        );
+        final client = HttpClient();
+        addTearDown(() async {
+          if (!gate.isCompleted) gate.complete();
+          client.close(force: true);
+          await proxy.stop();
+          await log.dispose();
+          await server!.close(force: true);
+        });
+        late String playlistUrl;
+        late ProxySession session;
+        await tester.runAsync(() async {
+          await proxy.start(port: 0);
+          session = proxy.sessions.create(siteKey: 'fixture');
+          playlistUrl = proxy.urlFor(
+            session,
+            Uri.parse('http://127.0.0.1:${server!.port}/vod.m3u8'),
+          );
+          final response = await (await client.getUrl(Uri.parse(playlistUrl)))
+              .close();
+          expect(response.statusCode, 200);
+          await response.drain<void>();
+        });
+        // Prime directly inside FakeAsync (as PlayerPage does), then enter
+        // runAsync without another pump; preemption must not deadlock on
+        // FakeAsync-queued microtasks.
+        proxy.primePrefetch([Uri.parse('$playlistUrl#t=30.0')]);
+        await tester.runAsync(() async {
+          final deadline = Stopwatch()..start();
+          while (!requests.contains('/s3.ts') &&
+              deadline.elapsed < const Duration(seconds: 3)) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(requests.contains('/s3.ts'), isTrue);
+          proxy.cancelPrefetch(clearCache: false);
+          final target = Uri.parse(
+            proxy.urlFor(
+              session,
+              Uri.parse('http://127.0.0.1:${server!.port}/s0.ts'),
+            ),
+          );
+          final response = await (await client.getUrl(target))
+              .close()
+              .timeout(const Duration(seconds: 2));
+          expect(response.statusCode, 200);
+          expect(await response.fold<List<int>>([], (a, b) => a..addAll(b)), [
+            1,
+            2,
+            3,
+            4,
+          ]);
+        });
       }, _RealHttpOverrides());
     },
   );

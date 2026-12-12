@@ -81,7 +81,8 @@ void main() {
     expect(find.text('继续观看 · 第08集 · 剩 12 分钟'), findsOneWidget);
     expect(find.text('继续播放'), findsOneWidget);
     expect(find.text('查看详情'), findsOneWidget);
-    expect(find.text('2024 · 8.1'), findsOneWidget);
+    expect(find.text('2024'), findsOneWidget);
+    expect(find.text('评分 8.1'), findsOneWidget);
   });
 
   testWidgets('有简介时渲染简介（随取图那次 detail 一起回来，不额外请求）', (tester) async {
@@ -99,13 +100,18 @@ void main() {
     await pumpHero(tester, [
       heroItem(HomeItemKind.resume, '轧戏', tags: const ['剧情', '悬疑']),
     ]);
-    expect(find.byType(TagChip), findsNWidgets(2));
+    expect(find.byType(TagChip), findsNWidgets(4));
     expect(find.text('剧情'), findsOneWidget);
+    expect(find.text('悬疑'), findsOneWidget);
   });
 
-  testWidgets('没有标签时不画标签行', (tester) async {
+  testWidgets('没有类型标签时仍显示独立年份与评分元信息', (tester) async {
     await pumpHero(tester, [heroItem(HomeItemKind.resume, '轧戏')]);
-    expect(find.byType(TagChip), findsNothing);
+    expect(find.byType(TagChip), findsNWidgets(2));
+    expect(find.text('2024'), findsOneWidget);
+    expect(find.text('评分 8.1'), findsOneWidget);
+    expect(find.text('剧情'), findsNothing);
+    expect(find.text('悬疑'), findsNothing);
   });
 
   testWidgets('没有简介时不画那一行（不留空行）', (tester) async {

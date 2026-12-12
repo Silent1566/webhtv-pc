@@ -46,6 +46,7 @@ import 'shell_navigation.dart';
 import 'poster_image.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart';
+import 'cinematic_title.dart';
 import 'detail_control_palette.dart';
 import 'layout_scale.dart';
 import 'tmdb_episode_detail.dart';
@@ -1765,14 +1766,11 @@ class _HeaderContent extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                data.title,
-                key: const ValueKey('tmdb-detail-title'),
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
+              CinematicTitle(
+                text: data.title,
+                textKey: const ValueKey('tmdb-detail-title'),
+                scale: CinematicTitleScale.detail,
+                style: theme.textTheme.headlineSmall,
               ),
               if (data.originalTitle.isNotEmpty) ...[
                 const SizedBox(height: 2),

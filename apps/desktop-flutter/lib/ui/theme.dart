@@ -41,7 +41,8 @@ const List<String> _fontFallback = [
 /// 星等星表的 `ColorScheme`。
 ///
 /// 全部角色显式给出：`surface` 三级阶梯从底色按色相偏移，
-/// `primary` 是星等琥珀（唯一强调色），四个状态色挂在 `AppSemanticColors` 上。
+/// `primary` 是星等琥珀；主片名只混入 42% 做暖墨，纯琥珀强调仍限星等 / 选中反馈。
+/// 四个状态色挂在 `AppSemanticColors` 上。
 ColorScheme _scheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   if (dark) {
