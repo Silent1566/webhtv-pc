@@ -69,7 +69,14 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: MaShanZheng
+      fonts:
+        - asset: assets/fonts/ma-shan-zheng/MaShanZheng-Regular.ttf
+          weight: 400
   assets:
+    - assets/fonts/ma-shan-zheng/OFL.txt
+    - assets/fonts/ma-shan-zheng/README.md
     # 内置 LUT（13 个 33³/17³/16³ .cube，对齐安卓 assets/lut_presets）。
     # 播放前由 LutStore 落到缓存目录，再交给 mpv 的 lut3d 滤镜。
     - assets/lut/

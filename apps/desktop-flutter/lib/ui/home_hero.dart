@@ -6,7 +6,7 @@
 /// 按钮 + 悬停停表」，硬塞进去等于把一个已锁死的组件改成双模式。
 ///
 /// 但**遮罩配方与切换节奏是逐字继承它的**：顶部 0.42 保画面、底部压到不透明保
-/// 白字可读；600ms 交叉淡入。差别只在单张停留：这里 8 秒，因为每张要读两行中文。
+/// 白字可读；600ms 交叉淡入。单张停留 8 秒，留出读取片名、简介与元信息并操作按钮的时间。
 ///
 /// 手动切张有四条路（2026-11-22 补）：贴边左右箭头（主通道）、24×24 命中区的
 /// 指示点、横向拖/甩、键盘 ←/→。原先只有 6px 的指示点——用户反馈「很难才点到」，
@@ -23,6 +23,7 @@ import 'glass_widgets.dart';
 import 'poster_image.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart' show TagChip;
+import 'cinematic_title.dart';
 import 'image_header_scope.dart' show imageHeadersOrNull;
 import 'app_motion.dart' show reducedMotionOf;
 import 'tokens.dart';
@@ -30,7 +31,7 @@ import 'tokens.dart';
 /// 单张停留时长。
 ///
 /// 比详情页背景的 5s（`TmdbBackdropRotation.interval`，纯图片）长 3 秒：
-/// hero 上要读的是「标题 + 理由行 + 两个按钮」，5 秒没有读完的余量。
+/// hero 要读片名、元信息、简介与理由，还要操作按钮，5 秒没有读完的余量。
 const Duration homeHeroInterval = Duration(seconds: 8);
 
 /// 指示点的**命中区**边长。视觉圆点仍是 6（见 _HeroDot）。
@@ -544,6 +545,44 @@ class _HomeHeroState extends State<HomeHero> {
   }
 }
 
+class _HomeHeroSubtitleMeta {
+  const _HomeHeroSubtitleMeta({this.year, this.rating});
+
+  final String? year;
+  final double? rating;
+}
+
+final _homeHeroYearPattern = RegExp(r'^\d{4}$');
+
+_HomeHeroSubtitleMeta _parseHomeHeroSubtitle(String subtitle) {
+  final parts = subtitle
+      .split('·')
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty)
+      .toList();
+  if (parts.isEmpty) return const _HomeHeroSubtitleMeta();
+
+  String? year;
+  double? rating;
+  for (final part in parts) {
+    if (year == null && _homeHeroYearPattern.hasMatch(part)) {
+      year = part;
+      continue;
+    }
+    final value = double.tryParse(part);
+    if (rating == null &&
+        value != null &&
+        value.isFinite &&
+        value > 0 &&
+        value <= 10) {
+      rating = value;
+      continue;
+    }
+    return const _HomeHeroSubtitleMeta();
+  }
+  return _HomeHeroSubtitleMeta(year: year, rating: rating);
+}
+
 class _HeroCopy extends StatelessWidget {
   const _HeroCopy({
     required this.item,
@@ -560,20 +599,52 @@ class _HeroCopy extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = theme.colorScheme;
+    final subtitleMeta = _parseHomeHeroSubtitle(item.subtitle);
+    final hasStructuredSubtitle =
+        subtitleMeta.year != null || subtitleMeta.rating != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          item.title,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        CinematicTitle(
+          text: item.title,
+          scale: CinematicTitleScale.hero,
           style: theme.textTheme.headlineMedium?.copyWith(
-            fontWeight: AppWeight.title,
             color: scheme.onSurface,
           ),
         ),
-        if (item.subtitle.isNotEmpty)
+        if (hasStructuredSubtitle || item.tags.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpace.xs),
+            child: Wrap(
+              key: const ValueKey('home-hero-metadata-row'),
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.xs,
+              children: [
+                if (subtitleMeta.year case final year?)
+                  TagChip(keyValue: 'home-hero-year', label: year),
+                for (final tag in item.tags) TagChip(label: tag),
+              ],
+            ),
+          ),
+        if (subtitleMeta.rating case final rating?)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpace.xs),
+            child: Wrap(
+              key: const ValueKey('home-hero-rating-row'),
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.xs,
+              children: [
+                TagChip(
+                  keyValue: 'home-hero-rating',
+                  label: '评分 ${rating.toStringAsFixed(1)}',
+                  icon: Icons.star,
+                  emphasized: true,
+                ),
+              ],
+            ),
+          )
+        else if (!hasStructuredSubtitle && item.subtitle.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: AppSpace.xs),
             child: Text(
@@ -585,17 +656,6 @@ class _HeroCopy extends StatelessWidget {
               ),
             ),
           ),
-        // 类型标签：同样是那一次 `detail()` 里的 `genres`。与详情页同一套静态
-        // `TagChip`（底色 surfaceContainerHighest、不可点），不另造一种「首页标签」。
-        if (item.tags.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: AppSpace.sm),
-            child: Wrap(
-              spacing: AppSpace.sm,
-              runSpacing: AppSpace.xs,
-              children: [for (final tag in item.tags) TagChip(label: tag)],
-            ),
-          ),
         // 简介：随取图那次 `detail()` 一起回来的，没有就不画（不占位）。
         if (item.overview.isNotEmpty)
           Padding(
@@ -603,12 +663,13 @@ class _HeroCopy extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 720),
               child: Text(
+                key: const ValueKey('home-hero-overview'),
                 item.overview,
-                maxLines: 2,
+                maxLines: MediaQuery.sizeOf(context).width >= 900 ? 3 : 2,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
+                style: theme.textTheme.bodyLarge?.copyWith(
                   color: scheme.onSurfaceVariant.withValues(alpha: 0.92),
-                  height: 1.45,
+                  height: 1.5,
                 ),
               ),
             ),
