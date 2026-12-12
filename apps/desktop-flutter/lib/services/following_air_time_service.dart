@@ -104,6 +104,16 @@ class FollowingAirTimeService {
   /// `identityKey` → 缓存条目（含成功与失败两种）。
   final Map<String, _AirTimeCacheEntry> _cache = {};
 
+  /// 已解析出的 `identityKey -> tmdbId`（供多源日历同日去重，不发额外请求）。
+  final Map<String, int> _resolvedTmdbIds = {};
+
+  Map<String, int> get resolvedTmdbIds => Map.unmodifiable(_resolvedTmdbIds);
+
+  /// 手动刷新时清空内存缓存。
+  void clearCache() {
+    _cache.clear();
+  }
+
   /// 为本批追番取真实播出时间；只为本批产出条目。
   ///
   /// 未配置 TMDB、批量为空或全部失败时返回空列表，**不抛异常**。
@@ -169,6 +179,7 @@ class FollowingAirTimeService {
         _putFailure(key, nowMs);
         return FollowingAirTimeResult.empty;
       }
+      _resolvedTmdbIds[key] = tmdbId;
       // TMDB 季号从 1 开始，数据层 `Following.season` 是 0 基下标：请求时 +1。
       final episodes = await _fetchEpisodes(
         tmdbId,

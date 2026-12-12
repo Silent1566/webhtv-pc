@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/tmdb_cache.dart';
 import 'package:webhtv_pc/services/tmdb_enrichment_service.dart';
 import 'package:webhtv_pc/services/tmdb_identity_service.dart';
@@ -349,6 +350,40 @@ void main() {
         reason: '换作品必须清空聚合缓存，否则新作品会按上一部剧的季集元数据出卡',
       );
       expect(state.vod?.vodId, 'v2');
+      state.dispose();
+    });
+
+    test('已知 TMDB 身份的无播放合成剧集：首季落地即结束主链，其余季后台补齐不阻塞首屏', () async {
+      final gate = Completer<void>();
+      final client = _navClient()
+        ..gateSuffix = '/season/2'
+        ..gate = gate;
+      final state = _state(config: _ready, client: client);
+      final known = TmdbIdentity.of(TmdbMediaType.tv, 1399)!;
+
+      // 第二季挂起时，loadForVod 必须在第一季完成后立刻返回（不得阻塞等待所有后续季）。
+      await state.loadForVod(
+        Vod(vodId: '', vodName: '测试剧'),
+        siteKey: 's',
+        siteName: '站',
+        lines: const [],
+        navSource: true,
+        knownIdentity: known,
+      );
+      expect(state.hasMatch, isTrue);
+      expect(state.episodesBySeason.keys.toSet(), {1});
+      expect(gate.isCompleted, isFalse);
+
+      // 放行第二季后，后台聚合补齐第 2 季并通知监听者。
+      final hydrated = Completer<void>();
+      state.addListener(() {
+        if (state.episodesBySeason.containsKey(2) && !hydrated.isCompleted) {
+          hydrated.complete();
+        }
+      });
+      gate.complete();
+      await hydrated.future.timeout(const Duration(seconds: 2));
+      expect(state.episodesBySeason.keys.toSet(), {1, 2});
       state.dispose();
     });
   });

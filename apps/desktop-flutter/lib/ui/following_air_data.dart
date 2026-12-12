@@ -37,7 +37,13 @@ class FollowingAirData extends ChangeNotifier {
   Future<void> refresh(
     List<Following> items, {
     bool includeNetworks = true,
+    bool force = false,
   }) async {
+    if (force) {
+      state.clearFollowingAirTimeCache();
+      _airKey = '';
+      if (includeNetworks) _networksKey = '';
+    }
     final key = items.map((item) => item.identityKey).join(',');
     final loadAir = key != _airKey;
     final loadNetworks = includeNetworks && key != _networksKey;
