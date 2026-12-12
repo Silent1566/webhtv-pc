@@ -443,20 +443,20 @@ class _PlayerContextMenuState extends State<PlayerContextMenu> {
     final next = _columnLefts(width, levels.length + 1);
     final columns = <Widget>[];
     final bounds = <Rect>[];
+    final bottom = widget.viewport.height - _viewportMargin;
     var columnTop = widget.anchor.dy;
     for (var level = 0; level < levels.length; level++) {
       if (level > 0) {
         columnTop =
             _rowTops[_rowKeyOf(level - 1, _openIds[level - 1])] ?? columnTop;
       }
-      final height = math.min(
-        levels[level].length * _itemHeight + 2 * AppSpace.xs,
-        math.max(0.0, widget.viewport.height - 2 * _viewportMargin),
-      );
+      final contentHeight = levels[level].length * _itemHeight;
+      // 只有根列为容纳内容上移；子列贴着父行，放不下的部分在列内滚动。
       columnTop = _clampStart(
         columnTop,
-        widget.viewport.height - height - _viewportMargin,
+        level == 0 ? bottom - contentHeight : bottom,
       );
+      final height = math.min(contentHeight, math.max(0.0, bottom - columnTop));
       if (widget.onColumnBoundsChanged != null) {
         bounds.add(Rect.fromLTWH(lefts[level], columnTop, width, height));
       }
@@ -654,7 +654,6 @@ class _PlayerContextMenuState extends State<PlayerContextMenu> {
                   return false;
                 },
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpace.xs),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
@@ -730,45 +729,53 @@ class _PlayerContextMenuState extends State<PlayerContextMenu> {
               }
               item.onSelect?.call();
             },
-      child: SizedBox(
-        height: _itemHeight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
-          child: Row(
-            children: [
-              if (leading != null) ...[
-                leading,
-                const SizedBox(width: AppSpace.sm),
-              ],
-              Expanded(
-                child: Text(
-                  item.label,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: color),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+      child: Ink(
+        decoration: item.selected
+            ? BoxDecoration(
+                color: semantic.magnitude.withValues(
+                  alpha: item.enabled ? 0.14 : 0.07,
                 ),
-              ),
-              if (item.selected)
-                Icon(Icons.check, size: 16, color: semantic.magnitude),
-              if (hasEffectiveChild)
-                Padding(
-                  padding: const EdgeInsets.only(left: AppSpace.xs),
-                  child: Container(
-                    width: 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: semantic.magnitude,
-                      shape: BoxShape.circle,
-                    ),
+              )
+            : null,
+        child: SizedBox(
+          height: _itemHeight,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+            child: Row(
+              children: [
+                if (leading != null) ...[
+                  leading,
+                  const SizedBox(width: AppSpace.sm),
+                ],
+                Expanded(
+                  child: Text(
+                    item.label,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: color),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              if (hasChildren)
-                Icon(
-                  opensLeft ? Icons.chevron_left : Icons.chevron_right,
-                  size: 16,
-                  color: color,
-                ),
-            ],
+                if (item.selected) Icon(Icons.check, size: 16, color: color),
+                if (hasEffectiveChild)
+                  Padding(
+                    padding: const EdgeInsets.only(left: AppSpace.xs),
+                    child: Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: semantic.magnitude,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+                if (hasChildren)
+                  Icon(
+                    opensLeft ? Icons.chevron_left : Icons.chevron_right,
+                    size: 16,
+                    color: color,
+                  ),
+              ],
+            ),
           ),
         ),
       ),

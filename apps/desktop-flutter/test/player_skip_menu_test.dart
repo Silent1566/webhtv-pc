@@ -142,6 +142,7 @@ class _SkipMedia implements NativePlayer {
   Duration? initialBuffered;
   Future<void>? subtitleReady;
   final subtitleRequested = Completer<void>();
+  bool gatedSubtitleReturned = false;
   int stops = 0;
   Duration initialDuration = const Duration(seconds: 1000);
 
@@ -224,11 +225,13 @@ class _SkipMedia implements NativePlayer {
     SubtitleTrack track, {
     bool synchronized = true,
   }) async {
-    if (subtitleReady != null) {
+    final gate = subtitleReady;
+    if (gate != null) {
       if (!subtitleRequested.isCompleted) subtitleRequested.complete();
-      await subtitleReady;
+      await gate;
     }
     await transport.setSubtitleTrack(track);
+    if (gate != null) gatedSubtitleReturned = true;
   }
 
   @override
@@ -1932,20 +1935,21 @@ void main() {
     );
     session.karaoke.selectTrack(selected);
     expect(session.karaoke.track, same(selected));
+    expect(fixture.media.gatedSubtitleReturned, isFalse);
     oldSubtitle.complete();
     await _waitForLifecycleEvent(
       tester,
-      () =>
-          fixture.state.log.entries
-              .where(
-                (entry) =>
-                    entry.scope == 'subtitle' &&
-                    entry.message.startsWith('默认字幕已启用'),
-              )
-              .length >=
-          2,
-      stage: '放行旧gate后旧代字幕装配实际返回',
+      () => fixture.media.gatedSubtitleReturned,
+      stage: '放行后旧代字幕的原生轨道调用返回',
       diagnostics: diagnostics,
+    );
+    expect(
+      fixture.state.log.entries.where(
+        (entry) =>
+            entry.scope == 'subtitle' && entry.message.startsWith('默认字幕已启用'),
+      ),
+      hasLength(1),
+      reason: '只报告当前媒体已启用的字幕，不报告过期结果',
     );
     expect(danmaku.calls, 1, reason: '旧代字幕完成不得继续下游辅助初始化');
     expect(

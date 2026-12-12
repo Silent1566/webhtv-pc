@@ -86,6 +86,13 @@ extension _PlayerPageMenuSections on _PlayerPageState {
             icon: _controller.isPlaying ? Icons.pause : Icons.play_arrow,
             onSelect: act(_controller.playOrPause),
           ),
+          PlayerMenuItem(
+            id: 'refresh',
+            label: '刷新播放',
+            icon: Icons.refresh,
+            enabled: _canRefreshPlayback,
+            onSelect: act(() => unawaited(_refreshPlayback())),
+          ),
           // 本地文件没有「集」可换：这两个按钮落到 [_playPrevious] /
           // [_playNext] 的选集分支，而那一支读的是 `_episodes`
           // （= `request.playLines` 里当前线路的分集）——本地请求不带线路，
