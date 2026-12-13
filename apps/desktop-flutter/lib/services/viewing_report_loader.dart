@@ -67,16 +67,24 @@ Future<ViewingReportSnapshot> loadViewingReportSnapshot({
   required String? databasePath,
   required String cacheDir,
   required String sourceKey,
+  bool? includeWebDav,
   DateTime? now,
 }) => compute(_readSnapshot, (
   databasePath: databasePath,
   cacheDir: cacheDir,
   sourceKey: sourceKey,
+  includeWebDav: includeWebDav ?? sourceKey.isEmpty,
   now: now ?? DateTime.now(),
 ), debugLabel: 'viewing-report-load');
 
 ViewingReportSnapshot _readSnapshot(
-  ({String? databasePath, String cacheDir, String sourceKey, DateTime now})
+  ({
+    String? databasePath,
+    String cacheDir,
+    String sourceKey,
+    bool includeWebDav,
+    DateTime now,
+  })
   request,
 ) {
   final path = request.databasePath;
@@ -96,6 +104,7 @@ ViewingReportSnapshot _readSnapshot(
     final records = database.recentHistory(
       limit: 100000,
       sourceKey: request.sourceKey,
+      includeWebDav: request.includeWebDav,
     );
     final metadata = ViewingReportMetadata(
       database: database,

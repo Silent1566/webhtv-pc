@@ -8,6 +8,7 @@ library;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/history_scope.dart';
 import 'package:webhtv_pc/core/source_key.dart';
+import 'package:webhtv_pc/services/last_config_store.dart';
 
 void main() {
   group('LocalSourceKey：本地源标识', () {
@@ -73,6 +74,35 @@ void main() {
         ),
       );
       expect(parsed.shortLabel, 'dev-1/01234567');
+    });
+  });
+
+  group('WebDavSourceKey：未匹配来源的历史标识', () {
+    const digest =
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    test('只保存云端来源摘要并可无损解析', () {
+      final key = WebDavSourceKey.of(digest);
+      expect(key, 'webdav|$digest');
+      final parsed = parseSourceKey(key);
+      expect(parsed.isWebDav, isTrue);
+      expect(parsed.isKnown, isTrue);
+      expect(parsed.isConfiguredSource, isFalse);
+      expect(parsed.webDavDigest, digest);
+      expect(parsed.shortLabel, '云端来源/aaaaaaaa');
+      expect(
+        LastConfigRecord.tryParse({
+          'kind': 'webdav',
+          'recordId': 1,
+          'sourceKey': key,
+        }),
+        isNull,
+      );
+    });
+
+    test('拒绝非 SHA-256 来源摘要', () {
+      expect(WebDavSourceKey.of('not-a-digest'), isEmpty);
+      expect(parseSourceKey('webdav|not-a-digest').isKnown, isFalse);
     });
   });
 

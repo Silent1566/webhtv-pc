@@ -11,6 +11,7 @@ import '../core/history_aggregation.dart';
 import '../core/history_grouping.dart';
 import '../core/history_scope.dart';
 import '../core/history_view.dart';
+import '../core/source_key.dart';
 import '../services/history_poster_repair.dart';
 import '../services/storage.dart';
 import '../services/tmdb_history.dart';
@@ -262,17 +263,10 @@ class _HistoryPageState extends State<HistoryPage> {
     });
   }
 
-  /// 当前展示的分组（聚合卡 / 逐条记录，取决于 [AppState.historyAggregation]）。
-  ///
-  /// 删除态与多选态仍按**记录级 id** 工作（见 [_deleteOne] / [_confirmDeleteSelected]）：
-  /// 聚合卡是多条记录的**读视图**，删除必须逐条落到真实记录上，
-  /// 否则「删一张卡」会连带抹掉别的集的进度。
-  List<HistoryGroup> get _groups => _state.historyGroups(keyword: _keyword);
-
-  /// 当前展示的历史记录（拍平，供既有按条逻辑使用）。
-  List<PlaybackHistory> get _items => _keyword.isEmpty
-      ? _state.recentHistory()
-      : _state.searchHistory(_keyword);
+ /// 当前展示的历史记录（拍平，供既有按条逻辑使用）。
+ List<PlaybackHistory> get _items => _keyword.isEmpty
+     ? _state.historyLibrary()
+     : _state.searchHistoryLibrary(_keyword);
 
   /// 空态。
   ///
@@ -335,6 +329,7 @@ class _HistoryPageState extends State<HistoryPage> {
     final candidates = <PlaybackHistory>[];
     final seen = <String>{};
     for (final item in _items) {
+      if (_state.isHistoryReadOnly(item)) continue;
       final hasPic = item.vodPic != null && item.vodPic!.trim().isNotEmpty;
       // 推送行即使有图也要补：推送源给的是网盘 logo，刮削海报才对（安卓同逻辑）。
       if (hasPic && item.siteKey != pushSiteKey) continue;
@@ -377,7 +372,9 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     final items = _items;
-    final groups = _groups;
+    final itemsById = {for (final item in items) item.id: item};
+    final hasDeletable = items.any((item) => !_state.isHistoryReadOnly(item));
+    final groups = _state.historyGroups(keyword: _keyword, records: items);
     // Esc 退出删除态（`design/01` §3.1 的「退出方式」列）。
     //
     // 用 `CallbackShortcuts` + `Focus(autofocus: true)`，与播放页同一套写法
@@ -450,7 +447,7 @@ class _HistoryPageState extends State<HistoryPage> {
                           icon: const Icon(Icons.auto_awesome_outlined),
                         ),
                         const SizedBox(width: 8),
-                        if (items.isNotEmpty)
+                        if (hasDeletable)
                           OutlinedButton.icon(
                             key: const ValueKey('history-bulk-delete'),
                             onPressed: () => setState(
@@ -511,7 +508,8 @@ class _HistoryPageState extends State<HistoryPage> {
                         // 只勾**当前可见**的（§3.2）：搜索后被挡住的不得被勾。
                         onPressed: () => setState(
                           () => _view = _view.selectAll([
-                            for (final item in items) item.id,
+                            for (final item in items)
+                              if (!_state.isHistoryReadOnly(item)) item.id,
                           ]),
                         ),
                         child: const Text('全选'),
@@ -631,7 +629,11 @@ class _HistoryPageState extends State<HistoryPage> {
                                 ),
                                 itemCount: groups.length,
                                 itemBuilder: (context, index) =>
-                                    _buildHistoryCard(context, groups[index]),
+                                    _buildHistoryCard(
+                                      context,
+                                      groups[index],
+                                      record: itemsById[groups[index].representative.id],
+                                    ),
                               ),
                         ),
                 ),
@@ -658,9 +660,14 @@ class _HistoryPageState extends State<HistoryPage> {
   /// **片名只渲染一次 `Text`**：`integration_test/phase5_sync_flow_test.dart`
   /// 按 `find.text(name)` 断言 `findsOneWidget`。`Tooltip` 的 `message` 是字符串、
   /// 不产生 `Text`，但这里仍然不加 tooltip——片名与集名已各占一行。
-  Widget _buildHistoryCard(BuildContext context, HistoryGroup group) {
+  Widget _buildHistoryCard(
+    BuildContext context,
+    HistoryGroup group, {
+    PlaybackHistory? record,
+  }) {
     final theme = Theme.of(context);
     final item = group.representative;
+    final readOnly = parseSourceKey(item.sourceKey).isWebDav;
     // 来源标注（用户 2026-10-27：「标注当前线路和非当前线路」）。
     // 组内成员可能来自多个源：只要**有一个非当前源**就标注，并给出总数。
     final otherSources = [
@@ -686,8 +693,8 @@ class _HistoryPageState extends State<HistoryPage> {
     }
     return InkWell(
       key: ValueKey('history-row-${item.id}'),
-      onTap: () => _onCardTap(group),
-      onLongPress: _onCardLongPress,
+      onTap: () => _onCardTap(group, record),
+      onLongPress: readOnly ? null : _onCardLongPress,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -701,7 +708,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 children: [
                   PosterImage(url: item.vodPic),
                   // 多选态：左上角复选框（§3.1）。
-                  if (_view.mode == HistoryViewMode.multiSelect)
+                  if (_view.mode == HistoryViewMode.multiSelect && !readOnly)
                     Positioned(
                       left: 4,
                       top: 4,
@@ -716,7 +723,7 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                     ),
                   // 删除态：盖一层删除遮罩（对齐上游 `@id/delete`）。
-                  if (_view.mode == HistoryViewMode.singleDelete)
+                  if (_view.mode == HistoryViewMode.singleDelete && !readOnly)
                     Container(
                       key: ValueKey('history-delete-overlay-${item.id}'),
                       color: theme.colorScheme.surface.withValues(alpha: 0.72),
@@ -728,7 +735,7 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                     ),
                   // 删除态下隐藏进度角标（对齐上游：删除态是「另一个模式」）。
-                  if (_view.mode != HistoryViewMode.singleDelete)
+                  if (_view.mode != HistoryViewMode.singleDelete || readOnly)
                     Positioned(
                       left: 6,
                       bottom: 6,
@@ -739,12 +746,12 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                     ),
                   // 来源（含未知来源）仅在海报左上标注，副标题只显示集名。
-                  if (_view.mode != HistoryViewMode.singleDelete &&
+                  if ((_view.mode != HistoryViewMode.singleDelete || readOnly) &&
                       sourceLabel != null)
                     Positioned(
                       left: 6,
                       // 多选态的勾选框占住左上角，chip 让到它下方，避免叠字。
-                      top: _view.mode == HistoryViewMode.multiSelect ? 30 : 6,
+                      top: _view.mode == HistoryViewMode.multiSelect && !readOnly ? 30 : 6,
                       // 同时给 right：chip 的宽度必须被海报宽约束住，否则长
                       // 来源名会撑出海报（`Positioned` 只给 left 时是不定宽）。
                       right: 6,
@@ -758,7 +765,7 @@ class _HistoryPageState extends State<HistoryPage> {
                     ),
                   // 聚合数量：组内多于一条时显示「N 集」，
                   // 让用户一眼看出这张卡是合并过的而不是单条记录。
-                  if (_view.mode != HistoryViewMode.singleDelete &&
+                  if ((_view.mode != HistoryViewMode.singleDelete || readOnly) &&
                       group.aggregated)
                     Positioned(
                       right: 6,
@@ -814,9 +821,17 @@ class _HistoryPageState extends State<HistoryPage> {
   ///
   /// 删除态下「点谁删谁」（对齐上游 `HistoryAdapter#setClickListener`）；
   /// 多选态下只切换勾选；默认态按设置分流（Task 8 补）。
-  void _onCardTap(HistoryGroup group) {
-    final record = _recordOf(group.representative);
+  void _onCardTap(HistoryGroup group, PlaybackHistory? cachedRecord) {
+    final record = cachedRecord ?? _recordOf(group.representative);
     if (record == null) return;
+    if (_state.isHistoryReadOnly(record)) {
+      showToast(
+        _view.mode == HistoryViewMode.none
+            ? '云端历史尚未匹配到本地播放源；导入对应源后才能查看详情或续播。'
+            : '来源未匹配的云端历史为只读，无法删除；导入对应播放源并同步后可管理。',
+      );
+      return;
+    }
     final item = record;
     switch (_view.mode) {
       case HistoryViewMode.singleDelete:
@@ -824,7 +839,7 @@ class _HistoryPageState extends State<HistoryPage> {
       case HistoryViewMode.multiSelect:
         setState(() => _view = _view.toggleSelection(item.id));
       case HistoryViewMode.none:
-        unawaited(_openBySetting(group));
+        unawaited(_openBySetting(item));
     }
   }
 
@@ -848,11 +863,14 @@ class _HistoryPageState extends State<HistoryPage> {
   /// **必须逐条走 `state.deleteHistory`**：它同时写 `history_deletions` 标记，
   /// 否则安卓下次推来旧记录会复活（`docs/phase5/design/02` §4.5）。
   void _deleteOne(PlaybackHistory item) {
+    if (_state.isHistoryReadOnly(item)) return;
     _state.deleteHistory(item.id);
     setState(() {
       // 判定基准是**过滤后的可见列表**：搜索出 1 条、删掉它之后才退出；
       // 全量还有条目但被搜索挡住时**不**退出（`design/01` §3.2）。
-      final remaining = _items.where((row) => row.id != item.id).length;
+      final remaining = _items
+          .where((row) => row.id != item.id && !_state.isHistoryReadOnly(row))
+          .length;
       if (remaining == 0) _view = _view.exitMode();
     });
   }
@@ -868,7 +886,12 @@ class _HistoryPageState extends State<HistoryPage> {
   /// 第二条说明来自 `docs/phase5/design/02` §4.5：删除会写
   /// `history_deletions` 标记，避免远端旧记录复活。
   Future<void> _confirmDeleteSelected() async {
-    final ids = _view.selectedInOrder;
+    final itemsById = {for (final item in _items) item.id: item};
+    final ids = <int>[];
+    for (final id in _view.selectedInOrder) {
+      final item = itemsById[id];
+      if (item != null && !_state.isHistoryReadOnly(item)) ids.add(id);
+    }
     if (ids.isEmpty) return;
     final confirmed = await showGlassDialog<bool>(
       context: context,
@@ -916,11 +939,17 @@ class _HistoryPageState extends State<HistoryPage> {
   /// 文案与逻辑**与既有实现一字不差**（`mvp_a_flow_test` 锁定「清空历史」），
   /// 只是从 `onPressed` 内联搬到方法里。
   Future<void> _confirmClearAll() async {
+    final readOnlyCount = _state.historyLibrary().where(_state.isHistoryReadOnly).length;
     final confirmed = await showGlassDialog<bool>(
       context: context,
       builder: (context) => GlassAlertDialog(
         title: const Text('清空播放历史'),
-        content: const Text('该操作只清空播放历史，不会删除配置。'),
+        content: Text(
+          readOnlyCount == 0
+              ? '该操作只清空播放历史，不会删除配置。'
+              : '该操作只清空可删除的播放历史，不会删除配置；来源未匹配的 '
+                    '$readOnlyCount 条云端历史将只读保留。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -975,10 +1004,7 @@ class _HistoryPageState extends State<HistoryPage> {
   ///
   /// 按「点击历史行为」设置分流（`docs/phase6/design/01` §4.1）：
   /// 默认 `detail`（进详情页），`play` 则是既有行为（直接续播）。
-  Future<void> _openBySetting(HistoryGroup group) {
-    final record = _recordOf(group.representative);
-    if (record == null) return Future<void>.value();
-    final item = record;
+  Future<void> _openBySetting(PlaybackHistory item) {
     // 跨源续播（用户 2026-10-27）：这条记录属于**非当前播放源**时，先按
     // 「在当前源里找可替代站点」解析，而不是直接抛「站点已不在当前配置中」。
     // 逐集模式下 group 恒为单条，行为与既有实现一致。

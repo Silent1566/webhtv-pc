@@ -26,6 +26,8 @@ import '../core/source_key.dart';
 import '../core/subtitle_provider.dart';
 import '../core/tmdb_credential_ingress.dart';
 import '../core/tmdb_identity.dart';
+import '../core/webdav_sync.dart'
+    show webDavEpisodeIdDigest, webDavSourceDigest;
 
 /// 归一化媒体类型：只认 `movie` / `tv`，其余回空串。
 ///
@@ -116,6 +118,7 @@ class PlaybackHistory {
     tmdbId: (row['tmdb_id'] as int?) ?? 0,
     mediaType: (row['media_type'] as String?) ?? '',
   );
+
 }
 
 /// 收藏条目（§15.2）。
@@ -1905,6 +1908,15 @@ class AppDatabase {
     _forgetHistoryDeletion(matchKey, sourceKey: sourceKey);
     // 收编后空串墓碑同样失效（见上）。
     if (sourceKey.isNotEmpty && adoptLegacySourceRows) _forgetHistoryDeletion(matchKey);
+    if (sourceKey.isNotEmpty && !parseSourceKey(sourceKey).isWebDav) {
+      _forgetWebDavSourceDeletion(
+        sourceKey: sourceKey,
+        siteKey: siteKey,
+        vodId: vodId,
+        flag: flag,
+        episodeId: episodeId,
+      );
+    }
   }
 
   /// 只回写**作品身份**（TMDB id / 类型），不动进度、集名与更新时间。
@@ -1924,10 +1936,11 @@ class AppDatabase {
     final type = normalizeMediaTypeValue(mediaType);
     if (tmdbId <= 0 || type.isEmpty) return 0;
     final scoped = sourceKey.trim();
+    if (scoped.isNotEmpty && parseSourceKey(scoped).isWebDav) return 0;
     _db.execute(
       'UPDATE history SET tmdb_id = ?, media_type = ? '
       'WHERE site_key = ? AND vod_id = ? AND (tmdb_id != ? OR media_type != ?)'
-      '${scoped.isEmpty ? '' : ' AND source_key = ?'};',
+      "${scoped.isEmpty ? " AND source_key NOT LIKE 'webdav|%'" : ' AND source_key = ?'};",
       [
         tmdbId,
         type,
@@ -1970,10 +1983,12 @@ class AppDatabase {
   List<PlaybackHistory> recentHistory({
     int limit = 100,
     String sourceKey = '',
+    bool includeWebDav = false,
   }) => _db
       .select(
-        'SELECT * FROM history WHERE (? = \'\' OR source_key = ?) '
-        'ORDER BY updated_at DESC LIMIT ?;',
+        includeWebDav
+            ? "SELECT * FROM history WHERE (? = '' OR source_key = ?) ORDER BY updated_at DESC LIMIT ?;"
+            : "SELECT * FROM history WHERE ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?) ORDER BY updated_at DESC LIMIT ?;",
         [sourceKey, sourceKey, limit],
       )
       .map(PlaybackHistory.fromRow)
@@ -1988,7 +2003,7 @@ class AppDatabase {
     required String vodId,
   }) => _db
       .select(
-        'SELECT * FROM history WHERE site_key=? AND vod_id=? '
+        "SELECT * FROM history WHERE site_key=? AND vod_id=? AND source_key NOT LIKE 'webdav|%' "
         'ORDER BY updated_at DESC;',
         [siteKey, vodId],
       )
@@ -2000,18 +2015,20 @@ class AppDatabase {
   /// 用途只有一个：「当前来源」为空时，页面上要能说清**是不是真的没历史**。
   /// 没有这个计数就只能写「暂无播放记录」，而按源严格过滤后它常常是假话
   /// （全部来源里明明有一屏）。
-  int historyCount({String sourceKey = ''}) => _db.select(
-    'SELECT COUNT(*) AS c FROM history WHERE (? = \'\' OR source_key = ?);',
+  int historyCount({String sourceKey = '', bool includeWebDav = true}) => _db.select(
+    includeWebDav
+        ? 'SELECT COUNT(*) AS c FROM history WHERE (? = \'\' OR source_key = ?);'
+        : "SELECT COUNT(*) AS c FROM history WHERE ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?);",
     [sourceKey, sourceKey],
   ).first['c'] as int;
 
-  /// 归属不到任何源的历史行数（`source_key = ''`）。
+  /// 归属不到任何本地配置的历史行数（`source_key = ''` 或 `webdav|...`）。
   ///
   /// 这些行是迁移前的老记录和实时同步时判不出来源的记录，**只**出现在
   /// 全局视图里（见 [recentHistory]）。空态要用它说清「当前来源为空」到底
   /// 是没记录，还是记录在但归属不到源。
   int unclaimedHistoryCount() => _db.select(
-    'SELECT COUNT(*) AS c FROM history WHERE source_key = \'\';',
+    '''SELECT COUNT(*) AS c FROM history WHERE source_key = '' OR source_key LIKE 'webdav|%';''',
   ).first['c'] as int;
 
   /// 历史搜索：按片名与剧集名做包含匹配（§15.2）。
@@ -2034,6 +2051,23 @@ class AppDatabase {
         .map(PlaybackHistory.fromRow)
         .toList();
   }
+
+  /// Unbounded history search for the history library. The library must be able
+  /// to find older rows; [searchHistory] retains its bounded default for callers
+  /// that only need a recent sample.
+  List<PlaybackHistory> searchAllHistory(
+    String keyword, {
+    String sourceKey = '',
+    bool includeWebDav = true,
+  }) => _db
+      .select(
+        includeWebDav
+            ? '''SELECT * FROM history WHERE (? = '' OR source_key = ?) AND (instr(vod_name, ?) > 0 OR instr(episode_name, ?) > 0) ORDER BY updated_at DESC;'''
+            : '''SELECT * FROM history WHERE ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?) AND (instr(vod_name, ?) > 0 OR instr(episode_name, ?) > 0) ORDER BY updated_at DESC;''',
+        [sourceKey, sourceKey, keyword, keyword],
+      )
+      .map(PlaybackHistory.fromRow)
+      .toList();
 
   /// 查询某条历史（续播用）。
   ///
@@ -2072,10 +2106,11 @@ class AppDatabase {
     String? episodeName,
     String sourceKey = '',
   }) {
+    if (sourceKey.isNotEmpty && parseSourceKey(sourceKey).isWebDav) return null;
     // ── 第 1 步：精确（旧行为，语义不变；sourceKey 为空则不按源过滤） ──
     final exact = _db.select(
       'SELECT * FROM history WHERE site_key=? AND vod_id=? '
-      'AND (? = \'\' OR source_key = ?) '
+      "AND ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?) "
       'AND (? IS NULL OR flag = ?) AND (? IS NULL OR episode_id = ?) '
       'ORDER BY updated_at DESC LIMIT 1;',
       [siteKey, vodId, sourceKey, sourceKey, flag, flag, episodeId, episodeId],
@@ -2091,7 +2126,7 @@ class AppDatabase {
     // ── 第 2 步：按集名兜底（同步记录的 episode_id 是哈希，只能靠集名对上） ──
     final byName = _db.select(
       'SELECT * FROM history WHERE site_key=? AND vod_id=? '
-      'AND (? = \'\' OR source_key = ?) '
+      "AND ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?) "
       'AND (? IS NULL OR flag = ?) AND episode_name = ? '
       'ORDER BY updated_at DESC LIMIT 1;',
       [siteKey, vodId, sourceKey, sourceKey, flag, flag, name],
@@ -2183,6 +2218,11 @@ class AppDatabase {
     _db.execute('DELETE FROM history WHERE id = ?;', [id]);
   }
 
+  PlaybackHistory? historyById(int id) => _db
+      .select('SELECT * FROM history WHERE id = ?;', [id])
+      .map(PlaybackHistory.fromRow)
+      .firstOrNull;
+
   /// WebDAV delete targets the captured SQLite primary key and keeps the remote deletion time.
   void deleteHistoryForWebDav(int id, {required int deletedAt}) {
     final rows = _db.select(
@@ -2239,9 +2279,23 @@ class AppDatabase {
   void removeDuplicateHistoryForWebDav(int id) =>
       _db.execute('DELETE FROM history WHERE id = ?;', [id]);
 
-  /// 读取全部历史记录（不按 100000 截断，供 WebDAV 完整快照与来源映射使用）。
-  List<PlaybackHistory> allHistory() => _db
-      .select('SELECT * FROM history ORDER BY updated_at DESC;')
+  /// 读取全部历史记录，不设人为条数上限。
+  ///
+  /// WebDAV 快照传空来源；历史页可传当前源以保留来源隔离。
+  List<PlaybackHistory> allHistory({
+    String sourceKey = '',
+    bool includeWebDav = true,
+  }) => _db
+      .select(
+        includeWebDav
+            ? '''SELECT * FROM history
+            WHERE (? = '' OR source_key = ?)
+            ORDER BY updated_at DESC;'''
+            : '''SELECT * FROM history
+            WHERE ((? = '' AND source_key NOT LIKE 'webdav|%') OR source_key = ?)
+            ORDER BY updated_at DESC;''',
+        [sourceKey, sourceKey],
+      )
       .map(PlaybackHistory.fromRow)
       .toList();
 
@@ -2250,28 +2304,33 @@ class AppDatabase {
   /// 同时为每条被删记录留删除标记：否则用户「清空历史」后，安卓再推来
   /// 同一批旧记录就会把它们全部复活（`docs/phase5/design/02` §4.5）。
   /// 标记是**本地行为**，不改变清空本身的可见结果。
-  void clearHistory({String sourceKey = ''}) {
-    final rows = sourceKey.isEmpty
-        ? _db.select(
-            'SELECT source_key, site_key, vod_id, flag, episode_id '
-            'FROM history;',
-          )
-        : _db.select(
-            'SELECT source_key, site_key, vod_id, flag, episode_id '
-            'FROM history WHERE source_key = ? OR source_key = \'\';',
-            [sourceKey],
-          );
+  void clearHistory({
+    String sourceKey = '',
+    Set<String> preserveSourceKeys = const {},
+  }) {
+    final filters = <String>[];
+    final parameters = <Object?>[];
+    if (sourceKey.isNotEmpty) {
+      filters.add('(source_key = ? OR source_key = \'\')');
+      parameters.add(sourceKey);
+    }
+    if (preserveSourceKeys.isNotEmpty) {
+      final keys = preserveSourceKeys.toList()..sort();
+      filters.add(
+        'source_key NOT IN (${List.filled(keys.length, '?').join(',')})',
+      );
+      parameters.addAll(keys);
+    }
+    final where = filters.isEmpty ? '1 = 1' : filters.join(' AND ');
+    final rows = _db.select(
+      'SELECT source_key, site_key, vod_id, flag, episode_id '
+      'FROM history WHERE $where;',
+      parameters,
+    );
     for (final row in rows) {
       _rememberDeletionOfRow(row);
     }
-    if (sourceKey.isEmpty) {
-      _db.execute('DELETE FROM history;');
-      return;
-    }
-    _db.execute(
-      'DELETE FROM history WHERE source_key = ? OR source_key = \'\';',
-      [sourceKey],
-    );
+    _db.execute('DELETE FROM history WHERE $where;', parameters);
   }
 
   // -------------------------------------------------------------------------
@@ -2424,6 +2483,23 @@ class AppDatabase {
         'DELETE FROM history_deletions WHERE source_key = ? AND match_key = ?;',
         [sourceKey, matchKey],
       );
+
+  void _forgetWebDavSourceDeletion({
+    required String sourceKey,
+    required String siteKey,
+    required String vodId,
+    required String flag,
+    required String episodeId,
+  }) {
+    final webDavKey = WebDavSourceKey.of(webDavSourceDigest(sourceKey));
+    if (webDavKey.isEmpty) return;
+    final digest = webDavEpisodeIdDigest(episodeId);
+    _db.execute(
+      'DELETE FROM history_deletions WHERE source_key = ? AND site_key = ? '
+      'AND vod_id = ? AND flag = ? AND (episode_id = ? OR episode_id = ?);',
+      [webDavKey, siteKey, vodId, flag, episodeId, digest],
+    );
+  }
 
   // -------------------------------------------------------------------------
   // 收藏

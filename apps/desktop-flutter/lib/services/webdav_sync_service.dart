@@ -7,6 +7,13 @@ import '../core/webdav_sync.dart';
 import 'storage.dart';
 import 'webdav_transport.dart';
 
+String _sourceDigestForKey(String sourceKey) {
+  final parsed = parseSourceKey(sourceKey);
+  return parsed.isWebDav
+      ? parsed.webDavDigest
+      : webDavSourceDigest(sourceKey);
+}
+
 abstract interface class WebDavPreferencesStore {
   Future<WebDavPreferences?> snapshot();
   Future<bool> apply(
@@ -146,9 +153,13 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
       if (key.isEmpty && config.origin.trim().isNotEmpty) {
         key = LocalSourceKey.of(config.origin);
       }
-      if (key.isEmpty || !parseSourceKey(key).isKnown) continue;
-      final digest = webDavSourceDigest(key);
-      byDigest[digest] = key;
+      if (key.isEmpty) continue;
+      final parsed = parseSourceKey(key);
+      if (!parsed.isKnown) continue;
+      final digest = _sourceDigestForKey(key);
+      if (!parsed.isWebDav || !byDigest.containsKey(digest)) {
+        byDigest[digest] = key;
+      }
       byKey[key] = digest;
     }
     for (final key in <String>{
@@ -157,9 +168,13 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
         (row) => row['source_key'] as String,
       ),
     }) {
-      if (key.isEmpty || !parseSourceKey(key).isKnown) continue;
-      final digest = webDavSourceDigest(key);
-      byDigest[digest] = key;
+      if (key.isEmpty) continue;
+      final parsed = parseSourceKey(key);
+      if (!parsed.isKnown) continue;
+      final digest = _sourceDigestForKey(key);
+      if (!parsed.isWebDav || !byDigest.containsKey(digest)) {
+        byDigest[digest] = key;
+      }
       byKey[key] = digest;
     }
     _sourceKeyByDigest = byDigest;
@@ -199,13 +214,16 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
 
   PlaybackHistory _winner(List<PlaybackHistory> rows) => rows.reduce((a, b) {
     if (a.updatedAt != b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
-    final digest = webDavSourceDigest(a.sourceKey);
+    final digest = _sourceDigestForKey(a.sourceKey);
     final order = WebDavSyncEngine.historyFingerprint(_toItem(a, digest))
         .compareTo(WebDavSyncEngine.historyFingerprint(_toItem(b, digest)));
     if (order != 0) return order > 0 ? a : b;
     final aIsRaw = a.episodeId != webDavEpisodeIdDigest(a.episodeId);
     final bIsRaw = b.episodeId != webDavEpisodeIdDigest(b.episodeId);
     if (aIsRaw != bIsRaw) return aIsRaw ? a : b;
+    final aIsRealSource = !parseSourceKey(a.sourceKey).isWebDav;
+    final bIsRealSource = !parseSourceKey(b.sourceKey).isWebDav;
+    if (aIsRealSource != bIsRealSource) return aIsRealSource ? a : b;
     return a.id < b.id ? a : b;
   });
 
@@ -260,6 +278,25 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
         subscriptionIds[item.matchKey] = row.id;
       }
     }
+    final historyDeletions = <String, int>{};
+    if (selection.history) {
+      for (final row in storage.webDavHistoryDeletions()) {
+        final digest = mappings[row['source_key'] as String];
+        if (digest == null) continue;
+        final key = buildWebDavHistoryMatchKey(
+          sourceDigest: digest,
+          siteKey: row['site_key'] as String,
+          vodId: row['vod_id'] as String,
+          flag: row['flag'] as String,
+          episodeId: webDavEpisodeIdDigest(row['episode_id'] as String),
+        );
+        final deletedAt = row['deleted_at'] as int;
+        final previous = historyDeletions[key];
+        if (previous == null || deletedAt > previous) {
+          historyDeletions[key] = deletedAt;
+        }
+      }
+    }
     return WebDavSyncSnapshot(
       subscriptions: subscriptions,
       subscriptionRowIds: subscriptionIds,
@@ -268,24 +305,14 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
       history: history,
       favorites: favorites,
       knownHistorySourceDigests: selection.history
-          ? _sourceKeyByDigest.keys.toSet()
+          ? {
+              for (final entry in _sourceKeyByDigest.entries)
+                if (!parseSourceKey(entry.value).isWebDav) entry.key,
+            }
           : const {},
       historyRowIds: ids,
       historyRowFingerprints: rowFingerprints,
-      historyDeletions: {
-        for (final row
-            in selection.history
-                ? storage.webDavHistoryDeletions()
-                : const <Map<String, Object?>>[])
-          if (mappings.containsKey(row['source_key']))
-            buildWebDavHistoryMatchKey(
-              sourceDigest: mappings[row['source_key']]!,
-              siteKey: row['site_key'] as String,
-              vodId: row['vod_id'] as String,
-              flag: row['flag'] as String,
-              episodeId: webDavEpisodeIdDigest(row['episode_id'] as String),
-            ): row['deleted_at'] as int,
-      },
+      historyDeletions: historyDeletions,
     );
   }
 
@@ -351,7 +378,7 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
         for (final row in rows) {
           if (before.historyRowFingerprints[row.id] !=
               WebDavSyncEngine.historyFingerprint(
-                _toItem(row, webDavSourceDigest(row.sourceKey)),
+                _toItem(row, _sourceDigestForKey(row.sourceKey)),
               )) {
             return false;
           }
@@ -371,7 +398,7 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
             row.updatedAt > entry.value) {
           continue;
         }
-        final current = _toItem(row, webDavSourceDigest(row.sourceKey));
+        final current = _toItem(row, _sourceDigestForKey(row.sourceKey));
         if (WebDavSyncEngine.historyFingerprint(current) !=
             WebDavSyncEngine.historyFingerprint(prev)) {
           continue;
@@ -385,8 +412,13 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
       }
       for (final entry in merged.history.entries) {
         final item = entry.value;
-        final sourceKey = _sourceKeyByDigest[item.sourceDigest];
-        if (sourceKey == null) continue;
+        var sourceKey = _sourceKeyByDigest[item.sourceDigest];
+        if (sourceKey == null) {
+          sourceKey = WebDavSourceKey.of(item.sourceDigest);
+          if (sourceKey.isEmpty) continue;
+          _sourceKeyByDigest[item.sourceDigest] = sourceKey;
+          _digestBySourceKey[sourceKey] = item.sourceDigest;
+        }
         final localTomb = before.historyDeletions[entry.key];
         if (localTomb != null && item.updatedAt <= localTomb) continue;
         final prev = beforeHistory[entry.key];
@@ -403,7 +435,9 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
                   WebDavSyncEngine.historyFingerprint(current) !=
                       WebDavSyncEngine.historyFingerprint(prev);
         if (concurrent || !unchangedAliases(entry.key)) continue;
+        final migratedSource = row != null && row.sourceKey != sourceKey;
         if (current == null ||
+            migratedSource ||
             WebDavSyncEngine.historyFingerprint(current) !=
                 WebDavSyncEngine.historyFingerprint(item)) {
           storage.upsertHistory(
@@ -428,7 +462,11 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
           );
         }
         for (final alias in groups[entry.key] ?? const <PlaybackHistory>[]) {
-          if (alias.id != row?.id) {
+          final keep = !migratedSource
+              ? alias.id == row?.id
+              : alias.sourceKey == sourceKey &&
+                    alias.episodeId == row.episodeId;
+          if (!keep) {
             storage.removeDuplicateHistoryForWebDav(alias.id);
           }
         }

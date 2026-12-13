@@ -25,6 +25,9 @@
 /// 拆开，无年份的记录归入单独的「年份未知」桶（不猜它属于哪一年）。
 library;
 
+import 'dart:convert';
+
+import 'source_key.dart';
 import 'tmdb_identity.dart';
 
 /// 参与聚合的一条历史（标量投影，避免 `core/` 依赖 `services/storage.dart`）。
@@ -158,8 +161,14 @@ List<HistoryGroup> groupHistory(
   final useTmdb = mode != 'title';
   final tmdbBuckets = <String, List<HistoryGroupInput>>{};
   final titleBuckets = <String, List<HistoryGroupInput>>{};
+  final cloudBuckets = <String, List<HistoryGroupInput>>{};
 
   for (final record in records) {
+    if (parseSourceKey(record.sourceKey).isWebDav) {
+      final key = 'cloud|${jsonEncode([record.sourceKey, record.siteKey, record.vodId])}';
+      (cloudBuckets[key] ??= []).add(record);
+      continue;
+    }
     if (useTmdb && record.hasTmdbIdentity) {
       final key = 'tmdb|${record.normalizedMediaType}|${record.tmdbId}';
       (tmdbBuckets[key] ??= []).add(record);
@@ -172,6 +181,13 @@ List<HistoryGroup> groupHistory(
   }
 
   final result = <HistoryGroup>[];
+  for (final entry in cloudBuckets.entries) {
+    result.add(HistoryGroup(
+      key: entry.key,
+      members: _sorted(entry.value),
+      aggregatedByTmdb: false,
+    ));
+  }
   for (final entry in tmdbBuckets.entries) {
     result.add(
       HistoryGroup(

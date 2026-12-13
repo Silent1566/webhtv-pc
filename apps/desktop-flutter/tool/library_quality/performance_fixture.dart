@@ -102,7 +102,7 @@ class PerformanceState extends AppState {
       );
 
   final PerformanceData data;
-  final requestedHistoryLimits = <int>[];
+  final historyLibraryInputCounts = <int>[];
   final searchInputCounts = <int>[];
   final searchKeywords = <String>[];
   @override
@@ -112,16 +112,25 @@ class PerformanceState extends AppState {
   @override
   SiteResult get homeResult => data.home;
 
-  // Deliberately bypass the storage default of 100, not the real UI/grouping.
-  // This is a synthetic large-result stress seam, not production DB behavior.
+  // Return the complete synthetic result to stress the real history grouping and
+  // lazy grid builder without coupling the benchmark to SQLite.
   @override
   List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) {
-    requestedHistoryLimits.add(limit);
     return data.history;
   }
 
   @override
-  List<PlaybackHistory> searchHistory(String keyword, {String? sourceKey}) {
+  List<PlaybackHistory> historyLibrary({String? sourceKey}) {
+    historyLibraryInputCounts.add(data.history.length);
+    return data.history;
+  }
+
+  @override
+  List<PlaybackHistory> searchHistoryLibrary(
+    String keyword, {
+    String? sourceKey,
+  }) {
+    historyLibraryInputCounts.add(data.history.length);
     searchInputCounts.add(data.history.length);
     searchKeywords.add(keyword);
     return data.history
@@ -131,6 +140,11 @@ class PerformanceState extends AppState {
               row.episodeName.contains(keyword),
         )
         .toList();
+  }
+
+  @override
+  List<PlaybackHistory> searchHistory(String keyword, {String? sourceKey}) {
+    return searchHistoryLibrary(keyword, sourceKey: sourceKey);
   }
 
   @override
