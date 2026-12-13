@@ -358,6 +358,19 @@ extension _PlayerPageMenuSections on _PlayerPageState {
             onSelect: act(_showDanmakuSearch),
           ),
           PlayerMenuItem(
+            id: 'danmaku_content',
+            label: '弹幕内容…',
+            icon: Icons.format_list_bulleted,
+            enabled: _danmakuItems.isNotEmpty,
+            onSelect: act(() => unawaited(_openDanmakuContent())),
+          ),
+          PlayerMenuItem(
+            id: 'danmaku_local_file',
+            label: '本地弹幕文件…',
+            icon: Icons.folder_open_outlined,
+            onSelect: act(() => unawaited(_pickLocalDanmakuFile())),
+          ),
+          PlayerMenuItem(
             id: 'danmaku_settings',
             label: '弹幕设置…',
             icon: Icons.comment_outlined,

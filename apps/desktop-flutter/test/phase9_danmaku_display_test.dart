@@ -32,16 +32,16 @@ void main() {
         fixedDurationMs: 0,
         areaRatio: 5,
         maxTracks: 99,
-        timeOffsetMs: -99999,
+        timeOffsetMs: -999999,
       );
       expect(style.opacity, 1.0);
-      expect(style.textScale, 2.5);
+      expect(style.textScale, 3.0);
       expect(style.strokeWidth, 0);
       expect(style.scrollDurationMs, 60000);
       expect(style.fixedDurationMs, 1000);
-      expect(style.areaRatio, 0.9);
+      expect(style.areaRatio, 1.0);
       expect(style.maxTracks, 10);
-      expect(style.timeOffsetMs, -10000);
+      expect(style.timeOffsetMs, -300000);
 
       // 60s 档本身不是越界值：选到最长档位必须原样保留。
       final slowest = DanmakuStyle.defaults.copyWith(scrollDurationMs: 60000);
@@ -73,7 +73,7 @@ void main() {
         'enabled': 1,
       });
       expect(dirty.opacity, 0.8);
-      expect(dirty.textScale, 2.5);
+      expect(dirty.textScale, 3.0);
       expect(dirty.scrollDurationMs, 20000);
       expect(dirty.maxTracks, 0);
       expect(dirty.enabled, isTrue);

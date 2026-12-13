@@ -40,8 +40,9 @@ List<DanmakuItem> filterDanmakuItems(
   return items.where((item) {
     switch (item.type) {
       case DanmakuType.scroll:
-      case DanmakuType.reverse:
         return style.showScroll;
+      case DanmakuType.reverse:
+        return style.showReverse;
       case DanmakuType.top:
         return style.showTop;
       case DanmakuType.bottom:
@@ -72,6 +73,7 @@ class DanmakuOverlay extends StatefulWidget {
     required this.items,
     required this.position,
     required this.style,
+    this.fontFamily,
     this.liveItems = const [],
     this.liveNowMs,
     this.playing = false,
@@ -97,6 +99,7 @@ class DanmakuOverlay extends StatefulWidget {
   final int? liveNowMs;
 
   final DanmakuStyle style;
+  final String? fontFamily;
 
   /// 播放器是否正在播放：只有播放中才逐帧推进，暂停时弹幕停在原地。
   final bool playing;
@@ -265,6 +268,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
                 liveScene: liveScene,
                 style: style,
                 positionOf: () => _clock.sample(_now()),
+                fontFamily: widget.fontFamily,
                 liveNowOf: liveNowMs == null
                     ? () => _now().millisecondsSinceEpoch
                     : () => liveNowMs,
@@ -278,6 +282,17 @@ class _DanmakuOverlayState extends State<DanmakuOverlay>
     );
   }
 }
+
+typedef DanmakuTextKey = ({
+  String text,
+  double fontSize,
+  double strokeWidth,
+  int? color,
+  double opacity,
+  FontWeight weight,
+  String? family,
+  DanmakuColorMode colorMode,
+});
 
 /// 文本排版 + 位图缓存。
 ///
@@ -309,8 +324,8 @@ class DanmakuTextLayoutCache {
   /// 2 倍栅格化 + 缩小一半绘制，是为了让平移后的位图仍然锐利（1 倍缩放会糊）。
   static const double glyphScale = 2;
 
-  final Map<(String, double, double, int, double), TextPainter> _layouts = {};
-  final Map<(String, double, double, int, double), DanmakuGlyphs> _glyphs = {};
+  final Map<DanmakuTextKey, TextPainter> _layouts = {};
+  final Map<DanmakuTextKey, DanmakuGlyphs> _glyphs = {};
   int _layoutCount = 0;
   int _rasterCount = 0;
 
@@ -321,7 +336,7 @@ class DanmakuTextLayoutCache {
   int get rasterCount => _rasterCount;
 
   TextPainter resolve({
-    required (String, double, double, int, double) key,
+    required DanmakuTextKey key,
     required TextPainter Function() build,
   }) {
     final cached = _layouts[key];
@@ -336,7 +351,7 @@ class DanmakuTextLayoutCache {
   /// 取（或生成）这一条弹幕的位图：描边与填充在**同一张图**里合成，
   /// 之后每帧只做一次整数平移的 drawImage。
   DanmakuGlyphs glyphs({
-    required (String, double, double, int, double) key,
+    required DanmakuTextKey key,
     required TextPainter Function() fillBuilder,
     TextPainter Function()? strokeBuilder,
   }) {
@@ -414,10 +429,10 @@ class DanmakuPainter extends CustomPainter {
     required this.style,
     required this.positionOf,
     required this.liveNowOf,
+    this.fontFamily,
     this.layoutCache,
     super.repaint,
   });
-
 
   /// 静态弹幕场景（按播放位置查询）。
   final DanmakuScene scene;
@@ -426,6 +441,7 @@ class DanmakuPainter extends CustomPainter {
   final DanmakuScene liveScene;
 
   final DanmakuStyle style;
+  final String? fontFamily;
 
   /// 采样当前播放位置（由渲染时钟插值得到）。
   final Duration Function() positionOf;
@@ -469,11 +485,7 @@ class DanmakuPainter extends CustomPainter {
     }
   }
 
-  void _paintEntries(
-    Canvas canvas,
-    Size size,
-    List<VisibleDanmaku> entries,
-  ) {
+  void _paintEntries(Canvas canvas, Size size, List<VisibleDanmaku> entries) {
     final paint = Paint()..filterQuality = FilterQuality.low;
     for (final entry in entries) {
       final item = entry.item;
@@ -503,63 +515,58 @@ class DanmakuPainter extends CustomPainter {
     }
   }
 
+  FontWeight get _weight => style.textBold ? FontWeight.w700 : FontWeight.w400;
+
   DanmakuGlyphs _glyphsFor(DanmakuItem item, double fontSize) {
-    return _cache.glyphs(
-      key: (item.text, fontSize, style.strokeWidth * 2, item.color, style.opacity),
-      fillBuilder: () => _fillPainter(item, fontSize),
-      strokeBuilder: style.strokeWidth > 0
-          ? () => _strokePainter(item, fontSize)
-          : null,
-    );
-  }
-
-  TextPainter _fillPainter(DanmakuItem item, double fontSize) {
-    final base = Color(item.color);
-    final color = base.withValues(alpha: base.a * style.opacity);
-    return _layout(
-      key: (item.text, fontSize, -1, item.color, style.opacity),
-      build: () => TextPainter(
-        text: TextSpan(
-          text: item.text,
-          style: TextStyle(
-            fontSize: fontSize,
-            color: color,
-            fontWeight: FontWeight.w400,
-            height: 1.2,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      ),
-    );
-  }
-
-  TextPainter _strokePainter(DanmakuItem item, double fontSize) {
     final strokeWidth = style.strokeWidth * 2;
-    return _layout(
-      key: (item.text, fontSize, strokeWidth, 0, style.opacity),
-      build: () => TextPainter(
-        text: TextSpan(
-          text: item.text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w400,
-            height: 1.2,
-            foreground: Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = strokeWidth
-              ..strokeJoin = StrokeJoin.round
-              ..color = Colors.black.withValues(alpha: 0.75 * style.opacity),
-          ),
+    DanmakuTextKey key(int? color) => (
+      text: item.text,
+      fontSize: fontSize,
+      strokeWidth: strokeWidth,
+      color: color,
+      opacity: style.opacity,
+      weight: _weight,
+      family: fontFamily,
+      colorMode: style.colorMode,
+    );
+    final base = style.colorMode == DanmakuColorMode.white
+        ? Colors.white
+        : Color(item.color);
+    late final textStyle = TextStyle(
+      fontSize: fontSize,
+      fontWeight: _weight,
+      fontFamily: fontFamily,
+      height: 1.2,
+    );
+    TextPainter painter(TextStyle style) => TextPainter(
+      text: TextSpan(text: item.text, style: style),
+      textDirection: TextDirection.ltr,
+    );
+    return _cache.glyphs(
+      key: key(base.toARGB32()),
+      fillBuilder: () => painter(
+        textStyle.copyWith(
+          color: base.withValues(alpha: base.a * style.opacity),
         ),
-        textDirection: TextDirection.ltr,
       ),
+      strokeBuilder: strokeWidth <= 0
+          ? null
+          : () => _cache.resolve(
+              key: key(null),
+              build: () => painter(
+                textStyle.copyWith(
+                  foreground: Paint()
+                    ..style = PaintingStyle.stroke
+                    ..strokeWidth = strokeWidth
+                    ..strokeJoin = StrokeJoin.round
+                    ..color = Colors.black.withValues(
+                      alpha: 0.75 * style.opacity,
+                    ),
+                ),
+              ),
+            ),
     );
   }
-
-  TextPainter _layout({
-    required (String, double, double, int, double) key,
-    required TextPainter Function() build,
-  }) => _cache.resolve(key: key, build: build);
 
   /// 计算某条弹幕的绘制位置。
   Offset? _offsetFor(VisibleDanmaku entry, Size size, double textWidth) {
@@ -585,7 +592,9 @@ class DanmakuPainter extends CustomPainter {
       case DanmakuType.bottom:
         final x = (size.width - textWidth) / 2;
         final y =
-            size.height - danmakuBottomPadding - (entry.track + 1) * trackHeight;
+            size.height -
+            danmakuBottomPadding -
+            (entry.track + 1) * trackHeight;
         return Offset(x, y);
     }
   }
@@ -593,7 +602,9 @@ class DanmakuPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant DanmakuPainter oldDelegate) {
     // 逐帧推进走 repaint 通道（渲染时钟），这里只处理「场景/样式换了」。
-    if (oldDelegate.style != style) return true;
+    if (oldDelegate.style != style || oldDelegate.fontFamily != fontFamily) {
+      return true;
+    }
     if (oldDelegate.scene != scene) return true;
     if (oldDelegate.liveScene != liveScene) return true;
     return false;

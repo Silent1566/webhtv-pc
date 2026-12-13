@@ -529,6 +529,7 @@ class Site {
     this.style,
     this.hide = false,
     this.indexs,
+    this.danmaku,
     Map<String, Object?> extra = const {},
   }) : header = header ?? HeaderMap(),
        extra = Map.unmodifiable(extra);
@@ -552,7 +553,25 @@ class Site {
   final Object? style;
   final bool hide;
   final int? indexs;
+
+  /// 站点级弹幕开关（对齐安卓 `Site.getDanmaku()`）：`0` 表示禁用自动弹幕搜索，
+  /// 缺省或非 `0` 表示允许。
+  final int? danmaku;
   final Map<String, Object?> extra;
+
+  /// 本站点是否允许自动搜索弹幕库（`danmaku == 0` 时禁用）。
+  bool get allowsAutoDanmaku => danmaku != 0;
+
+  static int? _parseSiteDanmaku(Object? value) {
+    if (value == null) return null;
+    if (value is bool) return value ? 1 : 0;
+    final parsed = asInt(value);
+    if (parsed != null) return parsed;
+    final text = asString(value)?.trim().toLowerCase();
+    if (text == 'false' || text == 'off' || text == 'no') return 0;
+    if (text == 'true' || text == 'on' || text == 'yes') return 1;
+    return null;
+  }
 
   static Site? fromJson(Object? value) {
     final map = asMap(value);
@@ -576,6 +595,7 @@ class Site {
       'style',
       'hide',
       'indexs',
+      'danmaku',
     };
     final extra = <String, Object?>{};
     for (final entry in map.entries) {
@@ -601,6 +621,7 @@ class Site {
       style: map['style'],
       hide: asFlag(map['hide']),
       indexs: asInt(map['indexs']),
+      danmaku: _parseSiteDanmaku(map['danmaku']),
       extra: extra,
     );
   }
@@ -629,6 +650,7 @@ class Site {
     if (style != null) 'style': style,
     if (hide) 'hide': 1,
     if (indexs != null) 'indexs': indexs,
+    if (danmaku != null) 'danmaku': danmaku,
     ...extra,
   };
 }
@@ -1255,23 +1277,59 @@ enum DanmakuSourceKind {
   /// 静态弹幕文件（`http(s)` 弹幕文件、本地文件）。
   staticFile,
 
-  /// 直播弹幕（`ws`/`wss`）：需要 WebSocket 会话，本阶段不支持。
+  /// 直播弹幕（`ws`/`wss`）：通过 WebSocket 会话接收增量弹幕。
   live,
+
+  /// 站源订阅弹幕（`spider://<siteKey>/<id>`，对齐安卓 `DanmakuUrlPolicy.SourceType.SPIDER`）。
+  spider,
 
   /// 协议不受支持。
   unsupported,
 }
 
+/// 解析严格 `spider://<siteKey>/<id>` 弹幕地址（对齐安卓 `DanmakuUrlPolicy.parseSpider`）。
+({String siteKey, String id})? parseSpiderDanmakuUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty) return null;
+  if (!trimmed.toLowerCase().startsWith('spider://')) return null;
+  if (trimmed.contains('?') || trimmed.contains('#')) return null;
+  final rest = trimmed.substring('spider://'.length);
+  final slash = rest.indexOf('/');
+  if (slash <= 0 || slash >= rest.length - 1) return null;
+  final rawAuthority = rest.substring(0, slash);
+  final rawPath = rest.substring(slash + 1);
+  if (rawPath.contains('/')) return null;
+  try {
+    final siteKey = Uri.decodeComponent(rawAuthority).trim();
+    final id = Uri.decodeComponent(rawPath).trim();
+    if (siteKey.isEmpty || id.isEmpty) return null;
+    return (siteKey: siteKey, id: id);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 构造标准 `spider://<encodedSiteKey>/<encodedId>` 地址。
+String buildSpiderDanmakuUrl(String siteKey, String id) {
+  final key = siteKey.trim();
+  final itemId = id.trim();
+  if (key.isEmpty || itemId.isEmpty) {
+    throw ArgumentError('Invalid spider danmaku source');
+  }
+  return 'spider://${Uri.encodeComponent(key)}/${Uri.encodeComponent(itemId)}';
+}
+
 /// 一个弹幕源（播放结果里的 `danmaku` 条目）。
 ///
 /// 字段与 WebHTV Android 的 `com.fongmi.android.tv.bean.Danmaku` 对齐：
-/// `name`、`url`，外加 `source`/`from`/`site` 等来源标记。
+/// `name`、`url`，外加 `source`/`from`/`site` 与 `apiSourceName` 来源标记。
 /// 解析细节见 `lib/core/danmaku.dart`。
 class DanmakuSource {
   const DanmakuSource({
     required this.url,
     this.name = '',
     this.source = '',
+    this.apiSourceName = '',
     this.selected = false,
   });
 
@@ -1281,7 +1339,24 @@ class DanmakuSource {
   /// 来源标记（`source`/`from`/`site`/`provider`/`platform` 任一）。
   final String source;
 
+  /// API 来源名（`apiSourceName`/`apiSource`/`api_source`/`api_source_name`）。
+  final String apiSourceName;
+
   final bool selected;
+
+  DanmakuSource copyWith({
+    String? url,
+    String? name,
+    String? source,
+    String? apiSourceName,
+    bool? selected,
+  }) => DanmakuSource(
+    url: url ?? this.url,
+    name: name ?? this.name,
+    source: source ?? this.source,
+    apiSourceName: apiSourceName ?? this.apiSourceName,
+    selected: selected ?? this.selected,
+  );
 
   /// 展示名：名称 → 来源 → 地址末段（对齐 Android `Danmaku.getName`）。
   String get displayName {
@@ -1293,21 +1368,30 @@ class DanmakuSource {
   /// 地址是否是直播弹幕（`ws`/`wss`）。
   bool get isLive => classify() == DanmakuSourceKind.live;
 
+  /// 地址是否是站源订阅弹幕（`spider://`）。
+  bool get isSpider => classify() == DanmakuSourceKind.spider;
+
   Map<String, Object?> toJson() => {
     'name': name,
     'url': url,
     'source': source,
+    if (apiSourceName.isNotEmpty) 'apiSourceName': apiSourceName,
     'selected': selected,
   };
 
   /// 判定源类型（与 Android `DanmakuUrlPolicy.classify` 取舍一致）：
-  /// `http/https/file` → 静态；`ws/wss` → 直播；其余 → 不支持。
+  /// `http/https/file` → 静态；`ws/wss` → 直播；`spider://` → 站源订阅；其余 → 不支持。
   DanmakuSourceKind classify() {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return DanmakuSourceKind.unsupported;
     // Windows 盘符路径（`C:\...`）先于 URI 解析判定，否则会被当成 scheme。
     if (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(trimmed)) {
       return DanmakuSourceKind.staticFile;
+    }
+    if (trimmed.toLowerCase().startsWith('spider:')) {
+      return parseSpiderDanmakuUrl(trimmed) != null
+          ? DanmakuSourceKind.spider
+          : DanmakuSourceKind.unsupported;
     }
     final uri = Uri.tryParse(trimmed);
     if (uri == null) return DanmakuSourceKind.unsupported;

@@ -108,11 +108,28 @@ void main() {
       );
     });
 
+    test('reverse and scroll switches filter independently', () {
+      const scroll = DanmakuItem(timeMs: 0, text: 'scroll');
+      const reverse = DanmakuItem(
+        timeMs: 0,
+        text: 'reverse',
+        type: DanmakuType.reverse,
+      );
+      const items = [scroll, reverse];
+      expect(
+        filterDanmakuItems(items, const DanmakuStyle(showReverse: false)),
+        [scroll],
+      );
+      expect(filterDanmakuItems(items, const DanmakuStyle(showScroll: false)), [
+        reverse,
+      ]);
+    });
+
     test('样式参数被夹紧到合理区间', () {
       const style = DanmakuStyle();
       expect(style.copyWith(opacity: 5).opacity, 1.0);
       expect(style.copyWith(opacity: 0).opacity, 0.1);
-      expect(style.copyWith(textScale: 99).textScale, 2.5);
+      expect(style.copyWith(textScale: 99).textScale, 3.0);
       expect(style.copyWith(textScale: 0).textScale, 0.5);
       // 开关与类型开关不被夹紧影响。
       final off = style.copyWith(enabled: false);
@@ -205,6 +222,39 @@ void main() {
         ),
       );
       expect(painterOf(tester).debugPositionMs, 3000);
+    });
+
+    testWidgets('font family, bold and color mode invalidate cached glyphs', (
+      tester,
+    ) async {
+      Future<DanmakuPainter> draw(DanmakuStyle style, String? family) async {
+        await tester.pumpWidget(
+          host(
+            DanmakuOverlay(
+              items: items,
+              position: const Duration(seconds: 1),
+              style: style,
+              fontFamily: family,
+            ),
+          ),
+        );
+        return painterOf(tester);
+      }
+
+      const plain = DanmakuStyle();
+      final first = await draw(plain, null);
+      final cache = first.debugLayoutCache;
+      expect(cache.rasterCount, 1);
+      final custom = await draw(plain, 'Demo');
+      expect(custom.shouldRepaint(first), isTrue);
+      expect(cache.rasterCount, 2);
+      final bold = plain.copyWith(textBold: true);
+      await draw(bold, 'Demo');
+      expect(cache.rasterCount, 3);
+      await draw(bold.copyWith(colorMode: DanmakuColorMode.white), 'Demo');
+      expect(cache.rasterCount, 4);
+      await draw(plain, null);
+      expect(cache.rasterCount, 4);
     });
 
     testWidgets('重建后继续复用排版缓存（缓存挂在叠加层，不在每帧的绘制器里）', (

@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 
 import '../core/danmaku_style.dart';
 import '../core/protocol.dart';
+import '../services/danmaku_font_service.dart';
 import 'player_overlay.dart' show PlayerGlassDropdown, showPlayerGlassSheet;
 import 'tokens.dart';
 
@@ -22,7 +23,13 @@ import 'tokens.dart';
 ///
 /// 返回值只表达「下一步」，不表达「弹层里改了什么」：显示项已经通过
 /// [DanmakuSettingsSheet.onChanged] 即时生效，源切换也已经在弹层内完成。
-enum DanmakuSheetAction { closed, openFullPage, openSearch }
+enum DanmakuSheetAction {
+  closed,
+  openFullPage,
+  openSearch,
+  openContent,
+  openLocalFile,
+}
 
 /// 弹层展示的本集弹幕源快照。
 ///
@@ -80,6 +87,8 @@ Future<DanmakuSheetAction> showDanmakuSettingsSheet(
   required DanmakuSourceView sourceView,
   required Future<DanmakuSourceLoadOutcome> Function(DanmakuSource)
   onSelectSource,
+  List<DanmakuFontEntry> fonts = const [],
+  Future<DanmakuFontEntry?> Function()? onImportFont,
 }) async {
   final result = await showPlayerGlassSheet<DanmakuSheetAction>(
     context: context,
@@ -90,6 +99,8 @@ Future<DanmakuSheetAction> showDanmakuSettingsSheet(
       onChanged: onChanged,
       sourceView: sourceView,
       onSelectSource: onSelectSource,
+      fonts: fonts,
+      onImportFont: onImportFont,
     ),
   );
   return result ?? DanmakuSheetAction.closed;
@@ -103,12 +114,16 @@ class DanmakuSettingsSheet extends StatefulWidget {
     required this.onChanged,
     required this.sourceView,
     required this.onSelectSource,
+    this.fonts = const [],
+    this.onImportFont,
   });
 
   final DanmakuStyle style;
   final ValueChanged<DanmakuStyle> onChanged;
   final DanmakuSourceView sourceView;
   final Future<DanmakuSourceLoadOutcome> Function(DanmakuSource) onSelectSource;
+  final List<DanmakuFontEntry> fonts;
+  final Future<DanmakuFontEntry?> Function()? onImportFont;
 
   @override
   State<DanmakuSettingsSheet> createState() => _DanmakuSettingsSheetState();
@@ -117,6 +132,8 @@ class DanmakuSettingsSheet extends StatefulWidget {
 class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
   late DanmakuStyle _style = widget.style;
   late DanmakuSourceView _sourceView = widget.sourceView;
+  late final _fonts = {for (final entry in widget.fonts) entry.key: entry};
+  bool _importing = false;
   int _tabIndex = 0;
 
   /// 正在请求的源地址：只锁这一行，不让用户连点把上一条请求挤掉。
@@ -135,6 +152,23 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
   void _update(DanmakuStyle next) {
     setState(() => _style = next);
     widget.onChanged(next);
+  }
+
+  Future<void> _importFont() async {
+    setState(() => _importing = true);
+    try {
+      final entry = await widget.onImportFont!();
+      if (!mounted || entry == null) return;
+      _fonts[entry.key] = entry;
+      _update(_style.copyWith(fontKey: entry.key));
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('导入字体失败：$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
   }
 
   @override
@@ -176,6 +210,7 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
             _tabBar(context),
             const Divider(height: 1),
             Flexible(
+              key: ValueKey(_tabIndex),
               child: SingleChildScrollView(
                 key: const ValueKey('player-danmaku-sheet-body'),
                 padding: const EdgeInsets.fromLTRB(
@@ -197,17 +232,22 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
               ),
               child: Row(
                 children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        key: const ValueKey('player-danmaku-reset'),
-                        onPressed: () => _update(DanmakuStyle.defaults),
-                        child: const Text('恢复默认'),
-                      ),
-                    ),
+                  TextButton(
+                    key: const ValueKey('player-danmaku-reset'),
+                    onPressed: () => _update(DanmakuStyle.defaults),
+                    child: const Text('恢复默认'),
                   ),
-                  const SizedBox(width: AppSpace.sm),
+                  if (_tabIndex < 3)
+                    TextButton(
+                      key: const ValueKey('player-danmaku-reset-tab'),
+                      onPressed: () => _update(switch (_tabIndex) {
+                        0 => _style.resetDisplay(),
+                        1 => _style.resetTiming(),
+                        _ => _style.resetTracks(),
+                      }),
+                      child: const Text('重置本页'),
+                    ),
+                  const Spacer(),
                   FilledButton.tonal(
                     key: const ValueKey('player-danmaku-full-page'),
                     onPressed: () => _finish(DanmakuSheetAction.openFullPage),
@@ -422,8 +462,8 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         valueText: _percent(_style.textScale),
         value: _style.textScale,
         min: 0.5,
-        max: 2.0,
-        divisions: 15,
+        max: 3.0,
+        divisions: 25,
         onChanged: (value) => _update(_style.copyWith(textScale: value)),
       ),
       _sliderTile(
@@ -438,6 +478,21 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         max: 2,
         divisions: 20,
         onChanged: (value) => _update(_style.copyWith(strokeWidth: value)),
+      ),
+      _switchTile(
+        field: 'textBold',
+        title: '粗体',
+        subtitle: '加粗弹幕文字',
+        value: _style.textBold,
+        onChanged: (value) => _update(_style.copyWith(textBold: value)),
+      ),
+      DanmakuAppearanceChoices(
+        keyPrefix: 'player-danmaku',
+        style: _style,
+        fonts: _fonts.values.toList(),
+        onChanged: _update,
+        onImport: widget.onImportFont == null ? null : _importFont,
+        busy: _importing,
       ),
     ],
   );
@@ -476,12 +531,30 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         label: '时间偏移',
         valueText: _offsetLabel(_style.timeOffsetMs),
         value: _style.timeOffsetMs.toDouble(),
-        min: -5000,
-        max: 5000,
-        divisions: 20,
+        min: -60000,
+        max: 60000,
+        divisions: 240,
         onChanged: (value) =>
             _update(_style.copyWith(timeOffsetMs: _snap(value, 500))),
       ),
+      Wrap(
+        spacing: AppSpace.xs,
+        children: [
+          for (final delta in const [-10000, -1000, -500, 0, 500, 1000, 10000])
+            TextButton(
+              key: delta == 0
+                  ? const ValueKey('player-danmaku-offset-zero')
+                  : ValueKey('player-danmaku-offset-step-$delta'),
+              onPressed: () => _update(
+                _style.copyWith(
+                  timeOffsetMs: delta == 0 ? 0 : _style.timeOffsetMs + delta,
+                ),
+              ),
+              child: Text(delta == 0 ? '归零' : _offsetLabel(delta)),
+            ),
+        ],
+      ),
+      Text('仅对本次播放生效，切换视频自动归零', style: Theme.of(context).textTheme.bodySmall),
     ],
   );
 
@@ -495,12 +568,49 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         label: '区域',
         valueText: _percent(_style.areaRatio),
         value: _style.areaRatio,
-        min: 0.2,
-        max: 0.9,
-        divisions: 7,
+        min: 0.1,
+        max: 1.0,
+        divisions: 9,
         onChanged: (value) => _update(_style.copyWith(areaRatio: value)),
       ),
       _tracksTile(context),
+      _sliderTile(
+        context,
+        field: 'lineSpacing',
+        label: '行距',
+        valueText: '${_style.lineSpacing.toStringAsFixed(1)}×',
+        value: _style.lineSpacing,
+        min: 1.0,
+        max: 2.0,
+        divisions: 10,
+        onChanged: (value) => _update(_style.copyWith(lineSpacing: value)),
+      ),
+      _sliderTile(
+        context,
+        field: 'maxOnScreen',
+        label: '同屏上限',
+        valueText: _style.maxOnScreen == 0 ? '不限' : '${_style.maxOnScreen} 条',
+        value: _style.maxOnScreen.toDouble(),
+        min: 0,
+        max: 500,
+        divisions: 50,
+        onChanged: (value) =>
+            _update(_style.copyWith(maxOnScreen: value.round())),
+      ),
+      _switchTile(
+        field: 'massiveMode',
+        title: '海量弹幕模式',
+        subtitle: '轨道满时允许弹幕重叠',
+        value: _style.massiveMode,
+        onChanged: (value) => _update(_style.copyWith(massiveMode: value)),
+      ),
+      _switchTile(
+        field: 'safeArea',
+        title: '字幕安全区',
+        subtitle: '为底部字幕预留空间',
+        value: _style.safeArea,
+        onChanged: (value) => _update(_style.copyWith(safeArea: value)),
+      ),
       _switchTile(
         field: 'showScroll',
         title: '滚动弹幕',
@@ -521,6 +631,20 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         subtitle: '固定在画面下方停留的弹幕',
         value: _style.showBottom,
         onChanged: (value) => _update(_style.copyWith(showBottom: value)),
+      ),
+      _switchTile(
+        field: 'showReverse',
+        title: '反向弹幕',
+        subtitle: '从左向右移动的弹幕',
+        value: _style.showReverse,
+        onChanged: (value) => _update(_style.copyWith(showReverse: value)),
+      ),
+      _switchTile(
+        field: 'showSpecial',
+        title: '高级弹幕',
+        subtitle: '带有特殊位置或动画效果的弹幕',
+        value: _style.showSpecial,
+        onChanged: (value) => _update(_style.copyWith(showSpecial: value)),
       ),
     ],
   );
@@ -553,6 +677,22 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
             label: const Text('搜索弹幕…'),
           ),
         ],
+        const SizedBox(height: AppSpace.sm),
+        OutlinedButton.icon(
+          key: const ValueKey('player-danmaku-open-local-file'),
+          onPressed: () => _finish(DanmakuSheetAction.openLocalFile),
+          icon: const Icon(Icons.folder_open, size: 18),
+          label: const Text('本地弹幕文件…'),
+        ),
+        const SizedBox(height: AppSpace.sm),
+        OutlinedButton.icon(
+          key: const ValueKey('player-danmaku-open-content'),
+          onPressed: _sourceView.itemCount > 0
+              ? () => _finish(DanmakuSheetAction.openContent)
+              : null,
+          icon: const Icon(Icons.list_alt, size: 18),
+          label: const Text('浏览弹幕内容…'),
+        ),
       ],
     );
   }
@@ -894,8 +1034,7 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
           ),
           Slider(
             key: ValueKey('player-danmaku-$field'),
-            // 夹到滑轨区间：手改 settings.json 的字段可能超出弹层给出的范围
-            // （如字号核心允许到 2.5），Slider 会直接断言，整层白屏。
+            // 临时偏移可达 ±300 秒，滑轨仅覆盖 ±60 秒。
             value: value.clamp(min, max),
             min: min,
             max: max,
@@ -904,6 +1043,94 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class DanmakuAppearanceChoices extends StatelessWidget {
+  const DanmakuAppearanceChoices({
+    super.key,
+    required this.keyPrefix,
+    required this.style,
+    required this.fonts,
+    required this.onChanged,
+    this.onImport,
+    this.onDelete,
+    this.busy = false,
+  });
+
+  final String keyPrefix;
+  final DanmakuStyle style;
+  final List<DanmakuFontEntry> fonts;
+  final ValueChanged<DanmakuStyle> onChanged;
+  final VoidCallback? onImport;
+  final ValueChanged<String>? onDelete;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final labelStyle = Theme.of(context).textTheme.bodyLarge;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('颜色模式', style: labelStyle),
+        Wrap(
+          key: ValueKey('$keyPrefix-colorMode'),
+          spacing: AppSpace.sm,
+          children: [
+            for (final mode in DanmakuColorMode.values)
+              ChoiceChip(
+                label: Text(switch (mode) {
+                  DanmakuColorMode.original => '原色',
+                  DanmakuColorMode.white => '纯白',
+                  DanmakuColorMode.colorful => '炫彩',
+                }),
+                selected: style.colorMode == mode,
+                onSelected: (_) => onChanged(style.copyWith(colorMode: mode)),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpace.sm),
+        Text('字体', style: labelStyle),
+        Wrap(
+          key: ValueKey('$keyPrefix-font'),
+          spacing: AppSpace.sm,
+          children: [
+            ChoiceChip(
+              label: const Text('系统默认'),
+              selected: !fonts.any((font) => font.key == style.fontKey),
+              onSelected: busy
+                  ? null
+                  : (_) => onChanged(style.copyWith(fontKey: '')),
+            ),
+            for (final font in fonts)
+              InputChip(
+                key: ValueKey('$keyPrefix-font-${font.key}'),
+                label: Text(font.displayName, overflow: TextOverflow.ellipsis),
+                tooltip: font.key,
+                selected: style.fontKey == font.key,
+                onSelected: busy
+                    ? null
+                    : (_) => onChanged(style.copyWith(fontKey: font.key)),
+                deleteIcon: Icon(
+                  Icons.close,
+                  key: ValueKey('$keyPrefix-font-delete-${font.key}'),
+                ),
+                deleteButtonTooltipMessage: '删除 ${font.displayName}',
+                onDeleted: onDelete == null || busy
+                    ? null
+                    : () => onDelete!(font.key),
+              ),
+            if (onImport != null)
+              ActionChip(
+                key: ValueKey('$keyPrefix-font-import'),
+                avatar: const Icon(Icons.add, size: 18),
+                label: const Text('导入字体…'),
+                onPressed: busy ? null : onImport,
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

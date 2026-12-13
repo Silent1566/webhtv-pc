@@ -11,6 +11,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path/path.dart' as p;
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart' show Player;
 import 'package:media_kit_video/media_kit_video.dart';
@@ -66,6 +67,7 @@ import '../core/tmdb_title.dart';
 import '../services/intro_skip/provider.dart';
 import '../services/intro_skip/registry.dart';
 import '../services/danmaku_auto_pick.dart';
+import '../services/danmaku_font_service.dart';
 import '../services/danmaku_library_service.dart';
 import '../services/danmaku_service.dart';
 import '../services/external_player.dart';
@@ -88,6 +90,7 @@ import '../services/karaoke/karaoke_controller.dart';
 import '../core/audio_ai/audio_ai.dart';
 import '../services/subtitle_service.dart';
 import '../core/ai_content/recommendation.dart';
+import 'danmaku_content_sheet.dart';
 import 'danmaku_engine_view.dart';
 import 'danmaku_settings_page.dart';
 import 'danmaku_settings_sheet.dart';
@@ -834,8 +837,26 @@ class _PlayerPageState extends State<PlayerPage>
   /// 已切集），此时 UI 不渲染任何标记。
   String? _danmakuSourceUrl;
 
-  /// 弹幕显示设置（开关/透明度/字号）。
+  /// 弹幕显示设置（持久化部分，时间偏移拆到 [_danmakuOffsetNotifier]）。
   DanmakuStyle _danmakuStyle = const DanmakuStyle();
+
+  /// 仅对当前播放会话生效的临时弹幕偏移（毫秒）；切集/换媒归零，不落盘。
+  final ValueNotifier<int> _danmakuOffsetNotifier = ValueNotifier<int>(0);
+
+  /// 弹幕内容浏览弹层的实时播放位置通知器。
+  final ValueNotifier<Duration> _danmakuPositionNotifier =
+      ValueNotifier<Duration>(Duration.zero);
+
+  /// 已加载到引擎的外部弹幕字体家族名（null = 系统默认）。
+  String? _danmakuFontFamily;
+  int _danmakuFontGeneration = 0;
+
+  /// 弹幕选源代次：手动选源/搜索/本地导入/切集都会递增，阻断迟到的自动搜索覆盖。
+  int _danmakuSelectionGeneration = 0;
+
+  /// 叠加了当前会话临时偏移的生效样式。
+  DanmakuStyle get _effectiveDanmakuStyle =>
+      _danmakuStyle.copyWith(timeOffsetMs: _danmakuOffsetNotifier.value);
 
   String? _danmakuError;
   String? _lastShownDanmakuError;
@@ -940,7 +961,9 @@ class _PlayerPageState extends State<PlayerPage>
       }
     }
     _danmakuLoader = widget.danmakuLoader ?? DanmakuService();
-    _danmakuStyle = widget.state.danmakuStyle;
+    _danmakuStyle = widget.state.danmakuStyle.withoutSessionOffset();
+    _danmakuOffsetNotifier.value = 0;
+    unawaited(_syncDanmakuFont(_danmakuStyle.fontKey));
     _subtitleStyle = widget.state.subtitleStyle;
     _osdStyle = widget.state.osdStyle;
     _options = widget.state.playerOptions;
@@ -1550,6 +1573,9 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _reportNavigationPlaying();
     _settleDragSeekTarget();
+    if (_danmakuPositionNotifier.value != _controller.position) {
+      _danmakuPositionNotifier.value = _controller.position;
+    }
     _audioAi?.update(
       position: _controller.position,
       playing: _controller.isPlaying && !_controller.isBuffering,
@@ -3464,8 +3490,22 @@ class _PlayerPageState extends State<PlayerPage>
   /// 播放结果没有弹幕时按设置搜索弹幕库（`design/02` §2.3）。
   Future<void> _autoSearchDanmaku() async {
     if (!widget.state.canAutoSearchDanmaku) return;
+    final site = widget.state.siteByKey(_request.siteKey);
+    if (site != null && !site.allowsAutoDanmaku) {
+      widget.state.log.debug(
+        '站点 ${_request.siteKey} 配置 danmaku=0，跳过自动弹幕搜索',
+        scope: 'danmaku',
+      );
+      return;
+    }
     final sources = widget.state.resolvedDanmakuSources.sources;
     if (sources.isEmpty) return;
+    final generation = _mediaGeneration;
+    final selectionGeneration = _danmakuSelectionGeneration;
+    bool isAutoOwned() =>
+        mounted &&
+        generation == _mediaGeneration &&
+        selectionGeneration == _danmakuSelectionGeneration;
     final query = _danmakuQuery();
     final memory = widget.state.danmakuMatchFor(
       siteKey: _request.siteKey,
@@ -3475,6 +3515,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (memory != null) {
       await _loadDanmakuSource(
         origin: 'auto:memory',
+        selectionGeneration: selectionGeneration,
         DanmakuSource(
           url: memory.url,
           name: memory.title,
@@ -3483,9 +3524,8 @@ class _PlayerPageState extends State<PlayerPage>
       );
       return;
     }
-    final generation = _mediaGeneration;
     var entries = await _searchDanmakuEntries(sources, query);
-    if (!mounted || generation != _mediaGeneration) return;
+    if (!isAutoOwned()) return;
     // 阈值必须比较**实际检索用的片名**：用 AI 改名重搜后仍拿旧名打分，
     // 真名与原名不相似时真实命中会被 0.6 阈值丢掉。
     var matchQuery = query;
@@ -3495,7 +3535,7 @@ class _PlayerPageState extends State<PlayerPage>
         siteKey: query.siteKey,
         vodId: query.vodId,
       );
-      if (!mounted || generation != _mediaGeneration) return;
+      if (!isAutoOwned()) return;
       if (title != null && title != query.title) {
         entries = await _searchDanmakuEntries(sources, query, title: title);
         if (entries.isNotEmpty) {
@@ -3509,7 +3549,7 @@ class _PlayerPageState extends State<PlayerPage>
         }
       }
     }
-    if (!mounted || generation != _mediaGeneration) return;
+    if (!isAutoOwned()) return;
     // 阈值仍然前置过滤：低于阈值只说明「标题不像」，不能因为"恰好载得动"
     // 就把无关弹幕记成本集的匹配（记忆一旦写下会一直命中）。
     final ranked = rankDanmakuEntries(
@@ -3523,7 +3563,7 @@ class _PlayerPageState extends State<PlayerPage>
     final best = await autoLoadDanmakuCandidates(
       ranked: ranked,
       load: (entry) async {
-        if (!mounted || generation != _mediaGeneration) return false;
+        if (!isAutoOwned()) return false;
         attempted++;
         return _loadDanmakuSource(
           DanmakuSource(
@@ -3533,10 +3573,11 @@ class _PlayerPageState extends State<PlayerPage>
           ),
           quiet: true,
           origin: 'auto:candidate',
+          selectionGeneration: selectionGeneration,
         );
       },
     );
-    if (!mounted || generation != _mediaGeneration) return;
+    if (!isAutoOwned()) return;
     if (best == null) {
       _showPlayerMessage('没有可用的弹幕来源（已尝试 $attempted 个）');
       return;
@@ -3561,6 +3602,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 筛选与分组都在对话框里（`danmaku_search_dialog.dart`）：播放页只负责
   /// 「把当前在用的源和本集查询递进去」以及「选中之后的那条链」。
   Future<void> _showDanmakuSearch() async {
+    final generation = _mediaGeneration;
     final selected = await showDanmakuSearchDialog(
       blurBackdrop: false,
       context: context,
@@ -3569,7 +3611,10 @@ class _PlayerPageState extends State<PlayerPage>
       initialKeyword: _request.vodName,
       currentUrl: _danmakuSourceUrl,
     );
-    if (selected == null || !mounted) return;
+    if (selected == null || !mounted || generation != _mediaGeneration) return;
+    final selectionGeneration = ++_danmakuSelectionGeneration;
+    await _teardownLiveSession('danmaku-search');
+    if (!mounted || generation != _mediaGeneration) return;
     await _loadDanmakuSource(
       DanmakuSource(
         url: selected.url,
@@ -3577,6 +3622,7 @@ class _PlayerPageState extends State<PlayerPage>
         source: selected.providerId,
       ),
       origin: 'search:selected',
+      selectionGeneration: selectionGeneration,
     );
     await widget.state.learnBusinessTitle(
       rawTitle: _request.vodName,
@@ -3748,9 +3794,14 @@ class _PlayerPageState extends State<PlayerPage>
     DanmakuSource source, {
     bool quiet = false,
     String origin = 'unknown',
+    int? selectionGeneration,
   }) async {
     final generation = _mediaGeneration;
-    bool isCurrent() => mounted && generation == _mediaGeneration;
+    bool isCurrent() =>
+        mounted &&
+        generation == _mediaGeneration &&
+        (selectionGeneration == null ||
+            selectionGeneration == _danmakuSelectionGeneration);
     final stopwatch = Stopwatch()..start();
     try {
       final document = await _danmakuLoader.load(
@@ -3809,16 +3860,15 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
-  /// 先开页签式弹层调显示参数、切本集弹幕源；返回三态决定下一步。
-  ///
-  /// 弹层里的显示项都经 [_applyDanmakuStyle] 立即应用并落盘；源切换也已经在
-  /// 弹层内完成，所以这里不再有「应用一次」的步骤。
+  /// 先开页签式弹层调显示参数、切本集弹幕源；返回下一步动作。
   Future<void> _openDanmakuQuickSettings() async {
     final resolved = widget.state.resolvedDanmakuSources;
+    final fonts = await widget.state.listDanmakuFonts();
+    if (!mounted) return;
     _danmakuSheetGeneration = _mediaGeneration;
     final action = await showDanmakuSettingsSheet(
       context,
-      style: _danmakuStyle,
+      style: _effectiveDanmakuStyle,
       onChanged: _applyDanmakuStyle,
       sourceView: DanmakuSourceView(
         sources: _request.danmaku,
@@ -3835,6 +3885,8 @@ class _PlayerPageState extends State<PlayerPage>
         libraryTotal: resolved.sources.length,
       ),
       onSelectSource: _selectDanmakuSourceForSheet,
+      fonts: fonts,
+      onImportFont: _importDanmakuFontForSheet,
     );
     _danmakuSheetGeneration = null;
     if (!mounted) return;
@@ -3843,8 +3895,102 @@ class _PlayerPageState extends State<PlayerPage>
         await _openDanmakuSettingsPage();
       case DanmakuSheetAction.openSearch:
         await _showDanmakuSearch();
+      case DanmakuSheetAction.openContent:
+        await _openDanmakuContent();
+      case DanmakuSheetAction.openLocalFile:
+        await _pickLocalDanmakuFile();
       case DanmakuSheetAction.closed:
         break;
+    }
+  }
+
+  Future<DanmakuFontEntry?> _importDanmakuFontForSheet() async {
+    try {
+      final file = await FilePicker.pickFile(
+        dialogTitle: '选择弹幕字体文件',
+        type: FileType.custom,
+        allowedExtensions: const ['ttf', 'otf', 'ttc'],
+      );
+      final path = file?.path;
+      if (path == null || path.isEmpty) return null;
+      final entry = await widget.state.importDanmakuFont(path);
+      return entry;
+    } catch (error) {
+      widget.state.log.warning('导入弹幕字体失败 $error', scope: 'danmaku');
+      if (mounted) {
+        _showPlayerMessage('导入字体失败：$error', kind: ToastKind.error);
+      }
+      return null;
+    }
+  }
+
+  Future<void> _syncDanmakuFont(String fontKey) async {
+    final key = fontKey.trim();
+    final generation = ++_danmakuFontGeneration;
+    if (key.isEmpty) {
+      if (mounted && _danmakuFontFamily != null) {
+        setState(() => _danmakuFontFamily = null);
+      }
+      return;
+    }
+    final family = await widget.state.loadDanmakuFont(key);
+    if (!mounted || generation != _danmakuFontGeneration) return;
+    if (_danmakuFontFamily != family) {
+      setState(() => _danmakuFontFamily = family);
+    }
+  }
+
+  /// 打开弹幕内容浏览/搜索/跟随/跳播弹层。
+  Future<void> _openDanmakuContent() async {
+    if (_danmakuItems.isEmpty) {
+      _showPlayerMessage('当前未加载弹幕');
+      return;
+    }
+    _danmakuPositionNotifier.value = _controller.position;
+    await showDanmakuContentSheet(
+      context,
+      items: _danmakuItems,
+      positionListenable: _danmakuPositionNotifier,
+      durationMs: _controller.duration.inMilliseconds,
+      timeOffsetListenable: _danmakuOffsetNotifier,
+      onSeek: (target) => unawaited(_controller.seek(target)),
+    );
+  }
+
+  /// 选择本地 XML/TXT 弹幕文件并立即载入当前播放。
+  Future<void> _pickLocalDanmakuFile() async {
+    final generation = _mediaGeneration;
+    String? path;
+    try {
+      final file = await FilePicker.pickFile(
+        dialogTitle: '选择本地弹幕文件',
+        type: FileType.custom,
+        allowedExtensions: const ['xml', 'txt'],
+      );
+      path = file?.path;
+    } catch (error) {
+      widget.state.log.warning('选择本地弹幕文件失败 $error', scope: 'danmaku');
+      if (mounted) {
+        _showPlayerMessage('选择本地弹幕失败：$error', kind: ToastKind.error);
+      }
+      return;
+    }
+    if (path == null ||
+        path.isEmpty ||
+        !mounted ||
+        generation != _mediaGeneration) {
+      return;
+    }
+    final selectionGeneration = ++_danmakuSelectionGeneration;
+    await _teardownLiveSession('danmaku-local');
+    if (!mounted || generation != _mediaGeneration) return;
+    final ok = await _loadDanmakuSource(
+      DanmakuSource(url: path, name: p.basename(path), source: 'local'),
+      origin: 'local:picked',
+      selectionGeneration: selectionGeneration,
+    );
+    if (ok && mounted) {
+      _showPlayerMessage('已载入本地弹幕：${p.basename(path)}');
     }
   }
 
@@ -3863,6 +4009,7 @@ class _PlayerPageState extends State<PlayerPage>
         error: '本集已切换，请重新打开弹幕设置',
       );
     }
+    final selectionGeneration = ++_danmakuSelectionGeneration;
     if (source.isLive) {
       // 直播分支不经过 _loadDanmakuSource；不复位点播状态，旧弹幕会继续
       // 和直播弹幕一起被 DanmakuOverlay 渲染。
@@ -3890,7 +4037,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 点播分支不经过直播会话；不先停掉会继续推流并渲染到新弹幕上。
     await _teardownLiveSession('danmaku-switch');
     if (mounted) setState(() {});
-    final ok = await _loadDanmakuSource(source, origin: 'sheet:switch');
+    final ok = await _loadDanmakuSource(source, origin: 'sheet:switch', selectionGeneration: selectionGeneration);
     return DanmakuSourceLoadOutcome(
       ok: ok,
       currentUrl: _danmakuSourceUrl,
@@ -3912,22 +4059,32 @@ class _PlayerPageState extends State<PlayerPage>
       ),
     );
     if (!mounted) return;
-    setState(() => _danmakuStyle = widget.state.danmakuStyle);
+    final synced = widget.state.danmakuStyle.withoutSessionOffset();
+    setState(() => _danmakuStyle = synced);
+    unawaited(_syncDanmakuFont(synced.fontKey));
   }
 
-  /// 应用并持久化弹幕显示样式。
+  /// 应用并持久化弹幕显示样式（时间偏移仅留在当前播放会话，不写盘）。
   ///
   /// 写盘失败只记日志：当前会话的显示效果已经生效，不因为磁盘问题回滚。
   void _applyDanmakuStyle(DanmakuStyle next) {
     if (!mounted) return;
-    setState(() => _danmakuStyle = next);
-    unawaited(
-      widget.state.setDanmakuStyle(next).then((ok) {
-        if (!ok) {
-          widget.state.log.warning('保存弹幕显示设置失败', scope: 'player');
-        }
-      }),
-    );
+    final previous = _danmakuStyle;
+    final persistent = next.withoutSessionOffset();
+    _danmakuOffsetNotifier.value = next.timeOffsetMs;
+    setState(() => _danmakuStyle = persistent);
+    if (persistent.fontKey != previous.fontKey) {
+      unawaited(_syncDanmakuFont(persistent.fontKey));
+    }
+    if (persistent != previous) {
+      unawaited(
+        widget.state.setDanmakuStyle(persistent).then((ok) {
+          if (!ok) {
+            widget.state.log.warning('保存弹幕显示设置失败', scope: 'player');
+          }
+        }),
+      );
+    }
   }
 
   /// 字幕菜单：外挂 / 内嵌 / 关闭（§13.3「字幕可开启和关闭」）。
@@ -4349,6 +4506,10 @@ class _PlayerPageState extends State<PlayerPage>
             _controller.subtitleBusy);
     _refreshOwner = refreshOwner;
     if (refreshOwner == null) _refreshRestore = null;
+    _danmakuSelectionGeneration++;
+    if (!coreSwitch && refreshOwner == null) {
+      _danmakuOffsetNotifier.value = 0;
+    }
     _pendingQualitySelection = null;
     _loadError = null;
     _controller.invalidateMediaSpecs(notify: false);
@@ -4584,6 +4745,9 @@ class _PlayerPageState extends State<PlayerPage>
     _persistProgress();
     _progressReady = false;
     _mediaGeneration++;
+    _danmakuSelectionGeneration++;
+    _danmakuPositionNotifier.dispose();
+    _danmakuOffsetNotifier.dispose();
     // 直播弹幕会话是网络资源，必须显式关闭（§20 资源释放）。
     unawaited(_teardownLiveSession('dispose'));
     _sleepTicker?.cancel();
@@ -6028,7 +6192,8 @@ class _PlayerPageState extends State<PlayerPage>
                               child: DanmakuEngineView(
                                 items: _danmakuItems,
                                 position: _controller.position,
-                                style: _danmakuStyle,
+                                style: _effectiveDanmakuStyle,
+                                fontFamily: _danmakuFontFamily,
                                 playing: _controller.isPlaying,
                                 rate: _controller.rate,
                                 held: _pictureStalled,
