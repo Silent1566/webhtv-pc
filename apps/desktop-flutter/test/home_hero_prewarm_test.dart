@@ -636,7 +636,28 @@ void main() {
 
     testWidgets('预热发布不替换正在轮播的作品，也不删除本轮仍需解码的图片', (tester) async {
       final dir = Directory.systemTemp.createTempSync('hero-prewarm-stable-');
-      addTearDown(() => dir.deleteSync(recursive: true));
+      Future<void> finishImagePreloads() async {
+        final deadline = Stopwatch()..start();
+        while (PaintingBinding.instance.imageCache.pendingImageCount > 0 &&
+            deadline.elapsed < const Duration(seconds: 10)) {
+          await tester.runAsync(() => Future<void>(() {}));
+          tester.binding.scheduleFrame();
+          await tester.pump();
+        }
+        expect(
+          PaintingBinding.instance.imageCache.pendingImageCount,
+          0,
+          reason: '必须先完成 FileImage 解码，不能清空仍在读取文件的 preload',
+        );
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+
+      addTearDown(() async {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+        await dir.delete(recursive: true);
+      });
       final metadata = TmdbService(
         config: () => const TmdbConfig(apiKey: 'fixture'),
         client: MockClient((_) async => http.Response('{}', 200)),
@@ -814,6 +835,7 @@ void main() {
       }
       final poster = File.fromUri(Uri.parse(activeBefore.first.poster!));
       expect(poster.existsSync(), isTrue, reason: '本轮海报也不能被下次预热清理');
+      await finishImagePreloads();
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
       await tester.runAsync(() async {
@@ -847,8 +869,14 @@ void main() {
             .map((item) => item.key),
         isNot(contains('tv:1004')),
       );
+      await finishImagePreloads();
       await tester.pumpWidget(const SizedBox.shrink());
       session.detach();
+      expect(
+        PaintingBinding.instance.imageCache.pendingImageCount,
+        0,
+        reason: '清缓存前必须先完成 FileImage 预加载，避免 Windows 文件句柄遗留',
+      );
       // Windows Flutter 的 ImageCache/FileImage 可能仍保有解码图对应的文件句柄。
       // 在删除临时缓存根之前显式清空先前预热与原始压缩字节验证所用的真实 cache。
       PaintingBinding.instance.imageCache.clear();
