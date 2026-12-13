@@ -38,6 +38,7 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<PlayerMenuPopup> player_menu_popup_;
+  bool dismissing_menu_click_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

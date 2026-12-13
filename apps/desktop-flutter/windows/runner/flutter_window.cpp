@@ -114,8 +114,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Reactivating the player dismisses a native menu without passing that click to playback.
   if (message == WM_MOUSEACTIVATE && HIWORD(lparam) == WM_LBUTTONDOWN &&
       player_menu_popup_ && player_menu_popup_->visible()) {
+    // MA_ACTIVATEANDEAT drops only the down. Keep button-held moves off the
+    // Flutter child too, or it can synthesize a down without a matching up.
+    SetCapture(hwnd);
+    dismissing_menu_click_ = GetCapture() == hwnd;
     webhtv::NativeTrace::Mark("player-menu-outside-click-consumed");
     return MA_ACTIVATEANDEAT;
+  }
+  if (message == WM_CAPTURECHANGED) dismissing_menu_click_ = false;
+  if (dismissing_menu_click_) {
+    if (message == WM_MOUSEMOVE && (wparam & MK_LBUTTON)) return 0;
+    if (message == WM_LBUTTONUP || message == WM_MOUSEMOVE ||
+        message == WM_CANCELMODE ||
+        (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE)) {
+      dismissing_menu_click_ = false;
+      if (GetCapture() == hwnd) ReleaseCapture();
+      if (message == WM_LBUTTONUP) return 0;
+    }
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
