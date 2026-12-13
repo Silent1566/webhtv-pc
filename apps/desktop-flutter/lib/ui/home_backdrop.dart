@@ -13,11 +13,13 @@ class HomeBackdrop extends StatelessWidget {
     required this.items,
     required this.index,
     this.onImageError,
+    this.onFirstFrame,
   });
 
   final List<HomeItem> items;
   final int index;
   final ValueChanged<HomeItem>? onImageError;
+  final ValueChanged<HomeItem>? onFirstFrame;
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +44,10 @@ class HomeBackdrop extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     PosterImage(
+                      key: ValueKey(items[index % items.length].key),
                       url: backdrop,
+                      onFirstFrame: () =>
+                          onFirstFrame?.call(items[index % items.length]),
                       placeholder: const DefaultGlassBackdrop(),
                       onImageError: () =>
                           onImageError?.call(items[index % items.length]),

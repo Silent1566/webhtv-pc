@@ -20,7 +20,12 @@ import 'package:flutter/foundation.dart'
     show ChangeNotifier, ValueNotifier, listEquals;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
+import 'dart:typed_data';
+
+import '../core/ai_content/recommendation.dart' as ai_rec;
 import '../core/detail_recommendation.dart';
+import '../core/home_hero_ranking.dart';
+import '../core/home_recommendation_signal.dart';
 import '../core/watched_recommendation.dart';
 import '../core/following.dart';
 import '../core/following_calendar.dart';
@@ -37,7 +42,11 @@ import '../core/tmdb_config.dart' show tmdbDefaultBackdropSize, tmdbImageBaseOf;
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_route.dart';
 import '../services/home_art_service.dart';
+import '../services/home_hero_poster_prewarmer.dart';
+import '../services/home_hero_prewarm_store.dart';
+import '../services/outbound_proxy.dart';
 import '../services/home_hero_startup_cache.dart';
+import '../services/viewing_report_metadata.dart';
 import '../services/recommendation_feedback_store.dart';
 import '../services/recommendation_watch_store.dart';
 import '../services/search_suggest_service.dart';
@@ -138,6 +147,9 @@ class HomeHeroSession extends ChangeNotifier {
     directory: Directory(_state.paths.cacheDir),
   );
   final _startupEncoder = HomeHeroStartupImageEncoder();
+  late final HomeHeroPosterPrewarmer _posterPrewarmer = HomeHeroPosterPrewarmer(
+    createClient: () => createOutboundHttpClient(_state.outboundProxy),
+  );
   List<CachedHomeHero> _startupSnapshots = const [];
 
   /// 同一命名空间下最多 12 条的**完整**图片副本：热返回时即使 Flutter 的图片缓存
@@ -146,7 +158,53 @@ class HomeHeroSession extends ChangeNotifier {
     directory: Directory(_state.paths.cacheDir),
   );
   Map<String, CachedHomeHero> _sessionByBinding = const {};
+  Map<String, CachedHomeHero> _activePrewarmImages = const {};
   String _sessionSaveKey = '';
+  late final HomeHeroPrewarmStore _prewarmStore = HomeHeroPrewarmStore(
+    directory: Directory(_state.paths.cacheDir),
+    clock: _clock,
+  );
+  List<PrewarmedHomeHeroEntry> _prewarmEntries = const [];
+  String _prewarmSaveKey = '';
+  List<ai_rec.RecommendationCard> _aiRecommendations = const [];
+  bool _aiCacheLoading = false;
+  String _aiCacheKey = '';
+  bool _listeningSignals = false;
+  Map<String, HomeRecommendationOrigin> _heroOriginsByKey = const {};
+  String _profileCacheKey = '';
+  HomeUserPreferenceProfile _cachedProfile = HomeUserPreferenceProfile.empty;
+
+  /// 查询首页大推荐位某条作品的原始来源（用于点击/播放来源归因）。
+  HomeRecommendationOrigin? heroOriginFor(String key) => _heroOriginsByKey[key];
+
+  /// 当前投影使用的用户偏好画像快照。
+  HomeUserPreferenceProfile get currentPreferenceProfile => _cachedProfile;
+
+  /// 同步首页 AI 推荐行的结果进入大推荐候选池（不发起额外付费请求）。
+  void updateAiRecommendations(List<ai_rec.RecommendationCard> cards) {
+    if (_disposed) return;
+    final next = List<ai_rec.RecommendationCard>.unmodifiable(cards);
+    if (_sameAiCards(_aiRecommendations, next)) return;
+    _aiRecommendations = next;
+    _ensureRecommendationMeta();
+    notifyListeners();
+  }
+
+  static bool _sameAiCards(
+    List<ai_rec.RecommendationCard> a,
+    List<ai_rec.RecommendationCard> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].title != b[i].title ||
+          a[i].tmdbId != b[i].tmdbId ||
+          a[i].mediaType != b[i].mediaType ||
+          a[i].posterUrl != b[i].posterUrl) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// 本次挂载是否优先用磁盘副本：只有「已经在看这一页」的返回才这么选，第一次
   /// 进入仍走网络（第一帧不该被一串磁盘解码拖住）。
@@ -262,8 +320,10 @@ class HomeHeroSession extends ChangeNotifier {
     _heroScanRunning = false;
     _heroProbe.clear();
     _startupEncoder.clear();
+    _posterPrewarmer.clear();
     _startupSaveKey = '';
     _sessionSaveKey = '';
+    _prewarmSaveKey = '';
     // 推荐请求没人等了：撤销这一次，下次挂载按缓存重来。豆颛 750ms 限速定时器
     // 挂在租约上，留着它会活过页面（也与「最后一个租约释放就关掉 provider」同一纪律）。
     if (_recommendationsStarted) {
@@ -289,8 +349,10 @@ class HomeHeroSession extends ChangeNotifier {
       _heroScanRunning = false;
       _heroProbe.clear();
       _startupEncoder.clear();
+      _posterPrewarmer.clear();
       _startupSaveKey = '';
       _sessionSaveKey = '';
+      _prewarmSaveKey = '';
       _railMetaPending.clear();
       _heroMatches.clear();
       _resumeMetaKey = '';
@@ -335,11 +397,21 @@ class HomeHeroSession extends ChangeNotifier {
       _observedWatched = watched.works;
       watched.addListener(_onWatchedChanged);
     }
+    if (!_listeningSignals) {
+      _listeningSignals = true;
+      final signals = _state.homeRecommendationSignals;
+      signals.addListener(_onSignalsChanged);
+      if (signals.signals.isNotEmpty) {
+        _profileCacheKey = '';
+        notifyListeners();
+      }
+    }
     // 只在 TMDB 真正配置好时启动：未配置时建状态也没用，
     // 反而会在测试拆除后留下请求超时定时器。
     if (_state.tmdbConfig.isReady) {
       unawaited(tmdbHome.refresh());
     }
+    unawaited(_loadCachedAiRecommendations());
     unawaited(_loadRecommendations());
     unawaited(_loadHot());
     unawaited(_loadAir());
@@ -349,6 +421,56 @@ class HomeHeroSession extends ChangeNotifier {
     if (_disposed) return;
     _homeTmdb?.filtersChanged();
     notifyListeners();
+  }
+
+  void _onSignalsChanged() {
+    if (_disposed) return;
+    _profileCacheKey = '';
+    notifyListeners();
+  }
+
+  /// 只读本机已有的 AI 推荐缓存（零联网、零 token 消耗），供大推荐位第一时间参与加权。
+  Future<void> _loadCachedAiRecommendations() async {
+    if (_disposed || _aiCacheLoading || !_state.aiReady) return;
+    final history = _state.recentHistory(limit: 24);
+    final request = ai_rec.RecommendationRequest(
+      source: ai_rec.RecommendationSource.history,
+      siteKey: _state.selectedSite?.key ?? '',
+      contexts: [
+        for (final row in history)
+          ai_rec.WatchContextItem(
+            title: row.vodName,
+            mediaType: row.mediaType == 'movie'
+                ? ai_rec.RecommendationMediaType.movie
+                : ai_rec.RecommendationMediaType.tv,
+            year: int.tryParse(row.vodYear),
+            lastWatchedAtMs: row.updatedAt,
+            sourceLabel: row.siteKey,
+          ),
+      ],
+    );
+    final cacheKey = jsonEncode([
+      _contextKey,
+      _state.aiConfig.model,
+      history.length,
+      history.isEmpty ? 0 : history.first.updatedAt,
+    ]);
+    if (cacheKey == _aiCacheKey) return;
+    _aiCacheKey = cacheKey;
+    _aiCacheLoading = true;
+    try {
+      final lookup = await _state.aiIntegration.recommendation.loadCached(
+        request: request,
+      );
+      if (_disposed || cacheKey != _aiCacheKey) return;
+      if (lookup.hasItems) {
+        updateAiRecommendations(lookup.cards);
+      }
+    } catch (_) {
+      // AI 缓存读取失败不影响大推荐位主流程。
+    } finally {
+      _aiCacheLoading = false;
+    }
   }
 
   void _onWatchedChanged() {
@@ -926,6 +1048,7 @@ class HomeHeroSession extends ChangeNotifier {
         external: external,
         pinned: (entry) => overrides.of(entry.vodId),
         revalidateKnownIdentity: state.database != null,
+        scrapedEpisodeHistoryKeys: {homeHistoryKey(row)},
         isCurrent: current,
       );
     } else if (item.following case final row?) {
@@ -957,6 +1080,7 @@ class HomeHeroSession extends ChangeNotifier {
         before.poster != after.poster ||
         before.subtitle != after.subtitle ||
         before.overview != after.overview ||
+        before.episodeLabel != after.episodeLabel ||
         !listEquals(before.tags, after.tags)) {
       notifyListeners();
     }
@@ -978,12 +1102,17 @@ class HomeHeroSession extends ChangeNotifier {
     final pipeline = state.metaPipeline;
     final enabled = state.externalMetaEnabled;
     final overrides = state.metaOverrides;
+    final episodeHistoryKeys = {
+      for (final hero in feed.hero)
+        if (hero.kind == HomeItemKind.resume) hero.key,
+    };
     final key = jsonEncode([
       identityHashCode(state),
       state.activeSourceKey,
       state.tmdbConfigRevision,
       pipeline.toJson(),
       enabled,
+      episodeHistoryKeys.toList(),
       for (final entry in rows.entries)
         [
           entry.key,
@@ -992,6 +1121,7 @@ class HomeHeroSession extends ChangeNotifier {
           entry.value.vodName,
           entry.value.vodPic,
           entry.value.vodYear,
+          entry.value.episodeName,
           overrides.of(entry.value.vodId)?.key,
         ],
     ]);
@@ -1031,17 +1161,28 @@ class HomeHeroSession extends ChangeNotifier {
             external: enabled ? state.externalMetaService : null,
             pinned: (row) => overrides.of(row.vodId),
             revalidateKnownIdentity: state.database != null,
+            scrapedEpisodeHistoryKeys: episodeHistoryKeys,
             isCurrent: current,
           );
       if (!completed.isCompleted) completed.complete();
       if (!current() || resolved.isEmpty) return;
+      _state.log.info(
+        'event=home_resume_meta_resolved count=${resolved.length} episodeLabels=${resolved.values.where((item) => item.episodeLabel.isNotEmpty).length}',
+        scope: 'home',
+      );
       _commit(() => _resumeMeta.addAll(resolved));
     });
   }
 
   void _ensureRecommendationMeta() {
     if (!_pageVisible) return;
+    final aiEntries = _aiRecommendationItems()
+        .map((item) => item.entry)
+        .nonNulls
+        .where((entry) => entry.item.identity != null)
+        .take(_heroRecommendBudgetForMeta);
     final entries = {
+      for (final entry in aiEntries) entry.key: entry,
       for (final row in [
         ..._recommendations.values,
         if (_homeTmdb != null)
@@ -1168,7 +1309,32 @@ class HomeHeroSession extends ChangeNotifier {
     });
   }
 
+  HomeItem _withResumeEpisode(HomeItem item) {
+    final history = item.history;
+    if (history == null || item.kind != HomeItemKind.resume) return item;
+    final identity = TmdbIdentity.from(history.mediaType, history.tmdbId);
+    for (final meta in [
+      _heroCandidateMeta[item.key],
+      _resumeMeta[item.key],
+      _followingMeta[item.key],
+      _art[item.key],
+    ]) {
+      if (meta == null ||
+          meta.episodeLabel.isEmpty ||
+          meta.episodeSourceName != history.episodeName ||
+          (identity != null && meta.episodeIdentity != identity)) {
+        continue;
+      }
+      return item.copyWith(
+        episodeLabel: meta.episodeLabel,
+        reason: homeResumeReason(history, episodeLabel: meta.episodeLabel),
+      );
+    }
+    return item;
+  }
+
   HomeItem _withArt(HomeItem item) {
+    item = _withResumeEpisode(item);
     final pipeline = _state.metaPipeline;
     final hidePoster = pipeline.orderOf(MetaField.poster).isEmpty;
     final hideBackdrop = pipeline.orderOf(MetaField.backdrop).isEmpty;
@@ -1371,8 +1537,11 @@ class HomeHeroSession extends ChangeNotifier {
     if (_startupScope == scope && !_startupRestoreRetry) return;
     if (_startupScope != scope) {
       _startupEncoder.clear();
+      _posterPrewarmer.clear();
       _startupSnapshots = const [];
       _sessionByBinding = const {};
+      _activePrewarmImages = const {};
+      _prewarmEntries = const [];
       _failedStartupKeys.clear();
       _lastDisplayedHeroes.clear();
     }
@@ -1382,6 +1551,7 @@ class HomeHeroSession extends ChangeNotifier {
     final generation = ++_startupRestoreGeneration;
     _startupSaveKey = '';
     _sessionSaveKey = '';
+    _prewarmSaveKey = '';
     final restoreClock = Stopwatch()..start();
     final legacyScopes = tmdbIsAutoRoute(_state.tmdbUserConfig.imageBase)
         ? [
@@ -1400,24 +1570,52 @@ class HomeHeroSession extends ChangeNotifier {
       return const [];
     }
 
+    Future<List<PrewarmedHomeHeroEntry>> readPrewarm() async {
+      for (final candidateScope in [scope, ...legacyScopes]) {
+        final entries = await _prewarmStore.readAsync(candidateScope);
+        if (_disposed || generation != _startupRestoreGeneration) {
+          return const [];
+        }
+        if (entries.isNotEmpty) return entries;
+      }
+      return const [];
+    }
+
     unawaited(
-      Future.wait([readCache(_startupCache), readCache(_sessionCache)]).then((
-        snapshots,
-      ) {
+      Future.wait<Object>([
+        readCache(_startupCache),
+        readCache(_sessionCache),
+        readPrewarm(),
+      ]).then((results) {
         if (_disposed || generation != _startupRestoreGeneration) return;
         _startupRestorePending = false;
-        _startupSnapshots = snapshots[0];
+        _startupSnapshots = results[0] as List<CachedHomeHero>;
+        final sessionSnapshots = results[1] as List<CachedHomeHero>;
         _sessionByBinding = {
-          for (final snapshot in snapshots[1]) snapshot.key: snapshot,
+          for (final snapshot in sessionSnapshots) snapshot.key: snapshot,
         };
+        _prewarmEntries = results[2] as List<PrewarmedHomeHeroEntry>;
+        final restoredImages = {
+          for (final snapshot in _startupSnapshots) snapshot.key: snapshot,
+          ..._sessionByBinding,
+        };
+        _activePrewarmImages = {
+          for (final entry in _prewarmEntries)
+            entry.bindingKey: ?restoredImages[entry.bindingKey],
+        };
+        final usable = _prewarmEntries.isNotEmpty
+            ? _prewarmEntries.length
+            : _startupSnapshots.length;
         _state.log.info(
-          'event=cache_restore usable=${_startupSnapshots.length} '
-          'result=${_startupSnapshots.isEmpty ? 'no_usable_snapshot' : 'hit'} '
+          'event=cache_restore usable=$usable prewarm=${_prewarmEntries.length} '
+          'result=${usable == 0 ? 'no_usable_snapshot' : 'hit'} '
           'restoreMs=${restoreClock.elapsedMilliseconds} '
           'sessionAgeMs=${_heroStartupClock.elapsedMilliseconds}',
           scope: 'home',
         );
-        if (_startupSnapshots.isNotEmpty || _sessionByBinding.isNotEmpty) {
+        if (_startupSnapshots.isNotEmpty ||
+            _sessionByBinding.isNotEmpty ||
+            _prewarmEntries.isNotEmpty) {
           notifyListeners();
         }
       }),
@@ -1434,12 +1632,21 @@ class HomeHeroSession extends ChangeNotifier {
 
   List<HomeItem> _displayHeroItems(
     List<HomeItem> candidates,
-    String? readingKey,
-  ) {
+    String? readingKey, {
+    required Iterable<PlaybackHistory> onDemandHistory,
+    required Iterable<Following> followings,
+    required HomeAiredEpisode? Function(TmdbIdentity) lastAiredEpisodeFor,
+    required SkipSegments Function(PlaybackHistory) skipSegmentsFor,
+    required Map<String, HomeRecommendationOrigin> originsByKey,
+  }) {
     final byBinding = {
       for (final item in candidates) _startupBindingKey(item): item,
     };
     final byKey = {for (final item in candidates) item.key: item};
+    final startupByBinding = {
+      for (final snapshot in _startupSnapshots) snapshot.key: snapshot,
+    };
+    final blockedTitles = _recommendationFeedback.blockedTitles;
     final displayed = <HomeItem>[];
     final claimer = HomeWorkClaimer();
     final used = <String>{};
@@ -1450,6 +1657,168 @@ class HomeHeroSession extends ChangeNotifier {
         return;
       }
       displayed.add(item);
+    }
+
+    bool isPrewarmDiscoveryExcluded(HomeItem item) {
+      if (blockedTitles.contains(recommendationTitleKey(item.title))) {
+        return true;
+      }
+      if (item.entry case final entry?) {
+        if (watched.contains(RecommendationWork.fromEntry(entry))) {
+          return true;
+        }
+      }
+      for (final row in onDemandHistory) {
+        final finished =
+            isLatestAiredHeroEpisode(row, followings, lastAiredEpisodeFor) ||
+            ((row.mediaType == 'movie' ||
+                    (row.mediaType.isEmpty &&
+                        heroEpisodeNumber(row.episodeName) <= 0)) &&
+                isNearHeroContentEnd(row, skipSegmentsFor));
+        if (finished && matchesHeroHistory(item, row)) return true;
+      }
+      return false;
+    }
+
+    // 若当前最新未看完作品已具备可用宽图（本地预热或已通过资格），优先占住第 1 推荐位。
+    if (candidates.isNotEmpty) {
+      final lead = candidates.first;
+      if (lead.kind == HomeItemKind.resume ||
+          lead.kind == HomeItemKind.following) {
+        final leadBinding = _startupBindingKey(lead);
+        final leadSnapshot =
+            _activePrewarmImages[leadBinding] ??
+            _sessionByBinding[leadBinding] ??
+            startupByBinding[leadBinding];
+        final leadQualified =
+            (_preferLocalArt ? _localArtFor(lead) : null) ??
+            _heroQualified[lead.key];
+        if (!_failedStartupKeys.contains(lead.key) &&
+            (leadSnapshot != null || leadQualified != null)) {
+          final cachedArt = leadSnapshot == null
+              ? null
+              : Uri.file(leadSnapshot.filePath).toString();
+          final resolvedArt = leadQualified != null
+              ? (leadSnapshot != null &&
+                        _sameHeroImage(leadQualified, leadSnapshot.sourceUrl)
+                    ? cachedArt!
+                    : leadQualified)
+              : cachedArt!;
+          final prewarmLead = _prewarmEntries
+              .where((entry) => entry.bindingKey == leadBinding)
+              .firstOrNull;
+          final leadPoster = prewarmLead?.posterFile != null
+              ? Uri.file(_prewarmStore.posterPathFor(prewarmLead!.posterFile!))
+                    .toString()
+              : null;
+          add(
+            leadQualified != null
+                ? _withArt(lead)
+                      .copyWith(backdrop: resolvedArt, poster: leadPoster)
+                : lead.copyWith(
+                    title: prewarmLead?.title ?? leadSnapshot!.title,
+                    subtitle: prewarmLead?.subtitle ?? leadSnapshot!.subtitle,
+                    overview: prewarmLead?.overview ?? leadSnapshot!.overview,
+                    tags: prewarmLead?.tags ?? leadSnapshot!.tags,
+                    backdrop: resolvedArt,
+                    poster: leadPoster,
+                  ),
+          );
+        }
+      }
+    }
+
+    // 优先恢复后台异步预热好的本轮全量推荐（最多 12 条 + 海报/背景/简介/标签）。
+    // 下次启动预热在后台落盘时，绝不缩减或抽走本轮正在展示的轮播项。
+    for (final prewarm in _prewarmEntries) {
+      final snapshot =
+          _activePrewarmImages[prewarm.bindingKey] ??
+          _sessionByBinding[prewarm.bindingKey] ??
+          startupByBinding[prewarm.bindingKey];
+      if (snapshot == null && !_lastDisplayedHeroes.containsKey(prewarm.key)) {
+        continue;
+      }
+      final cachedArt = snapshot != null
+          ? Uri.file(snapshot.filePath).toString()
+          : prewarm.backdropUrl;
+      final localPosterUri = prewarm.posterFile != null
+          ? Uri.file(_prewarmStore.posterPathFor(prewarm.posterFile!))
+                .toString()
+          : null;
+      final raw = byBinding[prewarm.bindingKey] ?? byKey[prewarm.key];
+      if (prewarm.kind == HomeItemKind.resume ||
+          prewarm.kind == HomeItemKind.following) {
+        // 续播与追剧必须绑定当前实时数据，绝不展示过期进度或已看完作品。
+        if (raw == null || _failedStartupKeys.contains(raw.key)) continue;
+        final history = raw.history;
+        if (history != null && _startupBindingKey(raw) != prewarm.bindingKey) {
+          final firstMatch =
+              prewarm.tmdbId <= 0 &&
+              history.tmdbId > 0 &&
+              (prewarm.mediaType.isEmpty ||
+                  prewarm.mediaType == history.mediaType);
+          if (!firstMatch) continue;
+        }
+        final fresh =
+            (_preferLocalArt ? _localArtFor(raw) : null) ??
+            _heroQualified[raw.key];
+        add(
+          fresh != null
+              ? _withArt(raw).copyWith(
+                  backdrop:
+                      snapshot != null &&
+                          _sameHeroImage(fresh, snapshot.sourceUrl)
+                      ? cachedArt
+                      : fresh,
+                  poster: localPosterUri,
+                )
+              : _withArt(raw).copyWith(
+                  title: prewarm.title,
+                  subtitle: prewarm.subtitle,
+                  overview: prewarm.overview,
+                  tags: prewarm.tags,
+                  backdrop: cachedArt,
+                  poster: localPosterUri,
+                ),
+        );
+        continue;
+      }
+      if (_failedStartupKeys.contains(prewarm.key)) continue;
+      if (raw != null) {
+        final fresh =
+            (_preferLocalArt ? _localArtFor(raw) : null) ??
+            _heroQualified[raw.key];
+        add(
+          fresh != null
+              ? _withArt(raw).copyWith(
+                  backdrop:
+                      snapshot != null &&
+                          _sameHeroImage(fresh, snapshot.sourceUrl)
+                      ? cachedArt
+                      : fresh,
+                  poster: localPosterUri,
+                )
+              : _withArt(raw).copyWith(
+                  title: prewarm.title,
+                  subtitle: prewarm.subtitle,
+                  overview: prewarm.overview,
+                  tags: prewarm.tags,
+                  backdrop: cachedArt,
+                  poster: localPosterUri,
+                ),
+        );
+        continue;
+      }
+      // 异步推荐/热门尚未返回时，直接从预热包还原完整可点击的大推荐位。
+      final coldItem = prewarm.toColdStartItem(
+        localBackdropUri: cachedArt,
+        localPosterUri: localPosterUri,
+      );
+      if (isPrewarmDiscoveryExcluded(coldItem)) continue;
+      if (prewarm.origin != null) {
+        originsByKey.putIfAbsent(coldItem.key, () => prewarm.origin!);
+      }
+      add(coldItem);
     }
 
     // 快照只恢复展示字段，按钮仍使用当前原始历史，不能按缓存中的旧进度起播。
@@ -1561,6 +1930,26 @@ class HomeHeroSession extends ChangeNotifier {
     return imageKey(a) == imageKey(b);
   }
 
+  /// 已落盘且图源一致的高清宽图直接复用原始字节，跳过昂贵的 GPU/PNG 重编码。
+  Future<Uint8List?> _reusableDiskBackdropBytes(
+    String bindingKey,
+    String url,
+  ) async {
+    final snapshot =
+        _sessionByBinding[bindingKey] ?? _activePrewarmImages[bindingKey];
+    if (snapshot == null || !_sameHeroImage(url, snapshot.sourceUrl)) {
+      return null;
+    }
+    try {
+      final file = File(snapshot.filePath);
+      if (!await file.exists()) return null;
+      final bytes = await file.readAsBytes();
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 同一作品、尺寸和图片可跨内置 CDN 复用磁盘副本，真正换图仍走网络。
   String? _localArtFor(HomeItem item) {
     final snapshot = _sessionByBinding[_startupBindingKey(item)];
@@ -1584,6 +1973,8 @@ class HomeHeroSession extends ChangeNotifier {
           _withArt(item).copyWith(backdrop: _heroQualified[key]),
     ];
     if (picks.isEmpty) return;
+    // 后台扫描未结束且尚未凑满 12 张时，不落盘中间态，避免把已预热的 12 张覆盖缩水成 3 张。
+    if (_heroScanRunning && picks.length < heroMax) return;
     final scope = _startupScope;
     final key = jsonEncode([
       scope,
@@ -1591,10 +1982,12 @@ class HomeHeroSession extends ChangeNotifier {
         [
           item.key,
           item.backdrop,
+          item.poster,
           item.title,
           item.subtitle,
           item.overview,
           item.tags,
+          item.reason,
         ],
     ]);
     if (key == _sessionSaveKey) return;
@@ -1609,18 +2002,29 @@ class HomeHeroSession extends ChangeNotifier {
           key == _sessionSaveKey;
       if (!current()) return;
       final saved = <HomeHeroStartupCandidate>[];
+      var encodedFresh = 0;
       for (final item in picks) {
         final url = item.backdrop!;
-        final headers = imageHeadersFor(rules, url).asRequestHeaders;
-        final bytes = await _startupEncoder.encode(
-          url,
-          headers: headers.isEmpty ? null : headers,
-        );
+        final bindingKey = _startupBindingKey(item);
+        var bytes = await _reusableDiskBackdropBytes(bindingKey, url);
         if (!current()) return;
+        if (bytes == null) {
+          if (encodedFresh > 0) {
+            await WidgetsBinding.instance.endOfFrame;
+            if (!current()) return;
+          }
+          final headers = imageHeadersFor(rules, url).asRequestHeaders;
+          bytes = await _startupEncoder.encode(
+            url,
+            headers: headers.isEmpty ? null : headers,
+          );
+          encodedFresh++;
+          if (!current()) return;
+        }
         if (bytes == null) continue;
         saved.add(
           HomeHeroStartupCandidate(
-            key: _startupBindingKey(item),
+            key: bindingKey,
             sourceUrl: url,
             title: item.title,
             bytes: bytes,
@@ -1636,7 +2040,13 @@ class HomeHeroSession extends ChangeNotifier {
         return;
       }
       try {
-        await _sessionCache.save(scope, saved);
+        await _sessionCache.save(
+          scope,
+          saved,
+          retainedImagePaths: _activePrewarmImages.values.map(
+            (image) => image.filePath,
+          ),
+        );
         if (!current()) return;
         final snapshots = await _sessionCache.readAsync(scope);
         if (!current()) return;
@@ -1657,10 +2067,141 @@ class HomeHeroSession extends ChangeNotifier {
           'event=session_cache_save encoded=${saved.length} readable=${_sessionByBinding.length}',
           scope: 'home',
         );
+        await _savePrewarmBundle(scope, picks, rules, current);
       } catch (_) {
         if (current()) _sessionSaveKey = '';
       }
     });
+  }
+
+  Future<void> _savePrewarmBundle(
+    String scope,
+    List<HomeItem> picks,
+    List<HeaderRule> rules,
+    bool Function() current,
+  ) async {
+    if (!current() || picks.isEmpty) return;
+    final prewarmKey = jsonEncode([
+      scope,
+      for (final item in picks)
+        [
+          item.key,
+          item.backdrop,
+          item.poster,
+          item.title,
+          item.subtitle,
+          item.overview,
+          item.tags,
+          item.reason,
+          _heroOriginsByKey[item.key]?.wireName,
+        ],
+    ]);
+    if (prewarmKey == _prewarmSaveKey) return;
+    _prewarmSaveKey = prewarmKey;
+    final entries = <PrewarmedHomeHeroEntry>[];
+    final existingPosterFileByKey = {
+      for (final entry in _prewarmEntries)
+        if (entry.posterFile != null) entry.bindingKey: entry.posterFile!,
+    };
+    final postersByUrl = <String, Uint8List>{};
+    final pendingPosters = <String>{};
+    for (final item in picks) {
+      final bindingKey = _startupBindingKey(item);
+      if (_sessionByBinding[bindingKey] == null) continue;
+      if (existingPosterFileByKey.containsKey(bindingKey)) continue;
+      final posterUrl = (item.poster ?? '').trim();
+      if (posterUrl.isNotEmpty &&
+          posterUrl != item.backdrop &&
+          HomeHeroPrewarmStore.sanitizePublicUrl(posterUrl) != null) {
+        pendingPosters.add(posterUrl);
+      }
+    }
+    // 纯后台原始压缩字节预热海报（不经 Flutter 解码/PNG 重编码，不碰光栅线程与 ImageCache）。
+    final posterUrls = pendingPosters.toList();
+    for (var i = 0; i < posterUrls.length; i += 3) {
+      if (!current()) return;
+      final batch = posterUrls.skip(i).take(3).toList();
+      final results = await Future.wait([
+        for (final url in batch)
+          _posterPrewarmer.load(
+            url,
+            headers: imageHeadersFor(rules, url).asRequestHeaders,
+          ),
+      ]);
+      if (!current()) return;
+      for (var j = 0; j < batch.length; j++) {
+        final bytes = results[j];
+        if (bytes != null && bytes.isNotEmpty) {
+          postersByUrl[batch[j]] = bytes;
+        }
+      }
+    }
+    for (final item in picks) {
+      if (!current()) return;
+      final bindingKey = _startupBindingKey(item);
+      final snapshot = _sessionByBinding[bindingKey];
+      if (snapshot == null) continue;
+      final posterUrl = (item.poster ?? '').trim();
+      final tmdb = item.entry?.item;
+      final historyRow = item.history;
+      final mediaType =
+          tmdb?.mediaType.wireName ??
+          (historyRow?.mediaType ?? (item.following != null ? 'tv' : ''));
+      final tmdbId = tmdb?.tmdbId ?? historyRow?.tmdbId ?? 0;
+      final rating = tmdb == null
+          ? 0.0
+          : (tmdb.tmdbRating > 0 ? tmdb.tmdbRating : tmdb.rating);
+      entries.add(
+        PrewarmedHomeHeroEntry(
+          key: item.key,
+          bindingKey: bindingKey,
+          kind: item.kind,
+          origin: _heroOriginsByKey[item.key],
+          title: item.title,
+          subtitle: item.subtitle,
+          overview: item.overview,
+          tags: item.tags,
+          reason: item.reason,
+          episodeLabel: item.episodeLabel,
+          backdropUrl: snapshot.sourceUrl,
+          posterUrl: posterUrl.isEmpty ? null : posterUrl,
+          posterFile: existingPosterFileByKey[bindingKey],
+          tmdbId: tmdbId,
+          mediaType: mediaType,
+          rating: rating,
+          originCountry: tmdb?.originCountry ?? '',
+          genreIds: tmdb?.genreIds ?? const [],
+          recommendationSource: item.entry?.source.name ?? '',
+          doubanId: item.entry?.doubanId,
+          doubanRating: item.entry?.doubanRating ?? 0,
+          credit: tmdb?.credit,
+        ),
+      );
+    }
+    if (!current() || entries.isEmpty) {
+      if (current()) _prewarmSaveKey = '';
+      return;
+    }
+    try {
+      await _prewarmStore.save(
+        scope,
+        entries,
+        postersByUrl: postersByUrl,
+        retainedPosterFiles: _prewarmEntries
+            .map((entry) => entry.posterFile)
+            .nonNulls,
+      );
+      if (!current()) return;
+      final readable = (await _prewarmStore.readAsync(scope)).length;
+      if (!current()) return;
+      // 预热包专供下次启动恢复；本轮已展示预热内容时不在后台中途替换当前轮播顺序。
+      _state.log.info(
+        'event=prewarm_bundle_save entries=${entries.length} posters=${postersByUrl.length} readable=$readable',
+        scope: 'home',
+      );
+    } catch (_) {
+      if (current()) _prewarmSaveKey = '';
+    }
   }
 
   void _saveStartupImages(List<HomeItem> candidates, List<HeaderRule> rules) {
@@ -1697,18 +2238,29 @@ class HomeHeroSession extends ChangeNotifier {
           key == _startupSaveKey;
       if (!current()) return;
       final saved = <HomeHeroStartupCandidate>[];
+      var encodedFresh = 0;
       for (final item in picks) {
         final url = item.backdrop!;
-        final headers = imageHeadersFor(rules, url).asRequestHeaders;
-        final bytes = await _startupEncoder.encode(
-          url,
-          headers: headers.isEmpty ? null : headers,
-        );
+        final bindingKey = _startupBindingKey(item);
+        var bytes = await _reusableDiskBackdropBytes(bindingKey, url);
         if (!current()) return;
+        if (bytes == null) {
+          if (encodedFresh > 0) {
+            await WidgetsBinding.instance.endOfFrame;
+            if (!current()) return;
+          }
+          final headers = imageHeadersFor(rules, url).asRequestHeaders;
+          bytes = await _startupEncoder.encode(
+            url,
+            headers: headers.isEmpty ? null : headers,
+          );
+          encodedFresh++;
+          if (!current()) return;
+        }
         if (bytes == null) continue;
         saved.add(
           HomeHeroStartupCandidate(
-            key: _startupBindingKey(item),
+            key: bindingKey,
             sourceUrl: url,
             title: item.title,
             bytes: bytes,
@@ -1720,7 +2272,13 @@ class HomeHeroSession extends ChangeNotifier {
       }
       if (current() && saved.isNotEmpty) {
         try {
-          await _startupCache.save(scope, saved);
+          await _startupCache.save(
+            scope,
+            saved,
+            retainedImagePaths: _activePrewarmImages.values.map(
+              (image) => image.filePath,
+            ),
+          );
           if (!current()) return;
           final readable = (await _startupCache.readAsync(scope)).length;
           if (!current()) return;
@@ -1914,7 +2472,11 @@ class HomeHeroSession extends ChangeNotifier {
           _heroAcceptedOrder.add(item.key);
           visibleChange = true;
         }
-        if (visibleChange) notifyListeners();
+        // 本轮若已通过全量预热包展示满 12 张，后台扫描静默为下次启动预热，
+        // 不在每批验收时反复重绘当前轮播。
+        if (visibleChange && _prewarmEntries.length < heroMax) {
+          notifyListeners();
+        }
       }
       if (!current()) return;
       _state.log.info(
@@ -2090,30 +2652,62 @@ class HomeHeroSession extends ChangeNotifier {
         ),
       );
     }
-    final onDemandHistory = history.where(
-      (row) => !liveSiteKeys.contains(row.siteKey),
-    );
+    final onDemandHistory = history
+        .where((row) => !liveSiteKeys.contains(row.siteKey))
+        .toList();
     final skipByWork = <(String, String), SkipSegments>{};
     final airedByIdentity = <TmdbIdentity, HomeAiredEpisode?>{};
-    final candidates = homeHeroCandidates(
+    HomeAiredEpisode? lastAiredFor(TmdbIdentity identity) => airedByIdentity
+        .putIfAbsent(identity, () => _lastAiredEpisode(identity));
+    SkipSegments skipFor(PlaybackHistory row) => skipByWork.putIfAbsent((
+      row.siteKey,
+      row.vodId,
+    ), () => _state.skipSegmentsFor(siteKey: row.siteKey, vodId: row.vodId));
+    final rawHotRails = hotRails(_hot);
+    final aiHeroItems = _aiRecommendationItems();
+    final originsByKey = <String, HomeRecommendationOrigin>{
+      for (final rail in feed.rails)
+        for (final item in rail.items) item.key: ?_originForRail(rail.kind),
+      for (final rail in rawHotRails)
+        for (final item in rail.items) item.key: ?_originForRail(rail.kind),
+      for (final item in aiHeroItems)
+        item.key: HomeRecommendationOrigin.recommendAi,
+    };
+    final baseCandidates = homeHeroCandidates(
       feed,
-      hot: _hotHeroFallback(hotRails(_hot)),
+      hot: [...aiHeroItems, ..._hotHeroFallback(rawHotRails)],
       history: onDemandHistory,
       followings: _state.followings,
-      lastAiredEpisodeFor: (identity) => airedByIdentity.putIfAbsent(
-        identity,
-        () => _lastAiredEpisode(identity),
-      ),
-      skipSegmentsFor: (row) => skipByWork.putIfAbsent((
-        row.siteKey,
-        row.vodId,
-      ), () => _state.skipSegmentsFor(siteKey: row.siteKey, vodId: row.vodId)),
+      lastAiredEpisodeFor: lastAiredFor,
+      skipSegmentsFor: skipFor,
+    );
+    final profile = _preferenceProfileFor(onDemandHistory, _state.followings);
+    final candidates = rankHomeHeroCandidates(
+      candidates: baseCandidates,
+      profile: profile,
+      history: onDemandHistory,
+      followings: _state.followings,
+      lastAiredEpisodeFor: lastAiredFor,
+      skipSegmentsFor: skipFor,
+      featuresFor: (item) => _featuresForHeroItem(item, originsByKey[item.key]),
     );
     _ensureHdHero(candidates, headerRules);
     final selectedKey = _heroKeys.isEmpty
         ? null
         : _heroKeys[heroIndex.value % _heroKeys.length];
-    final heroItems = _displayHeroItems(candidates, selectedKey);
+    final heroItems = [
+      for (final item in _displayHeroItems(
+        candidates,
+        selectedKey,
+        onDemandHistory: onDemandHistory,
+        followings: _state.followings,
+        lastAiredEpisodeFor: lastAiredFor,
+        skipSegmentsFor: skipFor,
+        originsByKey: originsByKey,
+      ))
+        _withResumeEpisode(item),
+    ];
+    _heroOriginsByKey = Map.unmodifiable(originsByKey);
     _saveStartupImages(candidates, headerRules);
     _saveSessionImages(candidates, headerRules);
     final nextKeys = [for (final item in heroItems) item.key];
@@ -2122,7 +2716,11 @@ class HomeHeroSession extends ChangeNotifier {
           ? -1
           : nextKeys.indexOf(selectedKey);
       _heroKeys = nextKeys;
-      heroIndex.value = nextIndex < 0 ? 0 : nextIndex;
+      heroIndex.value = nextIndex >= 0
+          ? nextIndex
+          : (nextKeys.isEmpty
+                ? 0
+                : heroIndex.value.clamp(0, nextKeys.length - 1));
     }
 
     // 热门接在本机轨道之后（用户 2026-11-19：用过也照样要给热门），并去掉 hero
@@ -2180,6 +2778,145 @@ class HomeHeroSession extends ChangeNotifier {
     _scheduleBackgroundLoads();
   }
 
+  HomeRecommendationOrigin? _originForRail(HomeRailKind kind) => switch (kind) {
+    HomeRailKind.resume => HomeRecommendationOrigin.resume,
+    HomeRailKind.following => HomeRecommendationOrigin.following,
+    HomeRailKind.recommendAi => HomeRecommendationOrigin.recommendAi,
+    HomeRailKind.recommendTmdb => HomeRecommendationOrigin.recommendTmdb,
+    HomeRailKind.recommendDouban => HomeRecommendationOrigin.recommendDouban,
+    HomeRailKind.trendingTmdbTv => HomeRecommendationOrigin.trendingTmdbTv,
+    HomeRailKind.trendingTmdb => HomeRecommendationOrigin.trendingTmdb,
+    HomeRailKind.hotTv => HomeRecommendationOrigin.hotTv,
+    HomeRailKind.hotMovie => HomeRecommendationOrigin.hotMovie,
+    HomeRailKind.hotVariety => HomeRecommendationOrigin.hotVariety,
+  };
+
+  List<HomeItem> _aiRecommendationItems() {
+    if (_aiRecommendations.isEmpty) return const [];
+    final blocked = _recommendationFeedback.blockedTitles;
+    final items = <HomeItem>[];
+    for (final card in _aiRecommendations) {
+      if (blocked.contains(recommendationTitleKey(card.title)) ||
+          watched.contains(card.work)) {
+        continue;
+      }
+      final mediaType = card.mediaType == ai_rec.RecommendationMediaType.movie
+          ? TmdbMediaType.movie
+          : TmdbMediaType.tv;
+      final tmdbId = card.tmdbId ?? 0;
+      final meta = [
+        if (card.year != null) '${card.year}',
+        if (card.rating != null && card.rating! > 0)
+          card.rating!.toStringAsFixed(1),
+      ].join(' · ');
+      final tmdbItem = TmdbItem(
+        tmdbId: tmdbId,
+        mediaType: mediaType,
+        title: card.title,
+        subtitle: meta,
+        overview: card.overview,
+        posterUrl: card.posterUrl,
+        rating: card.rating ?? 0,
+        tmdbRating: card.rating ?? 0,
+      );
+      final entry = RecommendationEntry(
+        item: tmdbItem,
+        source: RecommendationSource.tmdb,
+        reason: card.reason.trim().isNotEmpty
+            ? card.reason.trim()
+            : '个性推荐 · AI',
+      );
+      items.add(
+        HomeItem(
+          kind: HomeItemKind.recommend,
+          key: entry.key,
+          title: card.title,
+          poster: card.posterUrl,
+          subtitle: meta,
+          overview: (card.overview ?? '').trim(),
+          reason: entry.reason,
+          entry: entry,
+        ),
+      );
+    }
+    return items;
+  }
+
+  HomeUserPreferenceProfile _preferenceProfileFor(
+    List<PlaybackHistory> history,
+    List<Following> followings,
+  ) {
+    final signals = _state.cachedHomeRecommendationSignals;
+    final key = jsonEncode([
+      history.length,
+      history.isEmpty ? 0 : history.first.updatedAt,
+      history.isEmpty ? 0 : history.first.id,
+      followings.length,
+      followings.isEmpty ? 0 : followings.first.updatedAtMs,
+      signals.length,
+      signals.isEmpty ? 0 : signals.first.timestampMs,
+    ]);
+    if (key == _profileCacheKey) return _cachedProfile;
+    _profileCacheKey = key;
+    final metadataByHistory = ViewingReportMetadata(
+      database: _state.database,
+      tmdbService: _state.tmdbService,
+    ).forRecords(history);
+    final cachedDetails = <TmdbIdentity, Map<String, Object?>>{};
+    for (final row in history) {
+      final id = TmdbIdentity.from(row.mediaType, row.tmdbId);
+      if (id == null || cachedDetails.containsKey(id)) continue;
+      final detail = _state.tmdbService.cachedDetail(id);
+      if (detail != null) cachedDetails[id] = detail;
+    }
+    _cachedProfile = HomeUserPreferenceProfile.fromSignals(
+      history: history,
+      metadataByHistoryId: metadataByHistory,
+      followings: followings,
+      interactions: signals,
+      cachedDetails: cachedDetails,
+      now: _clock(),
+    );
+    return _cachedProfile;
+  }
+
+  HomeHeroItemFeatures _featuresForHeroItem(
+    HomeItem item,
+    HomeRecommendationOrigin? origin,
+  ) {
+    final base = defaultFeaturesForHeroItem(item, origin: origin);
+    final art =
+        _heroCandidateMeta[item.key] ??
+        _resumeMeta[item.key] ??
+        _followingMeta[item.key] ??
+        _art[item.key];
+    final identity =
+        item.entry?.item.identity ??
+        (item.history != null
+            ? TmdbIdentity.from(item.history!.mediaType, item.history!.tmdbId)
+            : null);
+    final detail = identity == null
+        ? null
+        : _state.tmdbService.cachedDetail(identity);
+    final genres = <String>[
+      ...base.genres,
+      ...?art?.genres,
+      if (detail != null) ...extractTmdbDetailGenres(detail),
+    ];
+    final countries = <String>[
+      ...base.countries,
+      if (detail != null) ...extractTmdbDetailCountries(detail),
+    ];
+    final rating = base.rating > 0 ? base.rating : (art?.rating ?? 0);
+    return HomeHeroItemFeatures(
+      mediaType: base.mediaType ?? identity?.mediaType,
+      genres: genres,
+      countries: countries,
+      rating: rating,
+      origin: origin,
+    );
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
@@ -2191,6 +2928,10 @@ class HomeHeroSession extends ChangeNotifier {
       _recommendationFeedback.removeListener(_onFeedbackChanged);
       watched.removeListener(_onWatchedChanged);
     }
+    if (_listeningSignals) {
+      _listeningSignals = false;
+      _state.homeRecommendationSignals.removeListener(_onSignalsChanged);
+    }
     // 会话结束时在途扫描不再有人收尾：把标志归位，避免下一次进入永远不启动。
     _heroScanGeneration++;
     _heroScanRunning = false;
@@ -2200,6 +2941,7 @@ class HomeHeroSession extends ChangeNotifier {
     _air?.dispose();
     _air = null;
     _startupEncoder.dispose();
+    _posterPrewarmer.dispose();
     _heroProbe.dispose();
     heroIndex.dispose();
     super.dispose();

@@ -1,6 +1,7 @@
 import 'support/tmdb_home_fixture.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -42,6 +43,7 @@ class _State extends AppState {
   final DetailRecommendationDependencies dependencies;
   String source = 'first';
   List<PlaybackHistory> rows = [history(60000)];
+  TmdbItem? matchedHistoryItem;
   List<Following> trackedShows = [];
   @override
   List<Following> get followings => trackedShows;
@@ -63,7 +65,7 @@ class _State extends AppState {
   Future<TmdbItem?> historyTmdbItem(
     PlaybackHistory row, {
     bool Function()? isCurrent,
-  }) async => null;
+  }) async => matchedHistoryItem;
   @override
   Future<Vod?> historyVod(PlaybackHistory row) async => null;
 }
@@ -290,6 +292,149 @@ void main() {
     session.detach();
   });
 
+  testWidgets('首页续播在刮削匹配成功后显示 TMDB 集标题', (tester) async {
+    final matchedMetadata = TmdbService(
+      config: () => const TmdbConfig(apiKey: 'fixture'),
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/tv/336223/season/1')) {
+          return http.Response(
+            jsonEncode({
+              'id': 12345,
+              'season_number': 1,
+              'episodes': [
+                {'id': 99001, 'episode_number': 1, 'name': '归来的声音'},
+                {'id': 99002, 'episode_number': 2, 'name': '新的线索'},
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path.endsWith('/tv/336223')) {
+          return http.Response(
+            jsonEncode({
+              'id': 336223,
+              'name': '测试剧名',
+              'first_air_date': '2024-01-01',
+              'backdrop_path': '/test-backdrop.jpg',
+              'genres': [],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(matchedMetadata.close);
+    final dependencies = DetailRecommendationDependencies(
+      feedback: RecommendationFeedbackStore(),
+      loaders: const {},
+    );
+    final matchedState = _State(dir, matchedMetadata, dependencies)
+      ..rows = const [
+        PlaybackHistory(
+          id: 1,
+          sourceKey: 'first',
+          siteKey: 'site',
+          vodId: 'matched-vod',
+          vodName: '测试剧名',
+          vodPic: 'https://fixture.example/poster.jpg',
+          flag: 'line',
+          episodeName: 'S01E01.2024.2160p.IQ.WEB-DL.H265',
+          episodeId: 'source-episode-1',
+          positionMs: 60000,
+          durationMs: 600000,
+          updatedAt: 1000,
+          tmdbId: 336223,
+          mediaType: 'tv',
+        ),
+      ];
+    matchedState.matchedHistoryItem = const TmdbItem(
+      tmdbId: 336223,
+      mediaType: TmdbMediaType.tv,
+      title: '测试剧名',
+    );
+    addTearDown(matchedState.dispose);
+    final matchedSession = HomeHeroSession(matchedState);
+    addTearDown(matchedSession.dispose);
+    matchedSession.attachImageLoader(
+      (_, _) async => const HomeHeroArtEvidence(width: 1920, height: 1080),
+    );
+    matchedSession.attach();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: matchedSession,
+          builder: (_, _) {
+            final projection = matchedSession.project(headerRules: const []);
+            return Text(
+              projection.heroItems.isEmpty
+                  ? ''
+                  : projection.heroItems.first.reason,
+            );
+          },
+        ),
+      ),
+    );
+    final deadline = Stopwatch()..start();
+    while (deadline.elapsed < const Duration(seconds: 3) &&
+        !find.textContaining('归来的声音').evaluate().isNotEmpty) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pump();
+    }
+
+    expect(find.text('继续观看 · 第1集 · 归来的声音 · 剩 9 分钟'), findsOneWidget);
+    expect(
+      matchedSession
+          .project(headerRules: const [])
+          .heroItems
+          .first
+          .history!
+          .episodeName,
+      'S01E01.2024.2160p.IQ.WEB-DL.H265',
+      reason: '展示刮削集名不能修改原始播放历史及起播绑定',
+    );
+    matchedState.rows = const [
+      PlaybackHistory(
+        id: 1,
+        sourceKey: 'first',
+        siteKey: 'site',
+        vodId: 'matched-vod',
+        vodName: '测试剧名',
+        vodPic: 'https://fixture.example/poster.jpg',
+        flag: 'line',
+        episodeName: 'S01E02.2024.2160p.IQ.WEB-DL.H265',
+        episodeId: 'source-episode-2',
+        positionMs: 60000,
+        durationMs: 600000,
+        updatedAt: 2000,
+        tmdbId: 336223,
+        mediaType: 'tv',
+      ),
+    ];
+    final changed = matchedSession.project(headerRules: const []);
+    expect(
+      changed.heroItems.first.reason,
+      isNot(contains('归来的声音')),
+      reason: '下一集的历史不能复用上一集的刮削标题',
+    );
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    final nextDeadline = Stopwatch()..start();
+    while (nextDeadline.elapsed < const Duration(seconds: 3) &&
+        find.textContaining('新的线索').evaluate().isEmpty) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pump();
+    }
+    expect(find.text('继续观看 · 第2集 · 新的线索 · 剩 9 分钟'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    matchedSession.detach();
+  });
   testWidgets('本地配置与进度变化不重发账户推荐，保留当前账号的有效结果', (tester) async {
     pending = Completer<RecommendationPage>();
     final old = pending!;

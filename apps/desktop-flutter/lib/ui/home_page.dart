@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import '../core/detail_recommendation.dart';
 import '../core/protocol.dart' show HeaderRule;
 import '../core/home_feed.dart';
+import '../core/home_recommendation_signal.dart';
 import '../core/tmdb_home_recommendation.dart';
 import '../core/home_hot.dart';
 import '../core/tmdb_identity.dart';
@@ -95,8 +96,26 @@ class _HomePageState extends State<HomePage> {
   late final _session = widget.state.homeHeroSession;
 
   ImageStream? _heroBackdropStream;
+  String? _heroBackdropItemKey;
   ImageStreamListener? _heroBackdropListener;
   Widget? _shellHeroBackdrop;
+  final ValueNotifier<String?> _presentedHeroKey = ValueNotifier(null);
+  HomeItem? _wantedHeroFrame;
+  Stopwatch? _heroFrameClock;
+
+  void _onHeroFirstFrame(HomeItem item) {
+    if (!mounted ||
+        _wantedHeroFrame?.key != item.key ||
+        _wantedHeroFrame?.backdrop != item.backdrop) {
+      return;
+    }
+    if (_presentedHeroKey.value == item.key) return;
+    _state.log.info(
+      'event=frame_presented index=${_session.heroIndex.value} loadMs=${_heroFrameClock?.elapsedMilliseconds ?? 0}',
+      scope: 'home-carousel',
+    );
+    _presentedHeroKey.value = item.key;
+  }
 
   void _watchHeroBackdrop(
     BuildContext context,
@@ -111,7 +130,10 @@ class _HomePageState extends State<HomePage> {
             url,
             headers: imageHeadersOrNull(context, url),
           ).resolve(createLocalImageConfiguration(context));
-    if (stream?.key == _heroBackdropStream?.key) return;
+    if (stream?.key == _heroBackdropStream?.key &&
+        item?.key == _heroBackdropItemKey) {
+      return;
+    }
     _stopWatchingHeroBackdrop();
 
     void report(Widget? layer) {
@@ -142,15 +164,18 @@ class _HomePageState extends State<HomePage> {
       },
     );
     _heroBackdropStream = stream;
+    _heroBackdropItemKey = item?.key;
     _heroBackdropListener = listener;
     stream.addListener(listener);
-    if (!hasFrame) report(null);
+    // 已有解码背景时保留上一张直到下一张就绪，避免切张瞬间黑屏闪断与双次重建。
+    if (!hasFrame && _shellHeroBackdrop == null) report(null);
   }
 
   void _stopWatchingHeroBackdrop() {
     final listener = _heroBackdropListener;
     if (listener != null) _heroBackdropStream?.removeListener(listener);
     _heroBackdropStream = null;
+    _heroBackdropItemKey = null;
     _heroBackdropListener = null;
   }
 
@@ -192,6 +217,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _stopWatchingHeroBackdrop();
+    _presentedHeroKey.dispose();
     // 会话归 AppState 所有：退出页面只解除订阅，**不取消在途任务**——否则切到
     // 点播再回来又得从零等一遍，正是这次要修的那个等待。
     _session.removeListener(_onSessionChanged);
@@ -246,15 +272,22 @@ class _HomePageState extends State<HomePage> {
                 child: ValueListenableBuilder<int>(
                   valueListenable: _session.heroIndex,
                   builder: (context, index, _) {
+                    final item = heroItems.isEmpty
+                        ? null
+                        : heroItems[index % heroItems.length];
+                    if (_wantedHeroFrame?.key != item?.key ||
+                        _wantedHeroFrame?.backdrop != item?.backdrop) {
+                      _wantedHeroFrame = item;
+                      _heroFrameClock = Stopwatch()..start();
+                      _presentedHeroKey.value = null;
+                    }
                     final backdrop = HomeBackdrop(
                       items: heroItems,
                       index: index,
                       onImageError: _session.onHeroImageError,
+                      onFirstFrame: _onHeroFirstFrame,
                     );
                     if (widget.onHeroBackdropChanged == null) return backdrop;
-                    final item = heroItems.isEmpty
-                        ? null
-                        : heroItems[index % heroItems.length];
                     _watchHeroBackdrop(
                       context,
                       item,
@@ -293,12 +326,27 @@ class _HomePageState extends State<HomePage> {
                           height: heroHeight,
                           paintImage: false,
                           initialIndex: _session.heroIndex.value,
+                          presentedItemKey: _presentedHeroKey,
+                          onTiming: (message) =>
+                              _state.log.info(message, scope: 'home-carousel'),
                           onIndexChanged: (index) =>
                               _session.heroIndex.value = index,
-                          onPrimary: (item) =>
-                              _activate(context, item, primary: true),
-                          onSecondary: (item) =>
-                              _activate(context, item, primary: false),
+                          onPrimary: (item) => _activate(
+                            context,
+                            item,
+                            primary: true,
+                            origin:
+                                _session.heroOriginFor(item.key) ??
+                                HomeRecommendationOrigin.homeHero,
+                          ),
+                          onSecondary: (item) => _activate(
+                            context,
+                            item,
+                            primary: false,
+                            origin:
+                                _session.heroOriginFor(item.key) ??
+                                HomeRecommendationOrigin.homeHero,
+                          ),
                         ),
                 ),
                 for (final rail in allRails) ...[
@@ -408,6 +456,7 @@ class _HomePageState extends State<HomePage> {
                             item.kind == HomeItemKind.resume ||
                             item.kind == HomeItemKind.recommend ||
                             item.kind == HomeItemKind.hot,
+                        origin: _originForRailKind(rail.kind),
                       ),
                       onLongPress: switch (rail.kind) {
                         HomeRailKind.recommendTmdb ||
@@ -458,10 +507,29 @@ class _HomePageState extends State<HomePage> {
     key: const ValueKey('home-ai-recommendations'),
     state: _state,
     onOpenItem: (item) => unawaited(_openHomeAiRecommendation(item)),
-    onSearchTitle: (title) => unawaited(_searchRecommendation(title)),
+    onSearchTitle: (title) {
+      _state.recordHomeRecommendationDetailOpen(
+        origin: HomeRecommendationOrigin.recommendAi,
+        title: title,
+      );
+      unawaited(_searchRecommendation(title));
+    },
   );
 
   Future<void> _openHomeAiRecommendation(TmdbItem item) async {
+    _state.recordHomeRecommendationDetailOpen(
+      origin: HomeRecommendationOrigin.recommendAi,
+      title: item.title,
+      workKey: item.identity?.key,
+      tmdbId: item.tmdbId,
+      mediaType: item.mediaType.wireName,
+      genres: [for (final id in item.genreIds) ...normalizeTmdbGenreId(id)],
+      countries: [
+        if (item.originCountry.isNotEmpty) item.originCountry,
+        if (item.originCountry.isEmpty && item.originalLanguage.isNotEmpty)
+          countryFromLanguage(item.originalLanguage),
+      ].where((c) => c.isNotEmpty).toList(),
+    );
     await openRecommendationDetail(
       context,
       _state,
@@ -501,11 +569,90 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  HomeRecommendationOrigin _originForRailKind(HomeRailKind kind) =>
+      switch (kind) {
+        HomeRailKind.resume => HomeRecommendationOrigin.resume,
+        HomeRailKind.following => HomeRecommendationOrigin.following,
+        HomeRailKind.recommendAi => HomeRecommendationOrigin.recommendAi,
+        HomeRailKind.recommendTmdb => HomeRecommendationOrigin.recommendTmdb,
+        HomeRailKind.recommendDouban =>
+          HomeRecommendationOrigin.recommendDouban,
+        HomeRailKind.trendingTmdbTv => HomeRecommendationOrigin.trendingTmdbTv,
+        HomeRailKind.trendingTmdb => HomeRecommendationOrigin.trendingTmdb,
+        HomeRailKind.hotTv => HomeRecommendationOrigin.hotTv,
+        HomeRailKind.hotMovie => HomeRecommendationOrigin.hotMovie,
+        HomeRailKind.hotVariety => HomeRecommendationOrigin.hotVariety,
+      };
+
+  void _recordItemInteraction(
+    HomeItem item, {
+    required HomeRecommendationOrigin origin,
+    required bool isPlay,
+  }) {
+    final tmdb = item.entry?.item;
+    final historyRow = item.history;
+    final tmdbId = tmdb?.tmdbId ?? historyRow?.tmdbId ?? 0;
+    final mediaType =
+        tmdb?.mediaType.wireName ??
+        (historyRow?.mediaType ?? (item.following != null ? 'tv' : ''));
+    final genres = <String>[
+      ...item.tags,
+      if (tmdb != null)
+        for (final id in tmdb.genreIds) ...normalizeTmdbGenreId(id),
+    ];
+    final countries = <String>[
+      if (tmdb != null && tmdb.originCountry.isNotEmpty) tmdb.originCountry,
+      if (tmdb != null &&
+          tmdb.originCountry.isEmpty &&
+          tmdb.originalLanguage.isNotEmpty)
+        countryFromLanguage(tmdb.originalLanguage),
+    ].where((c) => c.isNotEmpty).toList();
+    if (isPlay) {
+      _state.recordHomeRecommendationPlay(
+        origin: origin,
+        title: item.title,
+        workKey: item.key,
+        tmdbId: tmdbId,
+        mediaType: mediaType,
+        genres: genres,
+        countries: countries,
+      );
+    } else {
+      _state.recordHomeRecommendationDetailOpen(
+        origin: origin,
+        title: item.title,
+        workKey: item.key,
+        tmdbId: tmdbId,
+        mediaType: mediaType,
+        genres: genres,
+        countries: countries,
+      );
+    }
+  }
+
   Future<void> _activate(
     BuildContext context,
     HomeItem item, {
     required bool primary,
+    HomeRecommendationOrigin? origin,
   }) async {
+    final effectiveOrigin =
+        origin ??
+        _session.heroOriginFor(item.key) ??
+        switch (item.kind) {
+          HomeItemKind.resume => HomeRecommendationOrigin.resume,
+          HomeItemKind.following => HomeRecommendationOrigin.following,
+          HomeItemKind.recommend => HomeRecommendationOrigin.homeHero,
+          HomeItemKind.hot => HomeRecommendationOrigin.hotTv,
+        };
+    _recordItemInteraction(
+      item,
+      origin: effectiveOrigin,
+      isPlay:
+          primary &&
+          (item.kind == HomeItemKind.resume ||
+              item.kind == HomeItemKind.following),
+    );
     switch (item.kind) {
       case HomeItemKind.resume:
         final record = item.history;
