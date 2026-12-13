@@ -31,6 +31,7 @@ import 'package:webhtv_pc/services/home_hero_startup_cache.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
+import 'package:webhtv_pc/state/search_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/app_motion.dart';
 import 'package:webhtv_pc/ui/home_backdrop.dart';
@@ -898,6 +899,15 @@ void main() {
       Future.value(ImageInfo(image: stripes.clone())),
     );
     await mount();
+    // The frame queue can drain before the asynchronous startup cache read.
+    if (!_baselineMode) {
+      final elapsed = Stopwatch()..start();
+      while (find.byType(HomeHero).evaluate().isEmpty &&
+          elapsed.elapsed < const Duration(seconds: 5)) {
+        await settle(tester);
+      }
+      expect(find.byType(HomeHero), findsOneWidget);
+    }
     final heroAtTop = await shot('light-hero-no-wall');
     if (_baselineMode) return;
 
@@ -1312,6 +1322,13 @@ void main() {
 
     final notifier = ValueNotifier<int>(0);
     addTearDown(notifier.dispose);
+    // 历史截图是展开的换源面板；无搜索快照时现在默认收起。
+    final searching = MultiSiteSearchOutcome(
+      runId: 1,
+      keyword: '沙丘',
+      results: const [],
+      totalSites: 1,
+    );
     final lightKey = GlobalKey();
     final darkKey = GlobalKey();
 
@@ -1330,7 +1347,7 @@ void main() {
               context,
               keyword: '沙丘',
               searchListenable: notifier,
-              outcomeOf: () => null,
+              outcomeOf: () => searching,
               onSearch: (_, _) async {},
               onProbe: (_) async => throw UnimplementedError(),
             ),

@@ -272,6 +272,7 @@ void main() {
       await _pumpRoot(tester);
       expect(find.byType(AppShell), findsOneWidget);
       expect(find.byType(DesktopWindowFrame), findsOneWidget);
+      expect(find.byType(WallpaperBackdrop), findsOneWidget);
       expect(find.byTooltip('最小化'), findsOneWidget);
       final navigatorFinder = find.byType(Navigator);
       final originalNavigator = tester.state<NavigatorState>(navigatorFinder);

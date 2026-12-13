@@ -659,7 +659,7 @@ class HomeHeroSession extends ChangeNotifier {
   Future<void> _loadRecommendations({RecommendationRow? more}) async {
     if (_disposed) return;
     final seeds = [
-      for (final row in _state.recentHistory(sourceKey: '').take(_seedLimit))
+      for (final row in _state.recentHistory(limit: _seedLimit, sourceKey: ''))
         _state.recommendationSeedForHistory(row),
     ].where((seed) => seed.title.trim().isNotEmpty && !seed.isAudio).toList();
     final blocked = _recommendationFeedback.blockedTitles.toList()..sort();
@@ -2577,6 +2577,7 @@ class HomeHeroSession extends ChangeNotifier {
       _entered = false;
       _maybeRevalidate();
     }
+    // 首帧先展示本地内容，同一帧的多次投影只安排一次后台加载。
     _scheduleBackgroundLoads();
     final history = _state.recentHistory(sourceKey: '');
     final followings = _recentFollowings(_state.followings);

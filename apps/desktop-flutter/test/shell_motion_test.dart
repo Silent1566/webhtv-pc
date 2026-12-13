@@ -7,10 +7,12 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
-import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/app_motion.dart';
+import 'package:webhtv_pc/ui/home_page.dart';
 import 'package:webhtv_pc/ui/search_page.dart';
+import 'package:webhtv_pc/ui/startup_arguments.dart';
 import 'package:webhtv_pc/ui/theme.dart';
+import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
 
 import 'support/widget_settle.dart';
 
@@ -130,6 +132,25 @@ void main() {
         .onDestinationSelected(section.index);
     await tester.pump();
   }
+
+  testWidgets('hero artwork updates the backdrop without rebuilding HomePage', (
+    tester,
+  ) async {
+    await mount(tester);
+    expect(find.byType(WallpaperBackdrop), findsOneWidget);
+    final home = tester.widget<HomePage>(find.byType(HomePage));
+    const artwork = SizedBox(key: ValueKey('test-hero-artwork'));
+    for (final layer in [artwork, null]) {
+      home.onHeroBackdropChanged!(layer);
+      await tester.pump();
+      expect(
+        find.byWidget(artwork),
+        layer == null ? findsNothing : findsOneWidget,
+      );
+      expect(tester.widget<HomePage>(find.byType(HomePage)), same(home));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'shell switch is visible and moves only content within a stable shell',
