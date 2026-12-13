@@ -640,7 +640,9 @@ void main() {
         final deadline = Stopwatch()..start();
         while (PaintingBinding.instance.imageCache.pendingImageCount > 0 &&
             deadline.elapsed < const Duration(seconds: 10)) {
-          await tester.runAsync(() => Future<void>(() {}));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
           tester.binding.scheduleFrame();
           await tester.pump();
         }
@@ -803,14 +805,18 @@ void main() {
             ],
           ),
         );
-        final deadline = Stopwatch()..start();
-        while (!events.published.isCompleted &&
-            deadline.elapsed < const Duration(seconds: 10)) {
-          await tester.pump();
-          await Future<void>(() {});
-        }
-        expect(events.published.isCompleted, isTrue, reason: '真实预热写入完成事件必须到达');
       });
+      // 分离真实 IO/图片编码与 FakeAsync 帧调度，避免在 runAsync 内调用 pump 导致 CI 死锁。
+      final publishDeadline = Stopwatch()..start();
+      while (!events.published.isCompleted &&
+          publishDeadline.elapsed < const Duration(seconds: 15)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+      expect(events.published.isCompleted, isTrue, reason: '真实预热写入完成事件必须到达');
       await tester.pumpWidget(home());
       final activeAfter = tester.widget<HomeHero>(find.byType(HomeHero)).items;
       expect(activeAfter.map((item) => item.key), keys);
@@ -881,13 +887,25 @@ void main() {
       // 在删除临时缓存根之前显式清空先前预热与原始压缩字节验证所用的真实 cache。
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
-      await tester.runAsync(() async {
-        await HomeHeroStartupCache(directory: dir).readAsync('barrier');
-        await HomeHeroStartupCache.session(directory: dir).readAsync('barrier');
-        await HomeHeroPrewarmStore(directory: dir).readAsync('barrier');
-        PaintingBinding.instance.imageCache.clear();
-        PaintingBinding.instance.imageCache.clearLiveImages();
-      });
+      // 队列前驱可能挂在 FakeAsync Zone 的回调链上；必须交替放行真实 IO 与 FakeAsync 微任务。
+      var barriersDone = false;
+      final barriers = Future.wait<void>([
+        HomeHeroStartupCache(directory: dir).readAsync('barrier'),
+        HomeHeroStartupCache.session(directory: dir).readAsync('barrier'),
+        HomeHeroPrewarmStore(directory: dir).readAsync('barrier'),
+      ]).whenComplete(() => barriersDone = true);
+      final barrierDeadline = Stopwatch()..start();
+      while (!barriersDone &&
+          barrierDeadline.elapsed < const Duration(seconds: 15)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      expect(barriersDone, isTrue, reason: '清理临时目录前所有缓存写队列必须排空');
+      await barriers;
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
     });
   });
 }
