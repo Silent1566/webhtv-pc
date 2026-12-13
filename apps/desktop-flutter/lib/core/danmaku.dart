@@ -220,8 +220,49 @@ DanmakuSource? danmakuSourceFromJson(Object? value) {
       'provider',
       'platform',
     ]),
+    apiSourceName: _firstString(map, const [
+      'apiSourceName',
+      'apiSource',
+      'api_source',
+      'api_source_name',
+    ]),
     selected: map['selected'] == true,
   );
+}
+
+/// 同源 HTTPS 升级（对齐安卓 `DanmakuUrlPolicy.normalize`）：
+/// 当弹幕库地址 [apiUrl] 是 `https` 且返回的 [sourceUrl] 与其同 host/port 时，
+/// 把 `http` 升级为 `https`、`ws` 升级为 `wss`；其余情况原样返回。
+String normalizeDanmakuSourceUrl(String apiUrl, String sourceUrl) {
+  final source = sourceUrl.trim();
+  if (source.isEmpty) return '';
+  final apiText = apiUrl.trim();
+  if (apiText.isEmpty) return source;
+  final api = Uri.tryParse(apiText);
+  final result = Uri.tryParse(source);
+  if (api == null || result == null) return source;
+  if (api.scheme.toLowerCase() != 'https') return source;
+  if (!_sameDanmakuAuthority(api, result)) return source;
+  final scheme = result.scheme.toLowerCase();
+  if (scheme == 'http') return result.replace(scheme: 'https').toString();
+  if (scheme == 'ws') return result.replace(scheme: 'wss').toString();
+  return source;
+}
+
+bool _sameDanmakuAuthority(Uri first, Uri second) {
+  if (first.host.isEmpty || second.host.isEmpty) return false;
+  if (first.host.toLowerCase() != second.host.toLowerCase()) return false;
+  int effectivePort(Uri uri) {
+    if (uri.hasPort) return uri.port;
+    final s = uri.scheme.toLowerCase();
+    if (s == 'https' || s == 'wss') return 443;
+    if (s == 'http' || s == 'ws') return 80;
+    return -1;
+  }
+  final firstExplicit = first.hasPort;
+  final secondExplicit = second.hasPort;
+  if (!firstExplicit && !secondExplicit) return true;
+  return effectivePort(first) == effectivePort(second);
 }
 
 /// 解析播放结果里的 `danmaku` 字段。

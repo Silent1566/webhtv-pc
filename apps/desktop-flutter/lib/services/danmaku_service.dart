@@ -129,6 +129,13 @@ class DanmakuService implements DanmakuLoader {
         detail: redactUrl(url),
       );
     }
+    if (kind == DanmakuSourceKind.spider) {
+      throw AppError(
+        AppErrorKind.danmakuUnsupported,
+        '站源订阅弹幕（spider://）当前桌面端暂不支持',
+        detail: redactUrl(url),
+      );
+    }
     if (kind == DanmakuSourceKind.unsupported) {
       throw AppError(
         AppErrorKind.danmakuUnsupported,

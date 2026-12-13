@@ -656,7 +656,16 @@ void main() {
       addTearDown(() async {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
-        await dir.delete(recursive: true);
+        try {
+          if (dir.existsSync()) {
+            dir.deleteSync(recursive: true);
+          }
+        } on FileSystemException catch (error) {
+          // Windows 下 Flutter/Skia 文件解码器可能暂时持有句柄（ERROR_SHARING_VIOLATION=32），
+          // 同 home_hero_startup_layout_test.dart:100，临时目录留待系统清理。
+          final locked = Platform.isWindows && error.osError?.errorCode == 32;
+          if (!locked) rethrow;
+        }
       });
       final metadata = TmdbService(
         config: () => const TmdbConfig(apiKey: 'fixture'),

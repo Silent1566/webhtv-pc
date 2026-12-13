@@ -8,7 +8,7 @@
 /// 3. 弹幕源页签按 sources 渲染、标出当前项，点非当前项才回调 onSelectSource，
 ///    并用 outcome 刷新当前项/条数/错误；点当前项不发请求；
 /// 4. 当前地址不在 sources 里时合成「当前在用 · 弹幕库」一行；空状态的两个
-///    入口和顶部摘要都落到正确的三态动作上。
+///    入口和顶部摘要都触发对应动作。
 library;
 
 import 'dart:async';
@@ -17,6 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/danmaku_style.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/services/danmaku_font_service.dart';
 import 'package:webhtv_pc/ui/danmaku_settings_sheet.dart';
 import 'package:webhtv_pc/ui/player_overlay.dart';
 import 'package:webhtv_pc/ui/theme.dart';
@@ -45,7 +46,7 @@ const _sourceView = DanmakuSourceView(
 );
 const _syntheticUrl = 'https://library.test/d/1.xml';
 
-/// 弹层返回的三态；每次展示追加一条。
+/// 弹层返回的动作；每次展示追加一条。
 final List<DanmakuSheetAction> _actions = <DanmakuSheetAction>[];
 
 Future<DanmakuSourceLoadOutcome> _defaultSelect(DanmakuSource source) async =>
@@ -58,6 +59,8 @@ Future<void> _openSheet(
   DanmakuSourceView sourceView = const DanmakuSourceView(),
   required ValueChanged<DanmakuStyle> onChanged,
   Future<DanmakuSourceLoadOutcome> Function(DanmakuSource)? onSelectSource,
+  List<DanmakuFontEntry> fonts = const [],
+  Future<DanmakuFontEntry?> Function()? onImportFont,
 }) async {
   _actions.clear();
   tester.view.physicalSize = size;
@@ -77,6 +80,8 @@ Future<void> _openSheet(
                   style: style,
                   onChanged: onChanged,
                   sourceView: sourceView,
+                  fonts: fonts,
+                  onImportFont: onImportFont,
                   onSelectSource: onSelectSource ?? _defaultSelect,
                 );
                 _actions.add(action);
@@ -106,7 +111,126 @@ Future<void> _showSourcesTab(WidgetTester tester) async {
   );
 }
 
+Finder _control(String field) => find.byKey(ValueKey('player-danmaku-$field'));
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  testWidgets('显示：粗体、颜色、已有字体和重复导入', (tester) async {
+    const first = DanmakuFontEntry(
+      key: 'A.ttf',
+      displayName: '字体甲',
+      path: 'A.ttf',
+      byteLength: 4,
+    );
+    const second = DanmakuFontEntry(
+      key: 'B.otf',
+      displayName: '字体乙',
+      path: 'B.otf',
+      byteLength: 4,
+    );
+    var style = DanmakuStyle.defaults;
+    await _openSheet(
+      tester,
+      fonts: const [first],
+      onImportFont: () async => second,
+      onChanged: (s) => style = s,
+    );
+    expect(tester.widget<Slider>(_control('textScale')).max, 3);
+    await _tap(tester, _control('textBold'));
+    await _tap(tester, find.text('纯白'));
+    expect(style.textBold, isTrue);
+    expect(style.colorMode, DanmakuColorMode.white);
+    await _tap(tester, find.text('炫彩'));
+    expect(style.colorMode, DanmakuColorMode.colorful);
+    await _tap(tester, find.text('字体甲'));
+    expect(style.fontKey, first.key);
+    await _tap(tester, _control('font-import'));
+    await _tap(tester, _control('font-import'));
+    expect(style.fontKey, second.key);
+    expect(find.text('字体乙'), findsOneWidget);
+    await _tap(tester, find.text('系统默认'));
+    expect(style.fontKey, isEmpty);
+  });
+
+  for (final sign in [-1, 1]) {
+    testWidgets('临时偏移：滑轨限制在 60 秒，步进最大偏移 ${sign * 300} 秒', (tester) async {
+      var style = DanmakuStyle(timeOffsetMs: sign * 299000);
+      await _openSheet(tester, style: style, onChanged: (s) => style = s);
+      await _tap(tester, _control('tab-timing'));
+      final slider = tester.widget<Slider>(_control('timeOffsetMs'));
+      expect(
+        (slider.min, slider.max, slider.divisions),
+        (-60000.0, 60000.0, 240),
+      );
+      expect(slider.value, sign * 60000);
+      expect(find.text('仅对本次播放生效，切换视频自动归零'), findsOneWidget);
+      await _tap(tester, _control('offset-step-${sign * 10000}'));
+      expect(style.timeOffsetMs, sign * 300000);
+      await _tap(tester, _control('offset-zero'));
+      expect(style.timeOffsetMs, 0);
+      await _tap(tester, _control('offset-step-${sign * 500}'));
+      await _tap(tester, _control('offset-step-${sign * 1000}'));
+      expect(style.timeOffsetMs, sign * 1500);
+    });
+  }
+
+  testWidgets('轨道密度与显隐生效，重置本页只修改对应字段', (tester) async {
+    var style = const DanmakuStyle(textBold: true, timeOffsetMs: 1000);
+    await _openSheet(tester, style: style, onChanged: (s) => style = s);
+    await _tap(tester, _control('tab-tracks'));
+    final area = tester.widget<Slider>(_control('areaRatio'));
+    expect((area.min, area.max, area.divisions), (0.1, 1.0, 9));
+    tester.widget<Slider>(_control('lineSpacing')).onChanged!(1.8);
+    tester.widget<Slider>(_control('maxOnScreen')).onChanged!(200);
+    await tester.pumpAndSettle();
+    expect(find.text('200 条'), findsOneWidget);
+    for (final field in [
+      'massiveMode',
+      'safeArea',
+      'showReverse',
+      'showSpecial',
+    ]) {
+      await _tap(tester, _control(field));
+    }
+    expect(style.lineSpacing, 1.8);
+    expect(style.maxOnScreen, 200);
+    expect(style.massiveMode, isTrue);
+    expect(style.safeArea, isFalse);
+    expect(style.showReverse, isFalse);
+    expect(style.showSpecial, isFalse);
+    await _tap(tester, _control('reset-tab'));
+    expect(style, const DanmakuStyle(textBold: true, timeOffsetMs: 1000));
+    await _tap(tester, _control('tab-display'));
+    expect(_control('enabled').hitTestable(), findsOneWidget);
+    await _tap(tester, _control('reset-tab'));
+    expect(style, const DanmakuStyle(timeOffsetMs: 1000));
+    await _tap(tester, _control('tab-timing'));
+    await _tap(tester, _control('reset-tab'));
+    expect(style, DanmakuStyle.defaults);
+  });
+
+  testWidgets('弹幕源有内容才能浏览，空状态也可打开本地文件', (tester) async {
+    await _openSheet(tester, onChanged: (_) {});
+    await _showSourcesTab(tester);
+    expect(_control('reset-tab'), findsNothing);
+    expect(
+      tester.widget<OutlinedButton>(_control('open-content')).onPressed,
+      isNull,
+    );
+    await _tap(tester, _control('open-local-file'));
+    expect(_actions.single, DanmakuSheetAction.openLocalFile);
+    await _openSheet(tester, sourceView: _sourceView, onChanged: (_) {});
+    await _showSourcesTab(tester);
+    await _tap(tester, _control('open-content'));
+    expect(_actions.single, DanmakuSheetAction.openContent);
+  });
+
   testWidgets('四个页签各自显示自己的控件', (tester) async {
     await _openSheet(tester, onChanged: (_) {});
 

@@ -221,8 +221,9 @@ class DanmakuLibraryService {
     for (var index = 0; index < targets.length; index++) {
       final source = targets[index];
       for (final entry in entriesBySource[index]) {
-        if (!seenUrls.add(entry.url)) continue;
-        merged.add(_decorate(source, entry));
+        final decorated = _decorate(source, entry);
+        if (!seenUrls.add(decorated.url)) continue;
+        merged.add(decorated);
       }
     }
 
@@ -240,6 +241,7 @@ class DanmakuLibraryService {
     DanmakuSourceConfig source,
     DanmakuLibraryEntry entry,
   ) => entry.copyWith(
+    url: normalizeDanmakuSourceUrl(source.url, entry.url),
     libraryId: source.id,
     libraryName: source.name,
     channel: _channelOf(entry),

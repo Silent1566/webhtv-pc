@@ -20,9 +20,11 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/danmaku_settings.dart';
+import 'package:webhtv_pc/core/danmaku_style.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
@@ -114,7 +116,135 @@ Future<void> addSource(
   await settleWrites(tester);
 }
 
+final class _PickedFont extends PlatformFile {
+  _PickedFont(this.uri);
+  @override
+  final Uri uri;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FontPicker extends FilePickerPlatform {
+  _FontPicker(this.font);
+  final File font;
+
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    expect(type, FileType.custom);
+    expect(allowedExtensions, unorderedEquals(['ttf', 'otf', 'ttc']));
+    return [_PickedFont(font.uri)];
+  }
+}
+
+Finder _setting(String field) =>
+    find.byKey(ValueKey('settings-danmaku-$field'));
+
+Future<void> _tapSetting(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
+  await settleWrites(tester);
+}
+
 void main() {
+  testWidgets('外部字体：导入、切换系统默认、重新选择、删除回退', (tester) async {
+    final state = await isolatedState(tester);
+    final font = File('${state.paths.settingsPath}.ttf')
+      ..createSync(recursive: true)
+      ..writeAsBytesSync([0, 1, 0, 0]);
+    final original = FilePickerPlatform.instance;
+    FilePickerPlatform.instance = _FontPicker(font);
+    addTearDown(() => FilePickerPlatform.instance = original);
+    await openPage(tester, state);
+    Future<void> waitUntil(bool Function() predicate) async {
+      final deadline = Stopwatch()..start();
+      while (!predicate() && deadline.elapsed < const Duration(seconds: 5)) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
+    bool fontChipReady() {
+      final finder = find.widgetWithText(ChoiceChip, '系统默认');
+      if (finder.evaluate().isEmpty) return false;
+      return tester.widget<ChoiceChip>(finder).onSelected != null;
+    }
+
+    await _tapSetting(tester, _setting('font-import'));
+    await waitUntil(
+      () => state.danmakuStyle.fontKey.isNotEmpty && fontChipReady(),
+    );
+    final key = state.danmakuStyle.fontKey;
+    expect(key, isNotEmpty);
+    await waitUntil(() => _setting('font-$key').evaluate().isNotEmpty);
+    await _tapSetting(tester, find.text('系统默认'));
+    await waitUntil(() => state.danmakuStyle.fontKey.isEmpty);
+    expect(state.danmakuStyle.fontKey, isEmpty);
+    await _tapSetting(tester, _setting('font-$key'));
+    await waitUntil(() => state.danmakuStyle.fontKey == key);
+    expect(state.danmakuStyle.fontKey, key);
+    await _tapSetting(tester, _setting('font-delete-$key'));
+    await waitUntil(
+      () =>
+          state.danmakuStyle.fontKey.isEmpty &&
+          _setting('font-$key').evaluate().isEmpty &&
+          fontChipReady(),
+    );
+    expect(state.danmakuStyle.fontKey, isEmpty);
+    expect(_setting('font-$key'), findsNothing);
+    expect(await tester.runAsync(state.listDanmakuFonts), isEmpty);
+    expect(font.existsSync(), isTrue);
+  });
+
+  testWidgets('新增显示与轨道参数即时写入设置', (tester) async {
+    final state = await isolatedState(tester);
+    await openPage(tester, state);
+    expect(tester.widget<Slider>(_setting('scale')).max, 3);
+    final area = tester.widget<Slider>(_setting('area'));
+    expect((area.min, area.max), (0.1, 1.0));
+    await _tapSetting(tester, find.text('炫彩'));
+    for (final field in [
+      'text-bold',
+      'massive-mode',
+      'safe-area',
+      'show-reverse',
+      'show-special',
+    ]) {
+      await _tapSetting(tester, _setting(field));
+    }
+    tester.widget<Slider>(_setting('line-spacing')).onChanged!(1.7);
+    await settleWrites(tester);
+    tester.widget<Slider>(_setting('max-on-screen')).onChanged!(150);
+    await settleWrites(tester);
+    const expected = DanmakuStyle(
+      textBold: true,
+      colorMode: DanmakuColorMode.colorful,
+      lineSpacing: 1.7,
+      maxOnScreen: 150,
+      massiveMode: true,
+      safeArea: false,
+      showReverse: false,
+      showSpecial: false,
+    );
+    expect(state.danmakuStyle, expected);
+    expect(readSettings(state)['danmakuDisplay'], expected.toJson());
+  });
+
   testWidgets('页标题、两个分区与弹幕库控件都在，空列表报未配置', (tester) async {
     final state = await isolatedState(tester);
     await openPage(tester, state);

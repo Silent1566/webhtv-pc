@@ -90,6 +90,7 @@ class DanmakuLibraryEntry {
 
   /// 复制并替换字段；多源合并时用它带上归属信息。
   DanmakuLibraryEntry copyWith({
+    String? url,
     double? score,
     String? libraryId,
     String? libraryName,
@@ -100,7 +101,7 @@ class DanmakuLibraryEntry {
     id: id,
     title: title,
     episode: episode,
-    url: url,
+    url: url ?? this.url,
     count: count,
     score: score ?? this.score,
     libraryId: libraryId ?? this.libraryId,

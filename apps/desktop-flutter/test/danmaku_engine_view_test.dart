@@ -89,6 +89,42 @@ void main() {
       expect(FontWeight.values[option.fontWeight], FontWeight.w400);
     });
 
+    test('maps Android typography, layout and special visibility', () {
+      const style = DanmakuStyle(
+        textBold: true,
+        lineSpacing: 1.6,
+        massiveMode: true,
+        safeArea: false,
+        showSpecial: false,
+      );
+      final option = danmakuOptionFor(style, fontFamily: 'Demo');
+      expect(FontWeight.values[option.fontWeight], FontWeight.w700);
+      expect(option.fontFamily, 'Demo');
+      expect(option.lineHeight, 1.6);
+      expect(option.massiveMode, isTrue);
+      expect(option.safeArea, isFalse);
+      expect(option.hideSpecial, isTrue);
+    });
+
+    test('maps original, white and colorful content', () {
+      const source = DanmakuItem(timeMs: 0, text: 'red', color: 0xffff0000);
+      final original = danmakuContentFor(source);
+      expect(original.color, const Color(0xffff0000));
+      expect(original.isColorful, isFalse);
+      final white = danmakuContentFor(
+        source,
+        colorMode: DanmakuColorMode.white,
+      );
+      expect(white.color, Colors.white);
+      expect(white.isColorful, isFalse);
+      final colorful = danmakuContentFor(
+        source,
+        colorMode: DanmakuColorMode.colorful,
+      );
+      expect(colorful.color, original.color);
+      expect(colorful.isColorful, isTrue);
+    });
+
     test('倍速按比例缩短滚动时长，非法倍速按 1x', () {
       expect(danmakuOptionFor(const DanmakuStyle(), rate: 2).duration, 10);
       expect(danmakuOptionFor(const DanmakuStyle(), rate: 0).duration, 20);
@@ -159,6 +195,124 @@ List<String> texts(WidgetTester tester) =>
     painter(tester).danmakuItems.map((entry) => entry.content.text).toList();
 
 void realEngineContractTests() {
+  testWidgets('reverse can remain enabled when scroll is off', (tester) async {
+    await show(
+      tester,
+      items: [
+        const DanmakuItem(
+          timeMs: 0,
+          text: 'reverse',
+          type: DanmakuType.reverse,
+        ),
+        item(0, 'scroll'),
+      ],
+      style: const DanmakuStyle(showScroll: false),
+    );
+    expect(texts(tester), ['reverse']);
+  });
+
+  for (final offset in [1000, -1000]) {
+    testWidgets('offset $offset applies to reset, advance and seek', (
+      tester,
+    ) async {
+      final style = DanmakuStyle(timeOffsetMs: offset);
+      final items = [
+        item(1999 - offset, 'past'),
+        item(2000 - offset, 'start'),
+        item(2100 - offset, 'next'),
+        item(7999 - offset, 'gap'),
+        item(8000 - offset, 'target'),
+      ];
+      await show(tester, items: items, style: style, positionMs: 2000);
+      expect(texts(tester), ['start']);
+      await show(tester, items: items, style: style, positionMs: 2100);
+      expect(texts(tester), ['start', 'next']);
+
+      const seek = (revision: 1, target: Duration(seconds: 8));
+      for (final position in [2100, 7000, 8000]) {
+        await show(
+          tester,
+          items: items,
+          style: style,
+          positionMs: position,
+          seek: seek,
+        );
+        expect(texts(tester), position == 8000 ? ['target'] : isEmpty);
+      }
+    });
+  }
+
+  testWidgets('runtime offsets clear and reposition without replaying gaps', (
+    tester,
+  ) async {
+    final items = [
+      item(1000, 'delayed'),
+      item(2000, 'current'),
+      item(3000, 'advanced'),
+    ];
+    for (final (offset, expected) in [
+      (0, 'current'),
+      (1000, 'delayed'),
+      (-1000, 'advanced'),
+    ]) {
+      await show(
+        tester,
+        items: items,
+        positionMs: 2000,
+        style: DanmakuStyle(timeOffsetMs: offset),
+      );
+      expect(texts(tester), [expected]);
+    }
+  });
+
+  testWidgets(
+    'hide reverse filters scheduled and live items independently of scroll',
+    (tester) async {
+      await show(
+        tester,
+        items: [
+          const DanmakuItem(
+            timeMs: 0,
+            text: 'reverse',
+            type: DanmakuType.reverse,
+          ),
+          item(0, 'scroll'),
+        ],
+        live: [
+          const DanmakuItem(
+            timeMs: 0,
+            text: 'live reverse',
+            type: DanmakuType.reverse,
+          ),
+          item(0, 'live'),
+        ],
+        style: const DanmakuStyle(showReverse: false),
+      );
+      expect(texts(tester), ['live', 'scroll']);
+    },
+  );
+
+  testWidgets(
+    'maxOnScreen shares capacity across static, live and scrolling items',
+    (tester) async {
+      const style = DanmakuStyle(maxOnScreen: 2);
+      final items = [
+        const DanmakuItem(timeMs: 0, text: 'top', type: DanmakuType.top),
+        item(100, 'blocked'),
+      ];
+      await show(tester, items: items, style: style);
+      final live = [item(0, 'first'), item(0, 'overflow')];
+      await show(
+        tester,
+        items: items,
+        style: style,
+        positionMs: 100,
+        live: live,
+      );
+      expect(texts(tester), ['first']);
+    },
+  );
+
   testWidgets('identical periodic position preserves moving engine state', (
     tester,
   ) async {
