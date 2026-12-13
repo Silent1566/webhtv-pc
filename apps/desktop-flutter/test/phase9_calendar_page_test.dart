@@ -1037,8 +1037,14 @@ void main() {
       if (sameMonth) {
         expect(find.text('1 部更新 · 待播 1 集'), findsOneWidget);
       }
-      // 数据供应商的名字不上界面：来源一律写中性说法，防回潮。
-      expect(find.textContaining('TMDB'), findsNothing);
+      // 我的追更列表卡片里来源一律写中性说法（顶栏数据源切换器除外），防回潮。
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('calendar-list')),
+          matching: find.textContaining('TMDB'),
+        ),
+        findsNothing,
+      );
 
       await showMonth(tester, tomorrow);
       await tester.tap(find.byKey(ValueKey(_dayKey(tomorrow))));
@@ -1369,8 +1375,14 @@ void main() {
       // 明天的 E11 排期在未来：只报待播，不进未看。
       expect(find.text('1 部更新 · 待播 1 集'), findsOneWidget);
       expect(find.text('待播'), findsOneWidget);
-      // 整页不出现数据供应商名字（截图 fixture 覆盖完整页面）。
-      expect(find.textContaining('TMDB'), findsNothing);
+      // 我的追更列表内不出现数据供应商名字（顶栏数据源切换器除外）。
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('calendar-list')),
+          matching: find.textContaining('TMDB'),
+        ),
+        findsNothing,
+      );
       for (final view in ['week', 'month']) {
         await tester.tap(find.byKey(ValueKey('calendar-view-$view')));
         await tester.pumpAndSettle();

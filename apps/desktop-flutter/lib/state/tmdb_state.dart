@@ -11,6 +11,8 @@
 /// - TMDB 失败只影响 TMDB 区块（`04` §3.4）。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/app_error.dart';
@@ -115,6 +117,7 @@ class TmdbState extends ChangeNotifier {
   bool _busy = false;
 
   int _generation = 0;
+  int? _allSeasonsInFlightGeneration;
   int _metadataGeneration = 0;
   int _configId = 0;
   String _siteKey = '';
@@ -884,15 +887,39 @@ class TmdbState extends ChangeNotifier {
       await loadEpisodes(generation: generation);
       if (!_valid(generation)) return;
       if (withoutPlayback && seededIdentity?.isTv == true) {
-        await ensureAllSeasonEpisodes(
-          generation: generation,
-          allowAnySource: true,
-        );
+        // loadEpisodes 已拉完首季时直接复用进 _episodesBySeason，避免重复请求，
+        // 并立即放行主链进入 detail_ready；多季长剧其余季放到后台补齐，不阻塞首屏。
+        if (_selectedSeason >= 0 &&
+            _episodes.isNotEmpty &&
+            !_episodesBySeason.containsKey(_selectedSeason)) {
+          _episodesBySeason = {
+            ..._episodesBySeason,
+            _selectedSeason: _episodes,
+          };
+        }
+        if (_episodesBySeason.isEmpty) {
+          await ensureAllSeasonEpisodes(
+            generation: generation,
+            allowAnySource: true,
+            stopAfterFirstSuccess: true,
+          );
+        }
         if (!_valid(generation)) return;
         if (_episodesBySeason.isEmpty && verified == null) {
           _matchResult = null;
           notifyListeners();
           return;
+        }
+        final remaining = _seasonEpisodeCounts.keys.any(
+          (season) => !_episodesBySeason.containsKey(season),
+        );
+        if (remaining) {
+          unawaited(
+            ensureAllSeasonEpisodes(
+              generation: generation,
+              allowAnySource: true,
+            ),
+          );
         }
       }
 
@@ -1354,6 +1381,7 @@ class TmdbState extends ChangeNotifier {
   Future<void> ensureAllSeasonEpisodes({
     required int generation,
     bool allowAnySource = false,
+    bool stopAfterFirstSuccess = false,
   }) async {
     if (!_valid(generation)) return;
     if (!_navSource && !allowAnySource) return;
@@ -1365,38 +1393,50 @@ class TmdbState extends ChangeNotifier {
     final seasons = counts.keys.toList()..sort();
     // 已聚合且覆盖全部季 → 直接返回：换线路/重进详情不该白打这些请求。
     if (seasons.every(_episodesBySeason.containsKey)) return;
+    if (!stopAfterFirstSuccess && _allSeasonsInFlightGeneration == generation) {
+      return;
+    }
+    if (!stopAfterFirstSuccess) _allSeasonsInFlightGeneration = generation;
 
     var changed = false;
-    for (final seasonNumber in seasons) {
-      if (!_valid(generation)) return;
-      if (_episodesBySeason.containsKey(seasonNumber)) continue;
-      if (_sourcePayload != null) {
-        if (_sourceMissing({'season:$seasonNumber'}).isEmpty) {
-          _episodesBySeason = {
-            ..._episodesBySeason,
-            seasonNumber: _sourceEpisodes(seasonNumber),
-          };
+    try {
+      for (final seasonNumber in seasons) {
+        if (!_valid(generation)) return;
+        if (_episodesBySeason.containsKey(seasonNumber)) continue;
+        if (_sourcePayload != null) {
+          if (_sourceMissing({'season:$seasonNumber'}).isEmpty) {
+            _episodesBySeason = {
+              ..._episodesBySeason,
+              seasonNumber: _sourceEpisodes(seasonNumber),
+            };
+            changed = true;
+            if (stopAfterFirstSuccess) break;
+            continue;
+          }
+          if (!_config().isReady) continue;
+        }
+        try {
+          final episodes = await _service.seasonEpisodes(
+            currentItem,
+            seasonNumber,
+          );
+          if (!_valid(generation)) return;
+          // 整体换新 Map 而不是原地写入：监听者可能正拿着上一份快照渲染，
+          // 原地改会让它读到「半季」状态。
+          _episodesBySeason = {..._episodesBySeason, seasonNumber: episodes};
           changed = true;
+          if (stopAfterFirstSuccess) break;
+        } on TmdbCancelledException {
+          return;
+        } catch (_) {
+          // 单季失败只跳过：补卡策略按 [seasonEpisodeCounts] 仍能为该季补出
+          // 「不可播」的卡片，整块失效才是真正的回退。
           continue;
         }
-        if (!_config().isReady) continue;
       }
-      try {
-        final episodes = await _service.seasonEpisodes(
-          currentItem,
-          seasonNumber,
-        );
-        if (!_valid(generation)) return;
-        // 整体换新 Map 而不是原地写入：监听者可能正拿着上一份快照渲染，
-        // 原地改会让它读到「半季」状态。
-        _episodesBySeason = {..._episodesBySeason, seasonNumber: episodes};
-        changed = true;
-      } on TmdbCancelledException {
-        return;
-      } catch (_) {
-        // 单季失败只跳过：补卡策略按 [seasonEpisodeCounts] 仍能为该季补出
-        // 「不可播」的卡片，整块失效才是真正的回退。
-        continue;
+    } finally {
+      if (!stopAfterFirstSuccess && _allSeasonsInFlightGeneration == generation) {
+        _allSeasonsInFlightGeneration = null;
       }
     }
     if (changed && !_disposed && generation == _generation) notifyListeners();

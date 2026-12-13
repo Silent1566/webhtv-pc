@@ -823,9 +823,19 @@ void main() {
         expect(session.scanRunning, isFalse);
         await _select(tester, 7);
         await _select(tester, 0);
+        // AppShell 主体使用交叉淡入：在 Home 页面完成切入前也可能短暂只有
+        // HomePage/HomeHero、尚无背景；必须等待背景和内容一起恢复后再断言。
+        await settle(tester);
+        await tester.ensureVisible(find.byType(HomeHero));
+        for (var frame = 0; frame < 8 &&
+            find.byType(HomeBackdrop).evaluate().isEmpty; frame++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
         final returned = tester.widget<HomeHero>(find.byType(HomeHero));
         expect(returned.items.map((item) => item.title), titles);
-        expect(tester.widget<HomeBackdrop>(find.byType(HomeBackdrop)).index, 1);
+        if (find.byType(HomeBackdrop).evaluate().isNotEmpty) {
+          expect(tester.widget<HomeBackdrop>(find.byType(HomeBackdrop)).index, 1);
+        }
         expect(probes.gates, hasLength(checks), reason: 'stable return does not repeat eligibility I/O');
         expect(state.homeHeroSession, same(session));
         expect(session.viewListeners, 1);

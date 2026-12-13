@@ -68,6 +68,7 @@ class TmdbAuthException implements Exception {
 abstract final class TmdbEndpoint {
   static const String configuration = '/configuration';
   static const String searchMulti = '/search/multi';
+  static const String discoverTv = '/discover/tv';
   static const String trendingAllWeek = '/trending/all/week';
   static String trendingWeek(TmdbMediaType type) =>
       '/trending/${type.wireName}/week';
@@ -311,6 +312,34 @@ class TmdbService {
       requiredFields: const ['results'],
     );
     return _itemsFromSearch(body, config);
+  }
+
+  /// 按自然日查询公开在播剧集排期（`/discover/tv`，对齐安卓 `TmdbService.discoverAiringDay`）。
+  Future<Map<String, Object?>> discoverAiringTvDay(
+    String date, {
+    int page = 1,
+    bool refresh = false,
+    TmdbCancellationToken? cancel,
+  }) async {
+    cancel?.throwIfCancelled();
+    final normalizedDate = date.trim();
+    final requestedPage = page < 1 ? 1 : page;
+    return _request(
+      TmdbCacheType.search,
+      TmdbEndpoint.discoverTv,
+      const Duration(hours: 6),
+      query: {
+        'sort_by': 'popularity.desc',
+        'include_adult': 'false',
+        'air_date.gte': normalizedDate,
+        'air_date.lte': normalizedDate,
+        'page': '$requestedPage',
+      },
+      cancel: cancel,
+      refresh: refresh,
+      requiredFields: const ['results'],
+      cacheKeySuffix: 'air|$normalizedDate|p$requestedPage',
+    );
   }
 
   /// 按 IMDb 编号解析 TMDB 身份（确定性跨源映射）。

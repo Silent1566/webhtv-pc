@@ -80,6 +80,8 @@ import '../core/session_recovery.dart';
 import '../core/backup_manifest.dart';
 import '../services/backup_service.dart';
 import '../services/bangumi_service.dart';
+import '../services/calendar_discovery_service.dart';
+import '../services/tmdb_calendar_client.dart';
 import '../services/doh_resolver.dart';
 import '../services/following_progress_service.dart';
 import '../services/following_service.dart';
@@ -5225,12 +5227,33 @@ class AppState extends ChangeNotifier
 
   /// 追番真实播出时间服务（懒构造；测试可经 [attachFollowingAirTimeService] 替换）。
   FollowingAirTimeService? _followingAirTimeService;
+  CalendarDiscoveryService? _calendarDiscoveryService;
 
   /// 测试口子：注入假服务，避免单测打真实 TMDB 网络。
   @visibleForTesting
   void attachFollowingAirTimeService(FollowingAirTimeService service) {
     _followingAirTimeService = service;
   }
+
+  /// 测试口子：注入假多源发现服务，避免单测打真实网络。
+  @visibleForTesting
+  void attachCalendarDiscoveryService(CalendarDiscoveryService service) {
+    _calendarDiscoveryService = service;
+  }
+
+  CalendarDiscoveryService _ensureCalendarDiscoveryService() =>
+      _calendarDiscoveryService ??= CalendarDiscoveryService.live(
+        tmdbConfig: () => tmdbConfig,
+        traktClientId: () => calendarTraktClientId,
+        tmdbClient: TmdbCalendarClient.fromService(_tmdbService),
+        log: (message, {bool warning = false}) {
+          if (warning) {
+            log.warning(message, scope: 'calendar');
+          } else {
+            log.info(message, scope: 'calendar');
+          }
+        },
+      );
 
   FollowingAirTimeService? _ensureFollowingAirTimeService() {
     if (_database == null) return null;
@@ -5516,6 +5539,7 @@ class AppState extends ChangeNotifier
     _tmdbSeasonService = null;
     _tmdbEnrichmentService = null;
     _followingAirTimeService = null;
+    _calendarDiscoveryService?.clearCache();
     _tmdbState?.clear();
     _tmdbState = null;
   }
@@ -5526,6 +5550,7 @@ class AppState extends ChangeNotifier
     final saved = await _tmdbConfigStore.save(safeConfig);
     if (saved) {
       _tmdbConfigRevision++;
+      _calendarDiscoveryService?.clearCache();
       log.info(
         'TMDB 设置已更新 enabled=${safeConfig.enabled} ready=${safeConfig.isReady} '
         'lang=${safeConfig.language} '
@@ -13090,6 +13115,53 @@ class AppState extends ChangeNotifier
 
   FollowingSettings get followingSettings =>
       _uiPreferences?.followingSettings ?? FollowingSettings.defaults;
+
+  CalendarFeedSource get calendarFeedSource =>
+      CalendarFeedSource.fromName(followingSettings.calendarSource);
+
+  String get calendarTraktClientId => followingSettings.traktClientId;
+
+  Map<String, int> get followingResolvedTmdbIds =>
+      _followingAirTimeService?.resolvedTmdbIds ?? const {};
+
+  void clearFollowingAirTimeCache() => _followingAirTimeService?.clearCache();
+
+  Future<bool> setCalendarFeedSource(CalendarFeedSource source) async {
+    final store = _uiPreferences;
+    if (store == null) return false;
+    final saving = store.rememberFollowingSettings(
+      followingSettings.copyWith(calendarSource: source.name),
+    );
+    log.info('切换追剧日历数据源 source=${source.name}', scope: 'calendar');
+    _notifyIfAlive();
+    return saving;
+  }
+
+  Future<bool> setCalendarTraktClientId(String clientId) async {
+    final store = _uiPreferences;
+    if (store == null) return false;
+    final trimmed = clientId.trim();
+    final saving = store.rememberFollowingSettings(
+      followingSettings.copyWith(traktClientId: trimmed),
+    );
+    _calendarDiscoveryService?.clearCache();
+    _notifyIfAlive();
+    return saving;
+  }
+
+  List<CalendarDiscoveryEntry> cachedCalendarDiscovery(
+    CalendarFeedSource source,
+  ) => _calendarDiscoveryService?.cachedEntriesFor(source) ?? const [];
+
+  Future<CalendarDiscoveryResult> loadCalendarDiscovery({
+    required CalendarFeedSource source,
+    required DateTime anchor,
+    bool forceRefresh = false,
+  }) => _ensureCalendarDiscoveryService().load(
+    source: source,
+    anchor: anchor,
+    forceRefresh: forceRefresh,
+  );
 
   /// 自动检查定时器是否在运行（默认开启语义的可观察出口）。
   bool get followingAutoCheckActive => _followingTimer != null;
