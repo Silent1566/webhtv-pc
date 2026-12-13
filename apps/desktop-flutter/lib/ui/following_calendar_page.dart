@@ -21,10 +21,14 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import '../core/following.dart';
 import '../core/following_calendar.dart';
 import '../core/playback_platform.dart';
+import '../core/protocol.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../services/following_air_time_service.dart';
 import '../state/app_state.dart';
+import 'browse_pages.dart' show DetailPage;
+import 'config_pages.dart';
+import 'glass_dialog.dart';
 import 'poster_image.dart';
 import 'following_actions.dart';
 import 'following_air_data.dart';
@@ -45,6 +49,8 @@ enum _CalendarView {
 
   final String label;
 }
+
+enum _CalendarDiscoveryAction { details, search }
 
 class FollowingCalendarView extends StatefulWidget {
   const FollowingCalendarView({super.key, required this.state, this.airData});
@@ -69,6 +75,16 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
   /// 选中的自然日（0:00）；周视图以它为锚点，列表把它的分段高亮。
   late DateTime _selected;
 
+  /// 当前数据源（默认「我的追更」，持久保存在 FollowingSettings.calendarSource）。
+  late CalendarFeedSource _feedSource;
+  List<CalendarDiscoveryEntry> _discoveryEntries = const [];
+  bool _discoveryLoading = false;
+  bool _discoveryNeedsTmdb = false;
+  bool _discoveryNeedsTrakt = false;
+  String _discoveryError = '';
+  int _discoveryEpoch = 0;
+  DateTime? _lastDiscoveryWeek;
+
   /// 真实播出时间 / 官方总集数 / 播放平台名：由宿主共享，跨视角同一份。
   late final FollowingAirData _airData =
       widget.airData ?? FollowingAirData(state: widget.state);
@@ -92,14 +108,20 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
     final today = _today();
     _month = DateTime(today.year, today.month);
     _selected = today;
+    _feedSource = _state.calendarFeedSource;
+    _discoveryEntries = _state.cachedCalendarDiscovery(_feedSource);
     // 追番检查/删除都会 notify；日历必须跟着重建。
     _state.addListener(_onStateChanged);
     _airData.addListener(_onAirDataChanged);
     if (_ownsAirData) unawaited(_airData.refresh(_state.followings));
+    if (_feedSource.hasDiscovery) {
+      unawaited(_loadDiscovery(forceRefresh: false));
+    }
   }
 
   @override
   void dispose() {
+    _discoveryEpoch++;
     _state.removeListener(_onStateChanged);
     _airData.removeListener(_onAirDataChanged);
     if (_ownsAirData) _airData.dispose();
@@ -109,9 +131,18 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
 
   void _onStateChanged() {
     if (!mounted) return;
+    final storedSource = _state.calendarFeedSource;
+    final sourceChanged = storedSource != _feedSource;
+    if (sourceChanged) {
+      _feedSource = storedSource;
+      _discoveryEntries = _state.cachedCalendarDiscovery(storedSource);
+    }
     setState(() {});
     // 宿主页负责刷新共享数据；单独挂载时（测试）本视图自己刷。
     if (_ownsAirData) unawaited(_airData.refresh(_state.followings));
+    if (sourceChanged && _feedSource.hasDiscovery) {
+      unawaited(_loadDiscovery(forceRefresh: false));
+    }
   }
 
   /// 上一次数据通知（取数发起 / 数据到达）时的交互版本。
@@ -145,6 +176,7 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
           ? today
           : target;
     });
+    _maybeReloadDiscoveryForSelectedWeek();
   }
 
   void _goToday() => _selectDay(_today());
@@ -162,6 +194,7 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       _selected = target;
       _month = DateTime(target.year, target.month);
     });
+    _maybeReloadDiscoveryForSelectedWeek();
   }
 
   /// 切换视图：切回月历时把可见月份对齐到选中日。
@@ -184,6 +217,119 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       _locateSelected = true;
       _showSelectionFeedback = true;
     });
+    _maybeReloadDiscoveryForSelectedWeek();
+  }
+
+  void _maybeReloadDiscoveryForSelectedWeek() {
+    if (!_feedSource.includesTmdb && !_feedSource.includesTrakt) return;
+    final week = followingCalendarWeekStart(_selected);
+    if (_lastDiscoveryWeek == week) return;
+    unawaited(_loadDiscovery(forceRefresh: false));
+  }
+
+  Future<void> _loadDiscovery({required bool forceRefresh}) async {
+    final source = _feedSource;
+    if (!source.hasDiscovery) return;
+    final anchor = _selected;
+    final week = followingCalendarWeekStart(anchor);
+    final issued = ++_discoveryEpoch;
+    _lastDiscoveryWeek = week;
+    if (mounted) {
+      setState(() {
+        _discoveryLoading = true;
+        _discoveryError = '';
+        _discoveryNeedsTmdb = false;
+        _discoveryNeedsTrakt = false;
+      });
+    }
+    final result = await _state.loadCalendarDiscovery(
+      source: source,
+      anchor: anchor,
+      forceRefresh: forceRefresh,
+    );
+    if (!mounted || issued != _discoveryEpoch || source != _feedSource) return;
+    final idle = _interactionVersion == _interactionAtLoad;
+    _interactionAtLoad = _interactionVersion;
+    setState(() {
+      _discoveryLoading = false;
+      _discoveryEntries = result.entries;
+      _discoveryNeedsTmdb = result.needsTmdbConfig;
+      _discoveryNeedsTrakt = result.needsTraktConfig;
+      _discoveryError = result.errorSummary;
+      if (idle) _locateSelected = true;
+    });
+  }
+
+  void _selectFeedSource(CalendarFeedSource source) {
+    if (_feedSource == source) {
+      if (source == CalendarFeedSource.trakt &&
+          _state.calendarTraktClientId.isEmpty) {
+        unawaited(_showTraktClientIdDialog());
+      }
+      return;
+    }
+    _discoveryEpoch++;
+    _lastDiscoveryWeek = null;
+    _cancelLocation();
+    setState(() {
+      _feedSource = source;
+      _discoveryLoading = false;
+      _discoveryError = '';
+      _discoveryNeedsTmdb = false;
+      _discoveryNeedsTrakt = false;
+      _discoveryEntries = _state.cachedCalendarDiscovery(source);
+      _locateSelected = true;
+    });
+    unawaited(_state.setCalendarFeedSource(source));
+    if (source == CalendarFeedSource.trakt &&
+        _state.calendarTraktClientId.isEmpty) {
+      setState(() => _discoveryNeedsTrakt = true);
+      unawaited(_showTraktClientIdDialog());
+      return;
+    }
+    if (source.hasDiscovery) {
+      unawaited(_loadDiscovery(forceRefresh: false));
+    }
+  }
+
+  void _refreshCalendar() {
+    if (_feedSource.includesFollowing) {
+      unawaited(_airData.refresh(_state.followings, force: true));
+    }
+    if (_feedSource.hasDiscovery) {
+      unawaited(_loadDiscovery(forceRefresh: true));
+    }
+  }
+
+  Future<void> _openTmdbConfig() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => TmdbSettingsPage(state: _state)),
+    );
+    if (!mounted) return;
+    if (_feedSource.includesTmdb) {
+      unawaited(_loadDiscovery(forceRefresh: true));
+    }
+  }
+
+  Future<void> _showTraktClientIdDialog() async {
+    final saved = await showGlassDialog<String>(
+      context: context,
+      builder: (_) => _TraktClientIdDialog(
+        initialValue: _state.calendarTraktClientId,
+      ),
+    );
+    if (saved == null || !mounted) return;
+    unawaited(_state.setCalendarTraktClientId(saved));
+    if (_feedSource.includesTrakt) {
+      if (saved.trim().isEmpty) {
+        setState(() {
+          _discoveryNeedsTrakt = true;
+          _discoveryEntries = _state.cachedCalendarDiscovery(_feedSource);
+        });
+      } else {
+        unawaited(_loadDiscovery(forceRefresh: true));
+      }
+    }
   }
 
   void _cancelLocation({bool forget = true}) {
@@ -277,11 +423,15 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       for (final (index, entry) in day.entries.indexed)
         _CalendarEntryCard(
           entry: entry,
-          platformLabel: _platformLabel(entry),
+          platformLabel: entry.isDiscovery ? '' : _platformLabel(entry),
           showSeriesInfo: leads.contains(index),
-          releasedEpisode: _itemFor(entry)?.releasedEpisode ?? entry.episode,
-          onPlay: _playEntry,
-          onShowDetails: (entry) => _showEntryDetails(entry, day.date),
+          releasedEpisode: entry.isDiscovery
+              ? 0
+              : (_itemFor(entry)?.releasedEpisode ?? entry.episode),
+          onPlay: entry.isDiscovery ? _openDiscoverySearch : _playEntry,
+          onShowDetails: (entry) => entry.isDiscovery
+              ? _showDiscoveryDetails(entry, day.date)
+              : _showEntryDetails(entry, day.date),
         ),
     ];
   }
@@ -357,6 +507,127 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
     );
   }
 
+  void _openDiscoverySearch(CalendarEntry entry) {
+    final keyword = entry.effectiveSearchKeyword;
+    if (keyword.isEmpty) return;
+    final id = entry.tmdbId;
+    _searchRecommendation(
+      keyword,
+      identityHint: TmdbIdentity.of(TmdbMediaType.tv, id),
+    );
+  }
+
+  Future<void> _openDiscoveryDetail(CalendarEntry entry) async {
+    final id = entry.tmdbId;
+    final site = _state.selectedSite;
+    // 直接以合成条目推入详情页，避免先阻塞等待当前站快搜（海外剧常耗时数秒且返回空）；
+    // 已知 tmdbId 时由 DetailPage 直接按 TMDB 身份加载，并在页内后台异步发现可用站源。
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DetailPage(
+          state: _state,
+          siteOverride: site,
+          vod: Vod(
+            vodId: '',
+            vodName: entry.vodName,
+            vodPic: entry.vodPic,
+            vodYear: entry.year,
+            vodContent: entry.overview,
+            extra: {
+              if (id != null && id > 0) ...{
+                'tmdb_id': id,
+                'media_type': 'tv',
+              },
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showDiscoveryDetails(CalendarEntry entry, DateTime day) async {
+    final dateText =
+        '${day.year}-${day.month.toString().padLeft(2, '0')}-'
+        '${day.day.toString().padLeft(2, '0')}';
+    final metaLines = <String>[
+      if (entry.originalTitle.isNotEmpty && entry.originalTitle != entry.vodName)
+        '原名：${entry.originalTitle}',
+      if (entry.year.isNotEmpty) '年份：${entry.year}',
+      '排期：$dateText',
+      if (entry.code.isNotEmpty && entry.episodeTitle.isNotEmpty)
+        '${entry.code} · ${entry.episodeTitle}'
+      else if (entry.code.isNotEmpty)
+        entry.code
+      else if (entry.episodeTitle.isNotEmpty)
+        entry.episodeTitle,
+      if (entry.discoveryProvider != null)
+        '来源：${entry.discoveryProvider!.label}',
+    ];
+    final overview = entry.overview.trim().isNotEmpty
+        ? entry.overview.trim()
+        : '该数据源未返回简介。';
+    final action = await showGlassDialog<_CalendarDiscoveryAction>(
+      context: context,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        final secondary = glassSecondaryInk(dialogContext);
+        return AlertDialog(
+          key: const ValueKey('calendar-discovery-detail-dialog'),
+          title: Text(entry.vodName),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final line in metaLines)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(
+                        line,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: secondary,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: AppSpace.sm),
+                  Text(overview, style: theme.textTheme.bodyMedium),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('关闭'),
+            ),
+            OutlinedButton(
+              key: const ValueKey('calendar-discovery-detail-open'),
+              onPressed: () => Navigator.of(dialogContext).pop(
+                _CalendarDiscoveryAction.details,
+              ),
+              child: const Text('详情'),
+            ),
+            FilledButton(
+              key: const ValueKey('calendar-discovery-detail-search'),
+              onPressed: () => Navigator.of(dialogContext).pop(
+                _CalendarDiscoveryAction.search,
+              ),
+              child: const Text('站内搜索'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted) return;
+    if (action == _CalendarDiscoveryAction.details) {
+      await _openDiscoveryDetail(entry);
+    } else if (action == _CalendarDiscoveryAction.search) {
+      _openDiscoverySearch(entry);
+    }
+  }
+
   /// 播放某一条日历条目。
   ///
   /// 数据层每条追番只保存**最新一集**的播放入口（`latestEpisodeTarget/Name`），
@@ -417,6 +688,11 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
             ),
           ],
         ),
+        _SourceSwitcher(
+          source: _feedSource,
+          onChanged: _selectFeedSource,
+          onConfigureTrakt: () => unawaited(_showTraktClientIdDialog()),
+        ),
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -425,11 +701,103 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
               onPressed: _goToday,
               child: const Text('今日'),
             ),
+            IconButton(
+              key: const ValueKey('calendar-refresh-button'),
+              style: navigationStyle,
+              tooltip: '刷新排期',
+              icon: const Icon(Icons.refresh, size: 18),
+              onPressed: _discoveryLoading ? null : _refreshCalendar,
+            ),
             const SizedBox(width: AppSpace.sm),
             _ViewToggle(view: _view, onChanged: _setView),
           ],
         ),
       ],
+    );
+  }
+
+  Widget? _buildDiscoveryStatusBar(ThemeData theme) {
+    if (!_feedSource.hasDiscovery) return null;
+    final hasBanner =
+        _discoveryLoading ||
+        _discoveryNeedsTmdb ||
+        _discoveryNeedsTrakt ||
+        _discoveryError.isNotEmpty;
+    if (!hasBanner) return null;
+    final scheme = theme.colorScheme;
+    String message;
+    if (_discoveryLoading) {
+      message = '正在加载 ${_feedSource.label} 排期…';
+    } else if (_discoveryNeedsTmdb && _discoveryNeedsTrakt) {
+      message = '配置 TMDB API Key 和/或 Trakt Client ID 后可加载相应排期';
+    } else if (_discoveryNeedsTmdb) {
+      message = '配置 TMDB API Key 后可查看公开剧集播出排期';
+    } else if (_discoveryNeedsTrakt) {
+      message = '请先配置 Trakt Client ID 再加载 Trakt 排期';
+    } else {
+      message = _discoveryError;
+    }
+    return Padding(
+      key: const ValueKey('calendar-discovery-status'),
+      padding: const EdgeInsets.fromLTRB(AppSpace.md, 2, AppSpace.md, 4),
+      child: Wrap(
+        spacing: AppSpace.sm,
+        runSpacing: AppSpace.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (_discoveryLoading)
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          else
+            Icon(
+              Icons.info_outline,
+              size: 14,
+              color: scheme.onSurfaceVariant,
+            ),
+          Text(
+            message,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+          if (!_discoveryLoading && _discoveryNeedsTmdb)
+            TextButton(
+              key: const ValueKey('calendar-config-tmdb'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 26),
+              ),
+              onPressed: () => unawaited(_openTmdbConfig()),
+              child: const Text('配置 TMDB'),
+            ),
+          if (!_discoveryLoading && _discoveryNeedsTrakt)
+            TextButton(
+              key: const ValueKey('calendar-config-trakt'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 26),
+              ),
+              onPressed: () => unawaited(_showTraktClientIdDialog()),
+              child: const Text('配置 Client ID'),
+            ),
+          if (!_discoveryLoading && _discoveryError.isNotEmpty)
+            TextButton(
+              key: const ValueKey('calendar-retry-button'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 26),
+              ),
+              onPressed: () => unawaited(_loadDiscovery(forceRefresh: true)),
+              child: const Text('重试'),
+            ),
+        ],
+      ),
     );
   }
 
@@ -452,6 +820,11 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       nowMs: nowMs,
       airTimes: _airData.airTimes,
       officialTotalEpisodes: officialTotals,
+      includeFollowing: _feedSource.includesFollowing,
+      discoveryEntries: _feedSource.hasDiscovery
+          ? _discoveryEntries
+          : const <CalendarDiscoveryEntry>[],
+      followingTmdbIds: _state.followingResolvedTmdbIds,
     );
     final dayUpdates = followingCalendarUnwatchedDaysInMonth(
       byDay,
@@ -471,9 +844,17 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
 
     _dayHeaders.removeWhere((date, _) => !days.any((day) => day.date == date));
     _scrollToSelected(days);
+    final showFollowingEmpty =
+        _feedSource == CalendarFeedSource.following && items.isEmpty;
     final noUpdates =
+        !showFollowingEmpty &&
+        !_discoveryLoading &&
         _showSelectionFeedback &&
         followingCalendarDayOf(byDay, _selected).isEmpty;
+    final statusBar = _buildDiscoveryStatusBar(theme);
+    final nearestDay = days.isEmpty && !_discoveryLoading
+        ? followingCalendarNearestScheduledDay(byDay, _selected)
+        : null;
     return NotificationListener<UserScrollNotification>(
       onNotification: (notification) {
         if (notification.direction != ScrollDirection.idle) _cancelLocation();
@@ -505,7 +886,7 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _buildCalendarToolbar(theme, week),
-                        if (items.isNotEmpty) ...[
+                        if (!showFollowingEmpty) ...[
                           if (_view == _CalendarView.week)
                             _CalendarWeekStrip(
                               week: week,
@@ -586,6 +967,7 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
                   ),
                 ),
               ),
+              ?statusBar,
               // 选中日没有更新：常驻在日历区与列表之间，占自己的高度——
               // 既不遮挡卡片，也不会像清单首项那样被滚走后看不见（2026-11-18 反馈）。
               if (noUpdates)
@@ -598,15 +980,25 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
                   ),
                   child: _selectedEmptyHint(theme),
                 ),
-              if (items.isEmpty)
+              if (showFollowingEmpty)
                 const Expanded(child: _CalendarEmpty())
               else ...[
                 Expanded(
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      if (days.isEmpty)
-                        const _CalendarDayEmpty()
+                      if (days.isEmpty && _discoveryLoading)
+                        const Center(
+                          key: ValueKey('calendar-discovery-loading'),
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        )
+                      else if (days.isEmpty)
+                        _CalendarDayEmpty(
+                          nearestDay: nearestDay,
+                          onJumpNearest: nearestDay == null
+                              ? null
+                              : () => _selectDay(nearestDay),
+                        )
                       else
                         ListView(
                           key: const ValueKey('calendar-list'),
@@ -659,6 +1051,71 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
           );
         },
       ),
+    );
+  }
+}
+
+class _TraktClientIdDialog extends StatefulWidget {
+  const _TraktClientIdDialog({required this.initialValue});
+
+  final String initialValue;
+
+  @override
+  State<_TraktClientIdDialog> createState() => _TraktClientIdDialogState();
+}
+
+class _TraktClientIdDialogState extends State<_TraktClientIdDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialValue,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Trakt Client ID'),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '配置你的 Trakt API Client ID 后，可拉取 Trakt 公开剧集播出排期。留空将关闭 Trakt 请求。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: glassSecondaryInk(context),
+              ),
+            ),
+            const SizedBox(height: AppSpace.md),
+            TextField(
+              key: const ValueKey('calendar-trakt-client-id-input'),
+              controller: _controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Trakt Client ID',
+                hintText: '请输入 Trakt API Client ID',
+              ),
+              onSubmitted: (value) => Navigator.of(context).pop(value),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('calendar-trakt-client-id-save'),
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }
@@ -729,6 +1186,89 @@ class _ViewToggle extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: _CalendarView.values.map(buildOption).toList(),
+      ),
+    );
+  }
+}
+
+/// 顶栏数据源切换：我的追更 / TMDB / Bangumi / Trakt / 全部源。
+class _SourceSwitcher extends StatelessWidget {
+  const _SourceSwitcher({
+    required this.source,
+    required this.onChanged,
+    required this.onConfigureTrakt,
+  });
+
+  final CalendarFeedSource source;
+  final ValueChanged<CalendarFeedSource> onChanged;
+  final VoidCallback onConfigureTrakt;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    Widget buildOption(CalendarFeedSource option) {
+      final selected = option == source;
+      final isTrakt = option == CalendarFeedSource.trakt;
+      Color? selectedInk(Color color) =>
+          selected ? scheme.onPrimary.withValues(alpha: color.a) : null;
+      return Semantics(
+        button: true,
+        enabled: true,
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        child: Tooltip(
+          message: isTrakt ? '右键或长按可配置 Trakt Client ID' : option.label,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: selected ? scheme.primary : null,
+              borderRadius: AppRadius.pillAll,
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                key: ValueKey('calendar-feed-${option.name}'),
+                onTap: () => onChanged(option),
+                onLongPress: isTrakt ? onConfigureTrakt : null,
+                onSecondaryTap: isTrakt ? onConfigureTrakt : null,
+                borderRadius: AppRadius.pillAll,
+                focusColor: selectedInk(theme.focusColor),
+                hoverColor: selectedInk(theme.hoverColor),
+                splashColor: selectedInk(theme.splashColor),
+                highlightColor: selectedInk(theme.highlightColor),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    option.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: selected
+                          ? scheme.onPrimary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: const ValueKey('calendar-feed-switcher'),
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: AppRadius.pillAll,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: CalendarFeedSource.values.map(buildOption).toList(),
       ),
     );
   }
@@ -1019,8 +1559,13 @@ class _CalendarEntryCard extends StatelessWidget {
     final released = releasedEpisode < 0 ? 0 : releasedEpisode;
     final airRatio = total > 0 ? (released / total).clamp(0.0, 1.0) : 0.0;
     final percent = (airRatio * 100).floor();
-    final suffix = entry.code;
+    final suffix = entry.cardKeySuffix;
     final title = entry.episodeTitle.trim();
+    final discovery = entry.isDiscovery;
+    final discoverySubtitle = [
+      if (title.isNotEmpty) title,
+      if (entry.year.isNotEmpty) entry.year,
+    ].join(' · ');
     return Container(
       key: ValueKey('calendar-card-${entry.identityKey}-$suffix'),
       padding: const EdgeInsets.all(1),
@@ -1034,6 +1579,7 @@ class _CalendarEntryCard extends StatelessWidget {
           key: ValueKey('calendar-entry-${entry.identityKey}-$suffix'),
           onTap: () => onPlay(entry),
           onLongPress: () => onShowDetails(entry),
+          onSecondaryTap: discovery ? () => onShowDetails(entry) : null,
           borderRadius: AppRadius.lgAll,
           child: Padding(
             padding: const EdgeInsets.symmetric(
@@ -1073,18 +1619,29 @@ class _CalendarEntryCard extends StatelessWidget {
                                     style: theme.textTheme.titleSmall,
                                   ),
                                 ),
-                                const SizedBox(width: AppSpace.sm),
-                                Text(
-                                  entry.code,
-                                  key: ValueKey(
-                                    'calendar-code-${entry.identityKey}-$suffix',
-                                  ),
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: scheme.primary,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                if (entry.episode >= 1) ...[
+                                if (entry.code.isNotEmpty) ...[
+                                  const SizedBox(width: AppSpace.sm),
+                                  if (discovery && entry.weekly)
+                                    FollowingBadge(
+                                      key: ValueKey(
+                                        'calendar-code-${entry.identityKey}-$suffix',
+                                      ),
+                                      text: entry.code,
+                                      emphasized: false,
+                                    )
+                                  else
+                                    Text(
+                                      entry.code,
+                                      key: ValueKey(
+                                        'calendar-code-${entry.identityKey}-$suffix',
+                                      ),
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                ],
+                                if (!discovery && entry.episode >= 1) ...[
                                   const SizedBox(width: AppSpace.sm),
                                   FollowingBadge(
                                     key: ValueKey(
@@ -1099,6 +1656,16 @@ class _CalendarEntryCard extends StatelessWidget {
                                               : '已看'),
                                     emphasized: entry.episodeUnwatched,
                                   ),
+                                ] else if (discovery && entry.episodePending) ...[
+                                  const SizedBox(width: AppSpace.sm),
+                                  FollowingBadge(
+                                    key: ValueKey(
+                                      'calendar-episode-state-'
+                                      '${entry.identityKey}-$suffix',
+                                    ),
+                                    text: '待播',
+                                    emphasized: false,
+                                  ),
                                 ],
                               ],
                             ),
@@ -1110,7 +1677,18 @@ class _CalendarEntryCard extends StatelessWidget {
                           //
                           // 平台是**剧级**信息：同一天同一部剧多集时只在首条出现，
                           // 与「第1季 · 线路已播」那行同一口径（[showSeriesInfo]）。
-                          if (showSeriesInfo && platformLabel.isNotEmpty) ...[
+                          if (discovery && entry.discoveryProvider != null) ...[
+                            FollowingBadge(
+                              key: ValueKey(
+                                'calendar-provider-'
+                                '${entry.identityKey}-$suffix',
+                              ),
+                              text: entry.discoveryProvider!.label,
+                              emphasized: false,
+                            ),
+                            const SizedBox(width: AppSpace.sm),
+                          ] else if (showSeriesInfo &&
+                              platformLabel.isNotEmpty) ...[
                             FollowingBadge(
                               key: ValueKey(
                                 'calendar-platform-'
@@ -1129,7 +1707,23 @@ class _CalendarEntryCard extends StatelessWidget {
                         ],
                       ),
                       // 副行：该集标题（TMDB）；未知时整行省略，不留空白。
-                      if (title.isNotEmpty)
+                      if (discovery && discoverySubtitle.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            discoverySubtitle,
+                            key: ValueKey(
+                              'calendar-title-${entry.identityKey}-$suffix',
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 11,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        )
+                      else if (!discovery && title.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 2),
                           child: Text(
@@ -1145,8 +1739,21 @@ class _CalendarEntryCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                      if (discovery && entry.overview.trim().isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            entry.overview.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 11,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
                       // 剧级信息每天每剧只出现一次：同剧多集时重复的只是剧名。
-                      if (showSeriesInfo) ...[
+                      if (!discovery && showSeriesInfo) ...[
                         const SizedBox(height: AppSpace.xs),
                         Wrap(
                           spacing: AppSpace.sm,
@@ -1272,13 +1879,33 @@ class _CalendarEmpty extends StatelessWidget {
 
 /// 追番存在、但当前视图（本周/本月）没有任何更新。
 class _CalendarDayEmpty extends StatelessWidget {
-  const _CalendarDayEmpty();
+  const _CalendarDayEmpty({this.nearestDay, this.onJumpNearest});
+
+  final DateTime? nearestDay;
+  final VoidCallback? onJumpNearest;
 
   @override
   Widget build(BuildContext context) {
-    return const Center(
+    final nearest = nearestDay;
+    return Center(
       key: ValueKey('calendar-day-empty'),
-      child: Text('这段时间没有更新', style: TextStyle(fontSize: 12)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('这段时间没有更新', style: TextStyle(fontSize: 12)),
+          if (nearest != null && onJumpNearest != null) ...[
+            const SizedBox(height: AppSpace.xs),
+            TextButton(
+              key: const ValueKey('calendar-jump-nearest'),
+              onPressed: onJumpNearest,
+              child: Text(
+                '最近排期：${nearest.month}月${nearest.day}日（点击跳转）',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
