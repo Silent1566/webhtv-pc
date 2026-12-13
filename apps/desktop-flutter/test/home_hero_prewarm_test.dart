@@ -656,7 +656,22 @@ void main() {
       addTearDown(() async {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
-        await dir.delete(recursive: true);
+        for (var attempt = 0; attempt < 25; attempt++) {
+          try {
+            if (await dir.exists()) {
+              await dir.delete(recursive: true);
+            }
+            return;
+          } on FileSystemException catch (error) {
+            // Windows 下 Flutter/Skia 的 FileImage/ImmutableBuffer 在 clear() 后
+            // 可能延迟数毫秒于 IO/GC 线程释放文件句柄（ERROR_SHARING_VIOLATION=32）。
+            final locked = Platform.isWindows && error.osError?.errorCode == 32;
+            if (!locked || attempt == 24) rethrow;
+            PaintingBinding.instance.imageCache.clear();
+            PaintingBinding.instance.imageCache.clearLiveImages();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
       });
       final metadata = TmdbService(
         config: () => const TmdbConfig(apiKey: 'fixture'),
