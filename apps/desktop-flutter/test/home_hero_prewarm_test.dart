@@ -61,20 +61,24 @@ Future<Uint8List> _png(int width, int height) async {
 }
 
 class _PrewarmTestState extends AppState {
-  _PrewarmTestState(Directory dir, this.metadata, this.dependencies, {_PrewarmLog? log})
-    : super(
-        log: log,
-        paths: AppPaths.resolve(
-          overrides: {
-            'config': dir.path,
-            'data': dir.path,
-            'cache': dir.path,
-            'state': dir.path,
-          },
-        ),
-        tmdbAccount: fixtureTmdbAccount(dir),
-        tmdbHomeRecommendations: FixtureTmdbHomeProvider(dependencies),
-      );
+  _PrewarmTestState(
+    Directory dir,
+    this.metadata,
+    this.dependencies, {
+    _PrewarmLog? log,
+  }) : super(
+         log: log,
+         paths: AppPaths.resolve(
+           overrides: {
+             'config': dir.path,
+             'data': dir.path,
+             'cache': dir.path,
+             'state': dir.path,
+           },
+         ),
+         tmdbAccount: fixtureTmdbAccount(dir),
+         tmdbHomeRecommendations: FixtureTmdbHomeProvider(dependencies),
+       );
 
   final TmdbService metadata;
   final DetailRecommendationDependencies dependencies;
@@ -99,6 +103,7 @@ class _PrewarmTestState extends AppState {
     historyReads++;
     return rows;
   }
+
   @override
   Future<TmdbItem?> historyTmdbItem(
     PlaybackHistory row, {
@@ -176,9 +181,7 @@ void main() {
       await store.save(
         'scope-1',
         entries,
-        postersByUrl: {
-          'https://public.invalid/poster-0.png': posterPng,
-        },
+        postersByUrl: {'https://public.invalid/poster-0.png': posterPng},
       );
 
       final reloaded = HomeHeroPrewarmStore(directory: dir, clock: () => now);
@@ -218,23 +221,54 @@ void main() {
       final cache = HomeHeroStartupCache.session(directory: dir);
       final store = HomeHeroPrewarmStore(directory: dir);
       HomeHeroStartupCandidate image(String key) => HomeHeroStartupCandidate(
-        key: key, sourceUrl: 'https://public.invalid/$key.png',
-        title: key, bytes: hdBackdrop,
+        key: key,
+        sourceUrl: 'https://public.invalid/$key.png',
+        title: key,
+        bytes: hdBackdrop,
       );
-      PrewarmedHomeHeroEntry entry(String key, {String? posterUrl}) => PrewarmedHomeHeroEntry(
-        key: key, bindingKey: key, kind: HomeItemKind.recommend, title: key,
-        backdropUrl: 'https://public.invalid/$key.png', posterUrl: posterUrl,
-      );
+      PrewarmedHomeHeroEntry entry(String key, {String? posterUrl}) =>
+          PrewarmedHomeHeroEntry(
+            key: key,
+            bindingKey: key,
+            kind: HomeItemKind.recommend,
+            title: key,
+            backdropUrl: 'https://public.invalid/$key.png',
+            posterUrl: posterUrl,
+          );
       await cache.save('scope', [image('active')]);
-      final activeImage = File((await cache.readAsync('scope')).single.filePath);
-      await store.save('scope', [entry('active', posterUrl: 'https://public.invalid/active-poster.png')],
-        postersByUrl: {'https://public.invalid/active-poster.png': posterPng});
-      final activePosterName = (await store.readAsync('scope')).single.posterFile!;
+      final activeImage = File(
+        (await cache.readAsync('scope')).single.filePath,
+      );
+      await store.save(
+        'scope',
+        [
+          entry(
+            'active',
+            posterUrl: 'https://public.invalid/active-poster.png',
+          ),
+        ],
+        postersByUrl: {'https://public.invalid/active-poster.png': posterPng},
+      );
+      final activePosterName = (await store.readAsync('scope'))
+          .single
+          .posterFile!;
       final activePoster = File(store.posterPathFor(activePosterName));
-      await cache.save('scope', [image('next')], retainedImagePaths: [activeImage.path]);
-      await store.save('scope', [entry('next')], retainedPosterFiles: [activePosterName]);
-      expect((await cache.readAsync('scope')).map((image) => image.key), ['next']);
-      expect((await store.readAsync('scope')).map((item) => item.key), ['next']);
+      await cache.save(
+        'scope',
+        [image('next')],
+        retainedImagePaths: [activeImage.path],
+      );
+      await store.save(
+        'scope',
+        [entry('next')],
+        retainedPosterFiles: [activePosterName],
+      );
+      expect((await cache.readAsync('scope')).map((image) => image.key), [
+        'next',
+      ]);
+      expect((await store.readAsync('scope')).map((item) => item.key), [
+        'next',
+      ]);
       expect(activeImage.existsSync(), isTrue);
       expect(activePoster.existsSync(), isTrue);
       await cache.save('scope', [image('next')]);
@@ -288,9 +322,7 @@ void main() {
   });
 
   group('HomeHeroSession 冷启动全量预热恢复与 AI 来源加权', () {
-    testWidgets('冷启动无需等待网络推荐即可立即恢复预热好的全部推荐位（含 >3 条）并过滤屏蔽/已看项', (
-      tester,
-    ) async {
+    testWidgets('冷启动无需等待网络推荐即可立即恢复预热好的全部推荐位（含 >3 条）并过滤屏蔽/已看项', (tester) async {
       final dir = Directory.systemTemp.createTempSync('hero-cold-prewarm-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final metadata = TmdbService(
@@ -408,7 +440,9 @@ void main() {
 
       final session = HomeHeroSession(state);
       addTearDown(session.dispose);
-      session.attachImageLoader((_, _) => Completer<HomeHeroArtEvidence?>().future);
+      session.attachImageLoader(
+        (_, _) => Completer<HomeHeroArtEvidence?>().future,
+      );
       session.attach();
 
       await tester.runAsync(() async {
@@ -435,15 +469,29 @@ void main() {
         restored.heroItems.map((i) => i.title),
         isNot(anyElement(anyOf('冷启动推荐2', '冷启动推荐3'))),
       );
-      state.rows = const [PlaybackHistory(
-        id: 1, sourceKey: 'prewarm-src', siteKey: 'site', vodId: 'v-resume',
-        vodName: '在追剧集', flag: 'line', episodeName: '第6集', episodeId: 'ep6',
-        positionMs: 360000, durationMs: 2400000, updatedAt: 5000,
-        tmdbId: 501, mediaType: 'tv',
-      )];
+      state.rows = const [
+        PlaybackHistory(
+          id: 1,
+          sourceKey: 'prewarm-src',
+          siteKey: 'site',
+          vodId: 'v-resume',
+          vodName: '在追剧集',
+          flag: 'line',
+          episodeName: '第6集',
+          episodeId: 'ep6',
+          positionMs: 360000,
+          durationMs: 2400000,
+          updatedAt: 5000,
+          tmdbId: 501,
+          mediaType: 'tv',
+        ),
+      ];
       final rebound = session.project(headerRules: const []);
-      expect(rebound.heroItems.where((item) => item.history?.vodId == 'v-resume'), isEmpty,
-          reason: '真实身份改绑时不能继续使用上一作品的预热宽图');
+      expect(
+        rebound.heroItems.where((item) => item.history?.vodId == 'v-resume'),
+        isEmpty,
+        reason: '真实身份改绑时不能继续使用上一作品的预热宽图',
+      );
       session.detach();
     });
 
@@ -455,17 +503,24 @@ void main() {
         client: MockClient((_) async => http.Response('{}', 200)),
       );
       addTearDown(metadata.close);
-      final deps = DetailRecommendationDependencies(feedback: RecommendationFeedbackStore(), loaders: const {});
+      final deps = DetailRecommendationDependencies(
+        feedback: RecommendationFeedbackStore(),
+        loaders: const {},
+      );
       final state = _PrewarmTestState(dir, metadata, deps);
       addTearDown(state.dispose);
-      await tester.runAsync(() => File('${dir.path}/usage-boundary-accepted').writeAsString('test'));
+      await tester.runAsync(
+        () => File('${dir.path}/usage-boundary-accepted').writeAsString('test'),
+      );
       tester.view.physicalSize = const Size(1332, 852);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: AppShell(state: state, startup: const StartupArguments()),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: AppShell(state: state, startup: const StartupArguments()),
+        ),
+      );
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         await HomeHeroStartupCache(directory: dir).readAsync('barrier');
@@ -475,22 +530,27 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       final first = tester.widget<HomePage>(find.byType(HomePage));
-      first.onHeroBackdropChanged!(const ColoredBox(key: ValueKey('decoded-hero-1'), color: Colors.blue));
+      first.onHeroBackdropChanged!(
+        const ColoredBox(key: ValueKey('decoded-hero-1'), color: Colors.blue),
+      );
       await tester.pump();
       final withArt = tester.widget<HomePage>(find.byType(HomePage));
       final readsBefore = state.historyReads;
-      withArt.onHeroBackdropChanged!(const ColoredBox(key: ValueKey('decoded-hero-2'), color: Colors.red));
+      withArt.onHeroBackdropChanged!(
+        const ColoredBox(key: ValueKey('decoded-hero-2'), color: Colors.red),
+      );
       await tester.pump();
       expect(find.byKey(const ValueKey('decoded-hero-2')), findsOneWidget);
-      expect(tester.widget<HomePage>(find.byType(HomePage)), same(withArt),
-          reason: '仅轮播背景变化不能重建整壳与首页');
+      expect(
+        tester.widget<HomePage>(find.byType(HomePage)),
+        same(withArt),
+        reason: '仅轮播背景变化不能重建整壳与首页',
+      );
       expect(state.historyReads, readsBefore, reason: '单纯背景切换不应重新查询历史');
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('AI 推荐进入大推荐候选池，且用户从 AI 推荐播放后获得更高排序加权', (
-      tester,
-    ) async {
+    testWidgets('AI 推荐进入大推荐候选池，且用户从 AI 推荐播放后获得更高排序加权', (tester) async {
       final dir = Directory.systemTemp.createTempSync('hero-ai-weight-');
       addTearDown(() => dir.deleteSync(recursive: true));
       final metadata = TmdbService(
@@ -582,19 +642,24 @@ void main() {
         client: MockClient((_) async => http.Response('{}', 200)),
       );
       addTearDown(metadata.close);
-      final events = (await tester.runAsync(() async => (
-        restored: Completer<void>(),
-        published: Completer<void>(),
-        recommendations: Completer<RecommendationPage>(),
-      )))!;
-      final log = _PrewarmLog()..onInfo = (message) {
-        if (message.startsWith('event=cache_restore ') && !events.restored.isCompleted) {
-          events.restored.complete();
-        }
-        if (message.startsWith('event=prewarm_bundle_save ') && !events.published.isCompleted) {
-          events.published.complete();
-        }
-      };
+      final events = (await tester.runAsync(
+        () async => (
+          restored: Completer<void>(),
+          published: Completer<void>(),
+          recommendations: Completer<RecommendationPage>(),
+        ),
+      ))!;
+      final log = _PrewarmLog()
+        ..onInfo = (message) {
+          if (message.startsWith('event=cache_restore ') &&
+              !events.restored.isCompleted) {
+            events.restored.complete();
+          }
+          if (message.startsWith('event=prewarm_bundle_save ') &&
+              !events.published.isCompleted) {
+            events.published.complete();
+          }
+        };
       final deps = DetailRecommendationDependencies(
         feedback: RecommendationFeedbackStore(),
         loaders: {RecommendationRow.tmdb: (_) => events.recommendations.future},
@@ -609,24 +674,37 @@ void main() {
             HomeHeroStartupCandidate(
               key: _bindingKey('tv:${1000 + i}'),
               sourceUrl: 'https://public.invalid/prewarm-$i.png',
-              title: '本轮预热剧$i', bytes: hdBackdrop,
+              title: '本轮预热剧$i',
+              bytes: hdBackdrop,
             ),
         ]);
-        await HomeHeroPrewarmStore(directory: dir).save(scope, [
-          for (var i = 1; i <= 12; i++)
-            PrewarmedHomeHeroEntry(
-              key: 'tv:${1000 + i}', bindingKey: _bindingKey('tv:${1000 + i}'),
-              kind: HomeItemKind.recommend, origin: HomeRecommendationOrigin.recommendTmdb,
-              title: '本轮预热剧$i', overview: '本轮简介$i', tags: const ['悬疑'],
-              backdropUrl: 'https://public.invalid/prewarm-$i.png',
-              posterUrl: 'https://public.invalid/poster-$i.png',
-              tmdbId: 1000 + i, mediaType: 'tv', recommendationSource: 'tmdb',
-            ),
-        ], postersByUrl: {'https://public.invalid/poster-1.png': posterPng});
+        await HomeHeroPrewarmStore(directory: dir).save(
+          scope,
+          [
+            for (var i = 1; i <= 12; i++)
+              PrewarmedHomeHeroEntry(
+                key: 'tv:${1000 + i}',
+                bindingKey: _bindingKey('tv:${1000 + i}'),
+                kind: HomeItemKind.recommend,
+                origin: HomeRecommendationOrigin.recommendTmdb,
+                title: '本轮预热剧$i',
+                overview: '本轮简介$i',
+                tags: const ['悬疑'],
+                backdropUrl: 'https://public.invalid/prewarm-$i.png',
+                posterUrl: 'https://public.invalid/poster-$i.png',
+                tmdbId: 1000 + i,
+                mediaType: 'tv',
+                recommendationSource: 'tmdb',
+              ),
+          ],
+          postersByUrl: {'https://public.invalid/poster-1.png': posterPng},
+        );
       });
       final session = HomeHeroSession(state);
       addTearDown(session.dispose);
-      session.attachImageLoader((_, _) async => const HomeHeroArtEvidence(width: 1280, height: 720));
+      session.attachImageLoader(
+        (_, _) async => const HomeHeroArtEvidence(width: 1280, height: 720),
+      );
       session.attach();
       await tester.runAsync(() async {
         session.project(headerRules: const []);
@@ -637,19 +715,24 @@ void main() {
       addTearDown(tester.view.reset);
       Widget home() => MaterialApp(
         theme: buildAppTheme(Brightness.dark),
-        home: Scaffold(body: ListenableBuilder(
-          listenable: session,
-          builder: (_, _) {
-            final p = session.project(headerRules: const []);
-            if (p.heroItems.isEmpty) return const SizedBox.shrink();
-            return HomeHero(
-              items: p.heroItems, height: 600, paintImage: false,
-              initialIndex: session.heroIndex.value,
-              onIndexChanged: (index) => session.heroIndex.value = index,
-              onPrimary: (_) {}, onSecondary: (_) {},
-            );
-          },
-        )),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: session,
+            builder: (_, _) {
+              final p = session.project(headerRules: const []);
+              if (p.heroItems.isEmpty) return const SizedBox.shrink();
+              return HomeHero(
+                items: p.heroItems,
+                height: 600,
+                paintImage: false,
+                initialIndex: session.heroIndex.value,
+                onIndexChanged: (index) => session.heroIndex.value = index,
+                onPrimary: (_) {},
+                onSecondary: (_) {},
+              );
+            },
+          ),
+        ),
       );
       await tester.pumpWidget(home());
       final activeBefore = tester.widget<HomeHero>(find.byType(HomeHero)).items;
@@ -663,7 +746,9 @@ void main() {
 
       final handles = <ImageStreamCompleterHandle>[];
       addTearDown(() {
-        for (final handle in handles) { handle.dispose(); }
+        for (final handle in handles) {
+          handle.dispose();
+        }
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
       });
@@ -672,41 +757,60 @@ void main() {
           final codec = await ui.instantiateImageCodec(hdBackdrop);
           final image = (await codec.getNextFrame()).image;
           codec.dispose();
-          final stream = OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image)));
+          final stream = OneFrameImageStreamCompleter(
+            Future.value(ImageInfo(image: image)),
+          );
           handles.add(stream.keepAlive());
           PaintingBinding.instance.imageCache.putIfAbsent(
-            NetworkImage('https://public.invalid/next-$i.png'), () => stream,
+            NetworkImage('https://public.invalid/next-$i.png'),
+            () => stream,
           );
         }
-        events.recommendations.complete(RecommendationPage(items: [
-          for (var i = 1; i <= 12; i++)
-            RecommendationEntry(
-              item: TmdbItem(tmdbId: 2000 + i, mediaType: TmdbMediaType.tv,
-                title: '下次启动新推荐$i', backdropUrl: 'https://public.invalid/next-$i.png'),
-              source: RecommendationSource.tmdb,
-            ),
-        ]));
+        events.recommendations.complete(
+          RecommendationPage(
+            items: [
+              for (var i = 1; i <= 12; i++)
+                RecommendationEntry(
+                  item: TmdbItem(
+                    tmdbId: 2000 + i,
+                    mediaType: TmdbMediaType.tv,
+                    title: '下次启动新推荐$i',
+                    backdropUrl: 'https://public.invalid/next-$i.png',
+                  ),
+                  source: RecommendationSource.tmdb,
+                ),
+            ],
+          ),
+        );
         final deadline = Stopwatch()..start();
         while (!events.published.isCompleted &&
             deadline.elapsed < const Duration(seconds: 10)) {
           await tester.pump();
           await Future<void>(() {});
         }
-        expect(events.published.isCompleted, isTrue,
-            reason: '真实预热写入完成事件必须到达');
+        expect(events.published.isCompleted, isTrue, reason: '真实预热写入完成事件必须到达');
       });
       await tester.pumpWidget(home());
       final activeAfter = tester.widget<HomeHero>(find.byType(HomeHero)).items;
       expect(activeAfter.map((item) => item.key), keys);
       expect(session.heroIndex.value, 2);
       expect(find.text('本轮预热剧3'), findsOneWidget);
-      expect(activeAfter.map((item) => item.backdrop), activeBefore.map((item) => item.backdrop));
-      final nextBundle = await tester.runAsync(() => HomeHeroPrewarmStore(directory: dir).readAsync(scope));
+      expect(
+        activeAfter.map((item) => item.backdrop),
+        activeBefore.map((item) => item.backdrop),
+      );
+      final nextBundle = await tester.runAsync(
+        () => HomeHeroPrewarmStore(directory: dir).readAsync(scope),
+      );
       expect(nextBundle, hasLength(12));
       expect(nextBundle!.first.title, '下次启动新推荐1');
       for (final item in activeAfter) {
         final file = File.fromUri(Uri.parse(item.backdrop!));
-        expect(file.existsSync(), isTrue, reason: '${item.title} 必须保留可用本地图，不能退回网络');
+        expect(
+          file.existsSync(),
+          isTrue,
+          reason: '${item.title} 必须保留可用本地图，不能退回网络',
+        );
       }
       final poster = File.fromUri(Uri.parse(activeBefore.first.poster!));
       expect(poster.existsSync(), isTrue, reason: '本轮海报也不能被下次预热清理');
@@ -717,7 +821,8 @@ void main() {
         final codec = await ui.instantiateImageCodec(await file.readAsBytes());
         final image = (await codec.getNextFrame()).image;
         expect(image.width, 1280);
-        image.dispose(); codec.dispose();
+        image.dispose();
+        codec.dispose();
       });
       await tester.pump(homeHeroInterval);
       await tester.pump(const Duration(milliseconds: 650));
@@ -725,17 +830,35 @@ void main() {
       expect(find.text('本轮预热剧4'), findsOneWidget);
       session.invalidateMetadata();
       await tester.pump();
-      expect(tester.widget<HomeHero>(find.byType(HomeHero)).items.map((item) => item.key), keys);
+      expect(
+        tester
+            .widget<HomeHero>(find.byType(HomeHero))
+            .items
+            .map((item) => item.key),
+        keys,
+      );
       expect(session.heroIndex.value, 3);
       deps.feedback.block('本轮预热剧4');
       await tester.pump();
-      expect(session.project(headerRules: const []).heroItems.map((item) => item.key), isNot(contains('tv:1004')));
+      expect(
+        session
+            .project(headerRules: const [])
+            .heroItems
+            .map((item) => item.key),
+        isNot(contains('tv:1004')),
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       session.detach();
+      // Windows Flutter 的 ImageCache/FileImage 可能仍保有解码图对应的文件句柄。
+      // 在删除临时缓存根之前显式清空先前预热与原始压缩字节验证所用的真实 cache。
+      PaintingBinding.instance.imageCache.clear();
+      PaintingBinding.instance.imageCache.clearLiveImages();
       await tester.runAsync(() async {
         await HomeHeroStartupCache(directory: dir).readAsync('barrier');
         await HomeHeroStartupCache.session(directory: dir).readAsync('barrier');
         await HomeHeroPrewarmStore(directory: dir).readAsync('barrier');
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
       });
     });
   });
