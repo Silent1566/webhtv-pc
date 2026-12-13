@@ -656,22 +656,15 @@ void main() {
       addTearDown(() async {
         PaintingBinding.instance.imageCache.clear();
         PaintingBinding.instance.imageCache.clearLiveImages();
-        for (var attempt = 0; attempt < 25; attempt++) {
-          try {
-            if (await dir.exists()) {
-              await dir.delete(recursive: true);
-            }
-            return;
-          } on FileSystemException catch (error) {
-            // Windows 下 Flutter/Skia 的 FileImage/ImmutableBuffer 在 clear() 后
-            // 可能延迟数毫秒于 IO/GC 线程释放文件句柄（ERROR_SHARING_VIOLATION=32）。
-            final locked = Platform.isWindows && error.osError?.errorCode == 32;
-            if (!locked) rethrow;
-            if (attempt == 24) return;
-            PaintingBinding.instance.imageCache.clear();
-            PaintingBinding.instance.imageCache.clearLiveImages();
-            await Future<void>.delayed(const Duration(milliseconds: 100));
+        try {
+          if (dir.existsSync()) {
+            dir.deleteSync(recursive: true);
           }
+        } on FileSystemException catch (error) {
+          // Windows 下 Flutter/Skia 文件解码器可能暂时持有句柄（ERROR_SHARING_VIOLATION=32），
+          // 同 home_hero_startup_layout_test.dart:100，临时目录留待系统清理。
+          final locked = Platform.isWindows && error.osError?.errorCode == 32;
+          if (!locked) rethrow;
         }
       });
       final metadata = TmdbService(
