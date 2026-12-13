@@ -491,7 +491,7 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   // 启动落在首页（用户 2026-11-19 决策）：第一屏回答「今晚看什么」，不是「挑分类」。
   ShellSection _section = ShellSection.home;
-  Widget? _homeHeroBackdrop;
+  final ValueNotifier<Widget?> _homeHeroBackdrop = ValueNotifier<Widget?>(null);
   String _settingsInitialCategory = SettingsCategory.preferences;
   Key _settingsEntryKey = UniqueKey();
   final GlobalKey _sitePickerButtonKey = GlobalKey();
@@ -1229,6 +1229,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void dispose() {
     _state.removeListener(_onStateChanged);
+    _homeHeroBackdrop.dispose();
     final recoveryToastId = _recoveryToastId;
     if (recoveryToastId != null) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -1543,7 +1544,7 @@ class _AppShellState extends State<AppShell> {
         ),
     ];
 
-    if (_section != ShellSection.home) _homeHeroBackdrop = null;
+    if (_section != ShellSection.home) _homeHeroBackdrop.value = null;
     final theme = Theme.of(context);
     return ShellNavigationBinding(
       selectedIndex: _section.index,
@@ -1562,12 +1563,20 @@ class _AppShellState extends State<AppShell> {
           body: WallpaperBackdrop(
             url: _state.config?.wallpaper,
             builder: (context, hasWallpaper) {
-              final heroBackdrop = _homeHeroBackdrop;
-              final hasArtwork = heroBackdrop != null || hasWallpaper;
+              final hasArtwork = _homeHeroBackdrop.value != null || hasWallpaper;
               return Stack(
                 children: [
                   // 只允许固定背景延伸到顶栏；滚动内容从顶栏之后开始。
-                  Positioned.fill(child: IgnorePointer(child: heroBackdrop)),
+                  // 轮播切图只刷新背景层，避免每 8 秒整壳重建 HomePage 并重复跑投影查询。
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<Widget?>(
+                        valueListenable: _homeHeroBackdrop,
+                        builder: (_, heroBackdrop, _) =>
+                            heroBackdrop ?? const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
                   Positioned.fill(
                     child: ShellDockInsets(
                       bottom: kShellDockContentClearance,
@@ -1682,10 +1691,14 @@ class _AppShellState extends State<AppShell> {
           onHeroBackdropChanged: (backdrop) {
             if (!mounted ||
                 _section != ShellSection.home ||
-                _homeHeroBackdrop == backdrop) {
+                _homeHeroBackdrop.value == backdrop) {
               return;
             }
-            setState(() => _homeHeroBackdrop = backdrop);
+            final hadBackdrop = _homeHeroBackdrop.value != null;
+            _homeHeroBackdrop.value = backdrop;
+            if (hadBackdrop != (backdrop != null)) {
+              setState(() {});
+            }
           },
           onOpenBrowse: () => setState(() {
             _section = ShellSection.browse;

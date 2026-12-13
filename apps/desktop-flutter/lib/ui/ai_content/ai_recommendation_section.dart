@@ -41,6 +41,7 @@ class AiRecommendationSection extends StatefulWidget {
     this.title = aiRecommendationRailTitle,
     this.layout = AiRecommendationLayout.detail,
     this.framed = true,
+    this.onCardsChanged,
   });
 
   final AppState state;
@@ -60,6 +61,7 @@ class AiRecommendationSection extends StatefulWidget {
 
   /// 详情页沿用玻璃底衬；首页行直接复用首页卡片，不再包这一层。
   final bool framed;
+  final ValueChanged<List<RecommendationCard>>? onCardsChanged;
 
   @override
   State<AiRecommendationSection> createState() =>
@@ -112,6 +114,7 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
     if (!mounted) return;
     if (lookup.hasItems) {
       setState(() => _cards = lookup.cards);
+      widget.onCardsChanged?.call(lookup.cards);
     }
     // 指纹一致且缓存新鲜：直接用缓存，不发起付费调用（省 token）。
     if (!lookup.needsRefresh) return;
@@ -144,6 +147,7 @@ class _AiRecommendationSectionState extends State<AiRecommendationSection> {
                 !fresh.any((item) => card.work.matches(item.work)))
               card,
         ];
+        widget.onCardsChanged?.call(fresh);
       } else if (!result.cancelled) {
         // 失败不清空：保留缓存内容，只提示失败原因。
         _message = result.message;

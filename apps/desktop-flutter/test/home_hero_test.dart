@@ -5,6 +5,8 @@
 /// Timer 会让 flutter_test 直接报 pending timer（仓库在豆瓣节流上踩过一次）。
 library;
 
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +43,7 @@ Future<void> pumpHero(
   WidgetTester tester,
   List<HomeItem> items, {
   bool disableAnimations = false,
+  bool tickerEnabled = true,
   bool paintImage = true,
   ValueChanged<HomeItem>? onPrimary,
   ValueChanged<HomeItem>? onSecondary,
@@ -57,13 +60,16 @@ Future<void> pumpHero(
           data: MediaQuery.of(context)
               .copyWith(disableAnimations: disableAnimations),
           child: Scaffold(
-            body: HomeHero(
-              items: items,
-              height: 500,
-              onPrimary: onPrimary ?? (_) {},
-              onSecondary: onSecondary ?? (_) {},
-              onIndexChanged: onIndexChanged,
-              paintImage: paintImage,
+            body: TickerMode(
+              enabled: tickerEnabled,
+              child: HomeHero(
+                items: items,
+                height: 500,
+                onPrimary: onPrimary ?? (_) {},
+                onSecondary: onSecondary ?? (_) {},
+                onIndexChanged: onIndexChanged,
+                paintImage: paintImage,
+              ),
             ),
           ),
         ),
@@ -427,5 +433,218 @@ void main() {
     await tester.pump(homeHeroInterval * 2);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+  });
+
+  testWidgets('移除悬停箭头后恢复多张时重新轮播', (tester) async {
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('home-hero-next'))),
+    );
+    await tester.pump();
+
+    // Keep the same HomeHero State while removing the hovered arrow.
+    await pumpHero(tester, [heroItem(HomeItemKind.resume, 'A')]);
+    await mouse.moveTo(const Offset(1200, 60));
+    await tester.pump();
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    await tester.pump(homeHeroInterval);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
+  });
+
+  testWidgets('移除悬停指示点后恢复多张时重新轮播', (tester) async {
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('home-hero-dot-0'))),
+    );
+    await tester.pump();
+
+    // Keep the same HomeHero State while removing the hovered dots region.
+    await pumpHero(tester, [heroItem(HomeItemKind.resume, 'A')]);
+    await mouse.moveTo(const Offset(1200, 60));
+    await tester.pump();
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    await tester.pump(homeHeroInterval);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
+  });
+
+  testWidgets('移除箭头不清除仍悬停的阅读内容暂停', (tester) async {
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('home-hero-primary'))),
+    );
+    await tester.pump();
+    await pumpHero(tester, [heroItem(HomeItemKind.resume, 'A')]);
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    await tester.pump(homeHeroInterval);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+
+    await mouse.moveTo(const Offset(1200, 60));
+    await tester.pump();
+    await tester.pump(homeHeroInterval);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
+  });
+
+  testWidgets('TickerMode resumes with a full interval', (tester) async {
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ], tickerEnabled: false);
+    await tester.pump(homeHeroInterval * 2);
+    expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+
+    await pumpHero(tester, [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ]);
+    await tester.pump(homeHeroInterval - const Duration(milliseconds: 1));
+    expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
+  });
+
+  testWidgets('delayed callback gets a full next interval', (tester) async {
+    final callbacks = <void Function()>[];
+    final timers = <Timer>[];
+    final items = [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ];
+    await runZoned(
+      () => pumpHero(tester, items),
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, callback) {
+          if (duration == homeHeroInterval) {
+            callbacks.add(callback);
+            final timer = parent.createTimer(
+              zone,
+              duration,
+              callbacks.length == 1 ? () {} : callback,
+            );
+            timers.add(timer);
+            return timer;
+          }
+          return parent.createTimer(zone, duration, callback);
+        },
+      ),
+    );
+    expect(callbacks, hasLength(1));
+    timers.single.cancel();
+    await tester.pump(homeHeroInterval * 2);
+    callbacks.single();
+    await tester.pump();
+    expect(callbacks, hasLength(2));
+    await tester.pump(homeHeroInterval - const Duration(milliseconds: 1));
+    expect(find.text('B'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('A'), findsOneWidget);
+  });
+
+  testWidgets('interval update rearms the active timer', (tester) async {
+    final items = [
+      heroItem(HomeItemKind.resume, 'A'),
+      heroItem(HomeItemKind.resume, 'B'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeHero(
+            items: items,
+            height: 500,
+            interval: homeHeroInterval,
+            onPrimary: (_) {},
+            onSecondary: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: HomeHero(
+            items: items,
+            height: 500,
+            interval: const Duration(seconds: 2),
+            onPrimary: (_) {},
+            onSecondary: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(
+      const Duration(seconds: 2) - const Duration(milliseconds: 1),
+    );
+    expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
+  });
+
+  testWidgets('covered route pauses and resume restarts a full interval', (
+    tester,
+  ) async {
+    final navigatorKey = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorKey: navigatorKey,
+        home: Scaffold(
+          body: HomeHero(
+            items: [
+              heroItem(HomeItemKind.resume, 'A'),
+              heroItem(HomeItemKind.resume, 'B'),
+            ],
+            height: 500,
+            onPrimary: (_) {},
+            onSecondary: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 3));
+    navigatorKey.currentState!.push<void>(
+      MaterialPageRoute<void>(builder: (_) => const SizedBox()),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(homeHeroInterval * 2);
+    navigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+    await tester.pump(homeHeroInterval - const Duration(milliseconds: 1));
+    expect(find.byKey(const ValueKey('home-hero-backdrop-0')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('home-hero-backdrop-1')), findsOneWidget);
   });
 }

@@ -6,26 +6,32 @@
 /// 3. 图片连续失败会换线，单张失败不会。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_route.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 
 class _ImageHostClient extends http.BaseClient {
-  _ImageHostClient({this.broken = const {}});
+  _ImageHostClient({this.broken = const {}, this.firstRouteGate});
 
   final Set<String> broken;
+  final Completer<void>? firstRouteGate;
   final List<Uri> requests = [];
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request.url);
+    if (request.url.host == 'images.tmdb.org') {
+      await firstRouteGate?.future;
+    }
     if (broken.contains(request.url.host)) {
       throw const SocketException('route down');
     }
@@ -44,6 +50,7 @@ Future<AppState> _createState(
   Set<String> broken = const {},
   String apiBase = 'auto',
   String imageBase = 'auto',
+  bool disposeOnTearDown = true,
 }) async {
   final temp = Directory.systemTemp.createTempSync('tmdb-auto-state-');
   final paths = AppPaths.resolve(
@@ -78,7 +85,7 @@ Future<AppState> _createState(
     ),
   );
   addTearDown(() {
-    state.dispose();
+    if (disposeOnTearDown) state.dispose();
     temp.deleteSync(recursive: true);
   });
   if (bootstrap) await tester.runAsync(state.bootstrap);
@@ -86,6 +93,176 @@ Future<AppState> _createState(
 }
 
 void main() {
+  testWidgets('在途手动测速共享一轮，完成后仍可手动重试', (tester) async {
+    final gate = (await tester.runAsync(() async => Completer<void>()))!;
+    final client = _ImageHostClient(firstRouteGate: gate);
+    final state = await _createState(tester, client: client);
+    await tester.runAsync(() async {
+      var notifications = 0;
+      state.addListener(() => notifications++);
+      final first = state.refreshTmdbAutoRoutes();
+      final callers = List.generate(8, (_) => state.refreshTmdbAutoRoutes());
+      expect(callers.every((future) => identical(future, first)), isTrue);
+      final heldRequests = client.requests.length;
+      gate.complete();
+      final sentences = await Future.wait([first, ...callers]);
+      expect(heldRequests, 1);
+      expect(sentences.toSet(), hasLength(1));
+      expect(notifications, 1);
+      for (final route in tmdbImageAutoCandidates) {
+        expect(
+          client.requests.where(
+            (url) => url.toString() == tmdbImageProbeUrl(route),
+          ),
+          hasLength(1),
+        );
+      }
+      expect(await state.refreshTmdbAutoRoutes(), contains('自动线路已测速'));
+      expect(client.requests, hasLength(tmdbImageAutoCandidates.length * 2));
+      expect(notifications, 2);
+    });
+  });
+
+  testWidgets('突发失败与手动测速不启动并行探测，冷却线路不重复通知', (tester) async {
+    final gate = (await tester.runAsync(() async => Completer<void>()))!;
+    final client = _ImageHostClient(
+      firstRouteGate: gate,
+      broken: {'images.tmdb.org'},
+    );
+    final state = await _createState(tester, client: client);
+    await tester.runAsync(() async {
+      var notifications = 0;
+      state.addListener(() => notifications++);
+      for (var i = 0; i < 20; i++) {
+        state.reportTmdbImageFailure('https://images.tmdb.org/t/p/w342/$i.jpg');
+      }
+      final manual = state.refreshTmdbAutoRoutes();
+      final heldRequests = client.requests.length;
+      final heldNotifications = notifications;
+      gate.complete();
+      await manual;
+      await pumpEventQueue();
+      expect(heldRequests, 1);
+      expect(heldNotifications, 1);
+      expect(client.requests, hasLength(tmdbImageAutoCandidates.length));
+      expect(notifications, 2);
+      expect(state.tmdbRouteStatus().imageHost, isNot('images.tmdb.org'));
+    });
+  });
+
+  testWidgets('相同图片重复回报不算两张，另一张失败仍触发换线', (tester) async {
+    final state = await _createState(tester, broken: {'images.tmdb.org'});
+    var notifications = 0;
+    state.addListener(() => notifications++);
+    for (var i = 0; i < 10; i++) {
+      state.reportTmdbImageFailure('https://images.tmdb.org/t/p/w342/one.jpg');
+    }
+    final duplicateNotifications = notifications;
+    final duplicateHost = state.tmdbRouteStatus().imageHost;
+    state.reportTmdbImageFailure('https://images.tmdb.org/t/p/w342/two.jpg');
+    await tester.runAsync(pumpEventQueue);
+    expect(duplicateNotifications, 0);
+    expect(duplicateHost, 'images.tmdb.org');
+    expect(state.tmdbRouteStatus().imageHost, isNot('images.tmdb.org'));
+  });
+
+  testWidgets('测速完成后自动失败重测防抖，手动测速可恢复线路', (tester) async {
+    final broken = <String>{'images.tmdb.org'};
+    final client = _ImageHostClient(broken: broken);
+    final state = await _createState(tester, client: client);
+    await tester.runAsync(() async {
+      await state.refreshTmdbAutoRoutes();
+      final route = state.tmdbRouteStatus().imageBase;
+      state.reportTmdbImageFailure('$route/one.jpg');
+      state.reportTmdbImageFailure('$route/two.jpg');
+      await pumpEventQueue();
+      expect(client.requests, hasLength(tmdbImageAutoCandidates.length));
+      broken.clear();
+      await state.refreshTmdbAutoRoutes();
+      expect(client.requests, hasLength(tmdbImageAutoCandidates.length * 2));
+      // 已恢复的官方线路再次两张失败，不能仍被当成冷却中而忽略。
+      var notifications = 0;
+      state.addListener(() => notifications++);
+      state.reportTmdbImageFailure(
+        'https://images.tmdb.org/t/p/w342/new-one.jpg',
+      );
+      state.reportTmdbImageFailure(
+        'https://images.tmdb.org/t/p/w342/new-two.jpg',
+      );
+      expect(notifications, 1);
+    });
+  });
+
+  testWidgets('设置切换丢弃旧测速结果，新的自动设置可重新测速', (tester) async {
+    final gate = (await tester.runAsync(() async => Completer<void>()))!;
+    final client = _ImageHostClient(firstRouteGate: gate);
+    final state = await _createState(tester, client: client);
+    await tester.runAsync(() async {
+      final pending = state.refreshTmdbAutoRoutes();
+      await state.saveTmdbConfig(
+        state.tmdbUserConfig.copyWith(imageBase: 'https://image.tmdb.org'),
+      );
+      var notifications = 0;
+      state.addListener(() => notifications++);
+      // 取消本身必须能结束调用，不依赖底层 HTTP 返回。
+      await pending;
+      expect(client.requests, hasLength(1));
+      expect(notifications, 0);
+      await state.saveTmdbConfig(
+        state.tmdbUserConfig.copyWith(imageBase: 'auto'),
+      );
+      expect(state.tmdbRouteStatus().imageHost, 'images.tmdb.org');
+      final next = state.refreshTmdbAutoRoutes();
+      gate.complete();
+      expect(await next, contains('自动线路已测速'));
+      expect(client.requests, hasLength(1 + tmdbImageAutoCandidates.length));
+    });
+  });
+
+  testWidgets('dispose 取消在途测速并停止后续候选请求', (tester) async {
+    final gate = (await tester.runAsync(() async => Completer<void>()))!;
+    final client = _ImageHostClient(firstRouteGate: gate);
+    final state = await _createState(
+      tester,
+      client: client,
+      disposeOnTearDown: false,
+    );
+    await tester.runAsync(() async {
+      final pending = state.refreshTmdbAutoRoutes();
+      state.dispose();
+      await pending;
+      gate.complete();
+      expect(client.requests, hasLength(1));
+      state.reportTmdbImageFailure('https://images.tmdb.org/t/p/w342/one.jpg');
+      state.reportTmdbImageFailure('https://images.tmdb.org/t/p/w342/two.jpg');
+      await state.refreshTmdbAutoRoutes();
+      expect(client.requests, hasLength(1));
+    });
+  });
+
+  testWidgets('配置导入切换取消旧测速，不清除新配置的在途闸门', (tester) async {
+    final gate = (await tester.runAsync(() async => Completer<void>()))!;
+    final client = _ImageHostClient(firstRouteGate: gate);
+    final state = await _createState(tester, client: client);
+    await tester.runAsync(() async {
+      final previous = state.refreshTmdbAutoRoutes();
+      final imported = await state.importConfig(
+        '{"sites":[{"key":"local-test","name":"Local test","type":99,"api":"https://example.invalid"}]}',
+      );
+      expect(imported, isTrue, reason: state.lastError?.toString());
+      final next = state.refreshTmdbAutoRoutes();
+      await previous;
+      final shared = state.refreshTmdbAutoRoutes();
+      final sharedNext = identical(next, shared);
+      final heldRequests = client.requests.length;
+      gate.complete();
+      await Future.wait([next, shared]);
+      expect(sharedNext, isTrue);
+      expect(heldRequests, 2);
+      expect(client.requests, hasLength(1 + tmdbImageAutoCandidates.length));
+    });
+  });
+
   testWidgets('设置加载前不探测自动线路，加载后仍能测速', (tester) async {
     final client = _ImageHostClient();
     final state = await _createState(tester, bootstrap: false, client: client);

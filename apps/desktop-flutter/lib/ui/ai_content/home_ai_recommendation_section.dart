@@ -56,6 +56,7 @@ class HomeAiRecommendationSection extends StatelessWidget {
         seedTitle: '',
         onOpenItem: onOpenItem,
         onSearchTitle: onSearchTitle,
+        onCardsChanged: state.homeHeroSession.updateAiRecommendations,
       );
     },
   );

@@ -142,6 +142,8 @@ class HomeItem {
     String? backdrop,
     String? overview,
     String? subtitle,
+    String? reason,
+    String? episodeLabel,
     List<String>? tags,
     bool hidePoster = false,
     bool hideBackdrop = false,
@@ -154,9 +156,9 @@ class HomeItem {
     subtitle: subtitle ?? this.subtitle,
     overview: overview ?? this.overview,
     tags: tags ?? this.tags,
-    reason: reason,
+    reason: reason ?? this.reason,
     progress: progress,
-    episodeLabel: episodeLabel,
+    episodeLabel: episodeLabel ?? this.episodeLabel,
     history: history,
     following: following,
     entry: entry,
@@ -488,7 +490,7 @@ HomeItem _resumeItem(PlaybackHistory row) => HomeItem(
   // 历史只有年份没有评分，但仍走同一个「年份 · 评分」口径，免得首页几条轨道
   // 出现两种副信息写法（recommendation_meta.dart）。
   subtitle: recommendationMeta(row.vodYear.trim()),
-  reason: _resumeReason(row),
+  reason: homeResumeReason(row),
   progress: _progressOf(row),
   episodeLabel: row.episodeName.trim(),
   history: row,
@@ -607,25 +609,25 @@ List<HomeItem> homeHeroCandidates(
   final latestEpisodes = <PlaybackHistory>[];
   final finishedMovies = <PlaybackHistory>[];
   for (final row in history) {
-    if (_isLatestAiredEpisode(row, followings, lastAiredEpisodeFor)) {
+    if (isLatestAiredHeroEpisode(row, followings, lastAiredEpisodeFor)) {
       latestEpisodes.add(row);
     } else if ((row.mediaType == 'movie' ||
             (row.mediaType.isEmpty &&
-                _heroEpisodeNumber(row.episodeName) <= 0)) &&
-        _isNearContentEnd(row, skipSegmentsFor)) {
+                heroEpisodeNumber(row.episodeName) <= 0)) &&
+        isNearHeroContentEnd(row, skipSegmentsFor)) {
       finishedMovies.add(row);
     }
   }
 
   bool isExcluded(HomeItem item) =>
-      latestEpisodes.any((row) => _matchesHeroHistory(item, row)) ||
+      latestEpisodes.any((row) => matchesHeroHistory(item, row)) ||
       finishedMovies.any((row) {
         final isMovie =
             row.mediaType == 'movie' ||
             item.entry?.item.mediaType == TmdbMediaType.movie;
         return item.following == null &&
             isMovie &&
-            _matchesHeroHistory(item, row);
+            matchesHeroHistory(item, row);
       });
 
   final claimer = HomeWorkClaimer();
@@ -639,7 +641,7 @@ List<HomeItem> homeHeroCandidates(
   ].take(120).toList();
 }
 
-bool _isNearContentEnd(
+bool isNearHeroContentEnd(
   PlaybackHistory row,
   SkipSegments Function(PlaybackHistory)? skipSegmentsFor,
 ) {
@@ -657,7 +659,7 @@ final _numberedVideoFile = RegExp(
   caseSensitive: false,
 );
 
-int _heroEpisodeNumber(String name) {
+int heroEpisodeNumber(String name) {
   final label = EpisodeFileSize.strip(name).trim();
   final fromLabel = sourceEpisodeNumber(label);
   if (fromLabel > 0) return fromLabel;
@@ -665,13 +667,13 @@ int _heroEpisodeNumber(String name) {
   return fileNumber == null ? -1 : int.parse(fileNumber);
 }
 
-bool _isLatestAiredEpisode(
+bool isLatestAiredHeroEpisode(
   PlaybackHistory row,
   Iterable<Following> followings,
   HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
 ) {
   if (row.mediaType == 'movie') return false;
-  final episode = _heroEpisodeNumber(row.episodeName);
+  final episode = heroEpisodeNumber(row.episodeName);
   final episodeSeason = sourceSeasonNumber(row.episodeName);
   final season = episodeSeason > 0
       ? episodeSeason
@@ -717,7 +719,25 @@ bool _isLatestAiredEpisode(
   return matchesFollowing || (sameAiredSeason && episode == aired.episode);
 }
 
-bool _matchesHeroHistory(HomeItem item, PlaybackHistory row) {
+/// 为「刚看完某一集、但全剧还没看完」的历史记录构造大推荐位续看条目。
+HomeItem buildUnfinishedHistoryHeroItem(PlaybackHistory row) {
+  if (_isResumable(row)) return _resumeItem(row);
+  final episode = row.episodeName.trim();
+  final reason = episode.isNotEmpty ? '继续观看 · 上次看到 $episode' : '继续观看';
+  return HomeItem(
+    kind: HomeItemKind.resume,
+    key: homeHistoryKey(row),
+    title: row.vodName.trim(),
+    poster: _imageOrNull(row.vodPic),
+    subtitle: recommendationMeta(row.vodYear.trim()),
+    reason: reason,
+    progress: _progressOf(row),
+    episodeLabel: episode,
+    history: row,
+  );
+}
+
+bool matchesHeroHistory(HomeItem item, PlaybackHistory row) {
   if (item.following case final following?) {
     return following.siteKey == row.siteKey && following.vodId == row.vodId;
   }
@@ -791,13 +811,13 @@ List<HomeItem> _alternating(List<HomeItem> tmdb, List<HomeItem> douban) {
 }
 
 /// 续播的理由行（02 §2.3）：继续观看 · {集名} · 剩 {M} 分钟，两段都能降级。
-String _resumeReason(PlaybackHistory row) {
+String homeResumeReason(PlaybackHistory row, {String? episodeLabel}) {
   const head = '继续观看';
   // durationMs 为 0 时连进度都没有：写「剩 X 分钟」就是编数据。
   // 这条分支在 buildHomeFeed 里不可达（I3 已先把它挡在门外），留着是因为
   // 理由行是独立契约：别处复用同一份文案时不该突然算错。
   if (row.durationMs <= 0) return head;
-  final episode = row.episodeName.trim();
+  final episode = (episodeLabel ?? row.episodeName).trim();
   final remaining = _remainingText(row);
   final parts = <String>[head];
   if (episode.isNotEmpty) parts.add(episode);
