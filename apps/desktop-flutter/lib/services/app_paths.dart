@@ -32,6 +32,8 @@ class AppPaths {
 
   String get evidenceDir => p.join(dataDir, 'evidence');
 
+  String get danmakuFontsDir => p.join(dataDir, 'danmaku_fonts');
+
   static String _env(String name) => Platform.environment[name] ?? '';
 
   /// 解析平台目录。可注入 [overrides] 供测试使用独立目录。

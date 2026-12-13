@@ -14,11 +14,14 @@
 /// 「默认」，所以这里不再保留单地址入口——留着就是两个改地址的地方。
 library;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../core/danmaku_settings.dart';
 import '../core/danmaku_style.dart';
+import '../services/danmaku_font_service.dart';
 import '../state/app_state.dart';
+import 'danmaku_settings_sheet.dart' show DanmakuAppearanceChoices;
 import 'glass_dialog.dart';
 import 'settings_detail_pages.dart';
 import 'settings_layout.dart';
@@ -68,6 +71,55 @@ class DanmakuSettingsPage extends StatefulWidget {
 
 class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
   AppState get state => widget.state;
+  List<DanmakuFontEntry> _fonts = const [];
+  bool _fontBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshFonts();
+  }
+
+  Future<void> _refreshFonts() async {
+    try {
+      final fonts = await state.listDanmakuFonts();
+      if (mounted) setState(() => _fonts = fonts);
+    } catch (error) {
+      state.log.warning('读取弹幕字体失败：$error', scope: 'danmaku');
+    }
+  }
+
+  Future<void> _changeFonts({String? deleteKey}) async {
+    setState(() => _fontBusy = true);
+    try {
+      if (deleteKey != null) {
+        await state.deleteDanmakuFont(deleteKey);
+      } else {
+        final files = await FilePicker.pickFiles(
+          dialogTitle: '导入弹幕字体',
+          type: FileType.custom,
+          allowedExtensions: [
+            for (final ext in kDanmakuFontExtensions) ext.substring(1),
+          ],
+        );
+        if (!mounted || files.isEmpty) return;
+        final path = files.first.path;
+        if (path == null) throw const FormatException('无法读取字体文件路径');
+        final entry = await state.importDanmakuFont(path);
+        if (!mounted) return;
+        await _applyStyle(state.danmakuStyle.copyWith(fontKey: entry.key));
+      }
+      if (mounted) await _refreshFonts();
+    } catch (error) {
+      if (mounted) {
+        final action = deleteKey == null ? '导入' : '删除';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$action字体失败：$error')));
+      }
+    } finally {
+      if (mounted) setState(() => _fontBusy = false);
+    }
+  }
 
   /// 显示参数立即落盘，失败只记日志、不回滚：当前会话已经按新值渲染，
   /// 回滚只会让滑块自己弹回旧位置，用户看不出刚才那一下到底生没生效
@@ -392,7 +444,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
     return _applySettings(settings.copyWith(sources: next));
   }
 
-  /// 显示参数：总开关、四个滑块、三个档位下拉、三类弹幕显隐。
+  /// 显示参数、时间、轨道与各类弹幕显隐。
   List<Widget> _displaySection(BuildContext context, DanmakuStyle style) {
     return [
       SwitchListTile(
@@ -426,8 +478,8 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
         valueText: '${(style.textScale * 100).round()}%',
         value: style.textScale,
         min: 0.5,
-        max: 2.0,
-        divisions: 15,
+        max: 3.0,
+        divisions: 25,
         onChanged: (value) async {
           await _applyStyle(style.copyWith(textScale: value));
         },
@@ -447,20 +499,57 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
           await _applyStyle(style.copyWith(strokeWidth: value));
         },
       ),
+      _typeSwitch(
+        key: const ValueKey('settings-danmaku-text-bold'),
+        title: '粗体',
+        subtitle: '加粗弹幕文字',
+        value: style.textBold,
+        onChanged: (value) => _applyStyle(style.copyWith(textBold: value)),
+      ),
+      DanmakuAppearanceChoices(
+        keyPrefix: 'settings-danmaku',
+        style: style,
+        fonts: _fonts,
+        onChanged: _applyStyle,
+        onImport: () => _changeFonts(),
+        onDelete: (key) => _changeFonts(deleteKey: key),
+        busy: _fontBusy,
+      ),
       _sliderTile(
         context,
         key: const ValueKey('settings-danmaku-area'),
         label: '区域',
         valueText: '${(style.areaRatio * 100).round()}%',
         value: style.areaRatio,
-        // 区间取 core 的夹取范围（DanmakuStyle.copyWith 夹到 0.2–0.9）：
-        // 滑块若放宽到 0.1–1.0，拖到两端会被夹回去，松手时滑块自己弹开。
-        min: 0.2,
-        max: 0.9,
-        divisions: 7,
+        min: 0.1,
+        max: 1.0,
+        divisions: 9,
         onChanged: (value) async {
           await _applyStyle(style.copyWith(areaRatio: value));
         },
+      ),
+      _sliderTile(
+        context,
+        key: const ValueKey('settings-danmaku-line-spacing'),
+        label: '行距',
+        valueText: '${style.lineSpacing.toStringAsFixed(1)}×',
+        value: style.lineSpacing,
+        min: 1.0,
+        max: 2.0,
+        divisions: 10,
+        onChanged: (value) => _applyStyle(style.copyWith(lineSpacing: value)),
+      ),
+      _sliderTile(
+        context,
+        key: const ValueKey('settings-danmaku-max-on-screen'),
+        label: '同屏上限',
+        valueText: style.maxOnScreen == 0 ? '不限' : '${style.maxOnScreen} 条',
+        value: style.maxOnScreen.toDouble(),
+        min: 0,
+        max: 500,
+        divisions: 50,
+        onChanged: (value) =>
+            _applyStyle(style.copyWith(maxOnScreen: value.round())),
       ),
       _durationTile(context, style),
       _dropdownTile(
@@ -485,6 +574,20 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
         onChanged: (value) async {
           await _applyStyle(style.copyWith(timeOffsetMs: value));
         },
+      ),
+      _typeSwitch(
+        key: const ValueKey('settings-danmaku-massive-mode'),
+        title: '海量弹幕模式',
+        subtitle: '轨道满时允许弹幕重叠',
+        value: style.massiveMode,
+        onChanged: (value) => _applyStyle(style.copyWith(massiveMode: value)),
+      ),
+      _typeSwitch(
+        key: const ValueKey('settings-danmaku-safe-area'),
+        title: '字幕安全区',
+        subtitle: '为底部字幕预留空间',
+        value: style.safeArea,
+        onChanged: (value) => _applyStyle(style.copyWith(safeArea: value)),
       ),
       _typeSwitch(
         key: const ValueKey('settings-danmaku-show-scroll'),
@@ -512,6 +615,20 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
         onChanged: (value) async {
           await _applyStyle(style.copyWith(showBottom: value));
         },
+      ),
+      _typeSwitch(
+        key: const ValueKey('settings-danmaku-show-reverse'),
+        title: '反向弹幕',
+        subtitle: '从左向右移动的弹幕',
+        value: style.showReverse,
+        onChanged: (value) => _applyStyle(style.copyWith(showReverse: value)),
+      ),
+      _typeSwitch(
+        key: const ValueKey('settings-danmaku-show-special'),
+        title: '高级弹幕',
+        subtitle: '带有特殊位置或动画效果的弹幕',
+        value: style.showSpecial,
+        onChanged: (value) => _applyStyle(style.copyWith(showSpecial: value)),
       ),
     ];
   }
@@ -559,8 +676,6 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
           ),
           Slider(
             key: key,
-            // 夹到滑轨区间：手改 settings.json 的字号（core 允许到 2.5）落在
-            // 本滑块的 0.5–2.0 之外时，Slider 会直接断言，整页白屏。
             value: value.clamp(min, max),
             min: min,
             max: max,

@@ -70,6 +70,7 @@ import '../core/config_parser.dart';
 import '../core/danmaku_match.dart';
 import '../core/danmaku_settings.dart';
 import '../core/danmaku_style.dart';
+import '../services/danmaku_font_service.dart';
 import '../core/webdav_sync.dart';
 import '../services/webdav_preferences_store.dart';
 import '../core/doh.dart';
@@ -4150,6 +4151,49 @@ class AppState extends ChangeNotifier
     final ok = await store.rememberPlayerOptions(options);
     _notifyIfAlive();
     return ok;
+  }
+
+  DanmakuFontService? _danmakuFontService;
+
+  /// 弹幕外部字体服务（按 `paths.danmakuFontsDir` 懒初始化）。
+  DanmakuFontService get danmakuFonts => _danmakuFontService ??=
+      DanmakuFontService(directoryPath: paths.danmakuFontsDir);
+
+  /// 同步读取当前选中弹幕字体的已加载家族名（未加载或系统默认返回 null）。
+  String? get resolvedDanmakuFontFamily =>
+      danmakuFonts.cachedFamilyFor(danmakuStyle.fontKey);
+
+  /// 同步列出已导入的弹幕外部字体（供播放器弹层首帧同步打开）。
+  List<DanmakuFontEntry> listDanmakuFontsSync() =>
+      danmakuFonts.listFontsSync();
+
+  /// 列出已导入的弹幕外部字体。
+  Future<List<DanmakuFontEntry>> listDanmakuFonts() =>
+      danmakuFonts.listFonts();
+
+  /// 导入一个本地字体文件并立即可选。
+  Future<DanmakuFontEntry> importDanmakuFont(String sourcePath) async {
+    final entry = await danmakuFonts.importFont(sourcePath);
+    _notifyIfAlive();
+    return entry;
+  }
+
+  /// 删除受管弹幕字体；若正在使用该字体则自动回退系统默认。
+  Future<bool> deleteDanmakuFont(String key) async {
+    final removed = await danmakuFonts.deleteFont(key);
+    if (removed && danmakuStyle.fontKey == key.trim()) {
+      await setDanmakuStyle(danmakuStyle.copyWith(fontKey: ''));
+    } else if (removed) {
+      _notifyIfAlive();
+    }
+    return removed;
+  }
+
+  /// 确保指定键的外部字体已加载到引擎并返回可用 `fontFamily`。
+  Future<String?> loadDanmakuFont(String key) async {
+    final family = await danmakuFonts.ensureLoaded(key);
+    _notifyIfAlive();
+    return family;
   }
 
   /// 持久化弹幕显示样式（Phase 9 P0-7）。写盘失败不影响当前会话。

@@ -70,6 +70,7 @@ Future<void> _pumpHost(
                     style: _evidenceStyle,
                     onChanged: (_) {},
                     sourceView: sourceView,
+                    onImportFont: () async => null,
                     onSelectSource: (source) async => DanmakuSourceLoadOutcome(
                       ok: true,
                       currentUrl: source.url,
@@ -143,6 +144,11 @@ void main() {
     // 显示页签同时作为总览图（after）；其余是逐页签对照。
     await _writeCapture(tester, capture, 'danmaku-sheet-display.png');
     await tester.runAsync(_copyOverview);
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('player-danmaku-font-import')),
+    );
+    await tester.pumpAndSettle();
+    await _writeCapture(tester, capture, 'danmaku-sheet-fonts.png');
 
     await tester.tap(find.byKey(const ValueKey('player-danmaku-tab-timing')));
     await tester.pumpAndSettle();
@@ -151,6 +157,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('player-danmaku-tab-tracks')));
     await tester.pumpAndSettle();
     await _writeCapture(tester, capture, 'danmaku-sheet-tracks.png');
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('player-danmaku-showSpecial')),
+    );
+    await tester.pumpAndSettle();
+    await _writeCapture(tester, capture, 'danmaku-sheet-types.png');
 
     await tester.tap(find.byKey(const ValueKey('player-danmaku-tab-sources')));
     await tester.pumpAndSettle();

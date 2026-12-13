@@ -32,25 +32,36 @@ import '../core/danmaku_style.dart';
 /// 引擎要的是 `FontWeight.values` 的下标，不是 CSS 字重。
 ///
 /// `FontWeight.values` = [w100, w200, w300, w400, w500, ...]，所以 w400 是 **3**。
-/// 我们统一用 w400（微软雅黑没有真 Medium，w500 会合成加粗发糊，见 DESIGN.md）。
+/// 默认用 w400（微软雅黑没有真 Medium，w500 会合成加粗发糊，见 DESIGN.md）。
 const int danmakuFontWeightIndex = 3;
 
 /// 把 [DanmakuStyle] 翻译成引擎选项。
-engine.DanmakuOption danmakuOptionFor(DanmakuStyle style, {double rate = 1}) {
+engine.DanmakuOption danmakuOptionFor(
+  DanmakuStyle style, {
+  double rate = 1,
+  String? fontFamily,
+}) {
   final speed = rate <= 0 ? 1.0 : rate;
   return engine.DanmakuOption(
     fontSize: DanmakuItem.defaultTextSizeSp * style.textScale,
     // 下标语义（见文件头）：3 = FontWeight.w400。绝不能用 400。
-    fontWeight: danmakuFontWeightIndex,
+    fontWeight: style.textBold
+        ? FontWeight.values.indexOf(FontWeight.w700)
+        : danmakuFontWeightIndex,
+    fontFamily: fontFamily,
     opacity: style.opacity,
     area: style.areaRatio.clamp(0.1, 1.0),
     duration: style.scrollDurationMs / 1000 / speed,
     staticDuration: style.fixedDurationMs / 1000 / speed,
     strokeWidth: style.strokeWidth,
-    hideScroll: !style.showScroll,
+    // 反向和普通滚动共享引擎通道，投放时分别过滤。
+    hideScroll: !style.showScroll && !style.showReverse,
     hideTop: !style.showTop,
     hideBottom: !style.showBottom,
-    lineHeight: 1.2,
+    hideSpecial: !style.showSpecial,
+    lineHeight: style.lineSpacing,
+    massiveMode: style.massiveMode,
+    safeArea: style.safeArea,
   );
 }
 
@@ -67,13 +78,16 @@ engine.DanmakuItemType danmakuItemTypeFor(DanmakuType type) {
   }
 }
 
-engine.DanmakuContentItem<Object?> danmakuContentFor(DanmakuItem item) =>
-    engine.DanmakuContentItem<Object?>(
-      item.text,
-      color: Color(item.color),
-      type: danmakuItemTypeFor(item.type),
-      extra: item,
-    );
+engine.DanmakuContentItem<Object?> danmakuContentFor(
+  DanmakuItem item, {
+  DanmakuColorMode colorMode = DanmakuColorMode.original,
+}) => engine.DanmakuContentItem<Object?>(
+  item.text,
+  color: colorMode == DanmakuColorMode.white ? Colors.white : Color(item.color),
+  isColorful: colorMode == DanmakuColorMode.colorful,
+  type: danmakuItemTypeFor(item.type),
+  extra: item,
+);
 
 /// 投放游标：只负责「按播放位置决定投放谁」，与渲染完全解耦（纯逻辑，可单测）。
 class DanmakuEmitCursor {
@@ -148,11 +162,13 @@ class DanmakuEngineView extends StatefulWidget {
     this.seek,
     this.rate = 1,
     this.liveItems = const [],
+    this.fontFamily,
   });
 
   final List<DanmakuItem> items;
   final Duration position;
   final DanmakuStyle style;
+  final String? fontFamily;
   final bool playing;
   final bool held;
   final bool seeking;
@@ -176,6 +192,15 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
 
   bool get _shouldPause => !widget.playing || widget.held || widget.seeking;
 
+  int get _cursorPositionMs => widget.style.offsetPositionMs(
+    _pendingSeekTargetMs ?? widget.position.inMilliseconds,
+  );
+
+  engine.DanmakuOption get _option => danmakuOptionFor(
+    widget.style,
+    rate: widget.rate,
+    fontFamily: widget.fontFamily,
+  );
   @override
   void didUpdateWidget(covariant DanmakuEngineView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -197,15 +222,14 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
       _lastSeek = null;
       _pendingSeekTargetMs = null;
       _seekOriginMs = 0;
-      _cursor.seek(widget.position.inMilliseconds);
+      _cursor.seek(_cursorPositionMs);
     }
 
     if (oldWidget == null ||
         widget.style != oldWidget.style ||
+        widget.fontFamily != oldWidget.fontFamily ||
         widget.rate != oldWidget.rate) {
-      controller.updateOption(
-        danmakuOptionFor(widget.style, rate: widget.rate),
-      );
+      controller.updateOption(_option);
     }
 
     final pause = _shouldPause;
@@ -221,10 +245,11 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
     if (!identical(widget.items, _itemsKey)) {
       _itemsKey = widget.items;
       controller.clear();
-      _cursor.reset(
-        widget.items,
-        positionMs: _pendingSeekTargetMs ?? widget.position.inMilliseconds,
-      );
+      _cursor.reset(widget.items, positionMs: _cursorPositionMs);
+    } else if (oldWidget != null &&
+        widget.style.timeOffsetMs != oldWidget.style.timeOffsetMs) {
+      controller.clear();
+      _cursor.seek(_cursorPositionMs);
     }
 
     final seek = widget.seek;
@@ -234,16 +259,21 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
           oldWidget?.position.inMilliseconds ?? widget.position.inMilliseconds;
       _pendingSeekTargetMs = seek.target.inMilliseconds;
       controller.clear();
-      _cursor.seek(seek.target.inMilliseconds);
+      _cursor.seek(_cursorPositionMs);
     }
 
+    final limit = widget.style.maxOnScreen;
+    var active = 0;
     final retainedLive = Set<DanmakuItem>.identity()..addAll(widget.liveItems);
     for (final item in [
       ...controller.scrollDanmaku,
       ...controller.staticDanmaku,
+      ...controller.specialDanmaku,
     ]) {
+      if (item.expired) continue;
+      active++;
       final arrival = item.content.extra;
-      if (!item.expired && arrival is DanmakuItem) {
+      if (arrival is DanmakuItem) {
         retainedLive.add(arrival);
       }
     }
@@ -263,15 +293,30 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
       _pendingSeekTargetMs = null;
     }
 
-    // 同一对象在滚动窗口或仍在屏幕上时只投放一次。
-    for (final item in widget.liveItems) {
-      if (_liveEmitted.add(item)) {
-        controller.addDanmaku(danmakuContentFor(item));
-      }
+    int totalItems() =>
+        controller.scrollDanmaku.length +
+        controller.staticDanmaku.length +
+        controller.specialDanmaku.length;
+
+    void emit(DanmakuItem item) {
+      if (limit > 0 && active >= limit) return;
+      if (item.type == DanmakuType.reverse && !widget.style.showReverse) return;
+      if (item.type == DanmakuType.scroll && !widget.style.showScroll) return;
+      // 引擎可能因轨道已满或类型被隐藏而拒收。
+      final before = limit > 0 ? totalItems() : 0;
+      controller.addDanmaku(
+        danmakuContentFor(item, colorMode: widget.style.colorMode),
+      );
+      if (limit > 0) active += totalItems() - before;
     }
 
-    for (final item in _cursor.advanceTo(widget.position.inMilliseconds)) {
-      controller.addDanmaku(danmakuContentFor(item));
+    // 同一对象在滚动窗口或仍在屏幕上时只投放一次。
+    for (final item in widget.liveItems) {
+      if (_liveEmitted.add(item)) emit(item);
+    }
+
+    for (final item in _cursor.advanceTo(_cursorPositionMs)) {
+      emit(item);
     }
   }
 
@@ -282,17 +327,14 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
       createdController: (controller) {
         _controller = controller;
         _itemsKey = widget.items;
-        _cursor.reset(
-          widget.items,
-          positionMs: _pendingSeekTargetMs ?? widget.position.inMilliseconds,
-        );
+        _cursor.reset(widget.items, positionMs: _cursorPositionMs);
         _paused = _shouldPause;
         if (_paused) controller.pause();
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && identical(_controller, controller)) _sync(null);
         });
       },
-      option: danmakuOptionFor(widget.style, rate: widget.rate),
+      option: _option,
     );
   }
 }
