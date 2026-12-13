@@ -75,7 +75,7 @@ class LastConfigRecord {
     if (value is! Map) return null;
     final sourceKey = (value['sourceKey'] as String? ?? '').trim();
     final parsed = parseSourceKey(sourceKey);
-    if (!parsed.isKnown) return null;
+    if (!parsed.isConfiguredSource) return null;
     final recordId = value['recordId'];
     if (recordId is! int || recordId <= 0) return null;
     final savedAtMs = value['savedAt'];
@@ -147,7 +147,7 @@ class LastConfigStore {
     required int recordId,
   }) {
     final parsed = parseSourceKey(sourceKey);
-    if (!parsed.isKnown) return null;
+    if (!parsed.isConfiguredSource) return null;
     final record = LastConfigRecord(
       sourceKey: sourceKey.trim(),
       recordId: recordId,

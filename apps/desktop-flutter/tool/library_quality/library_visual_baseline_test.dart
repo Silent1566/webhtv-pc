@@ -70,6 +70,9 @@ class _LibraryState extends AppState {
   List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) =>
       _history.take(limit).toList();
 
+  @override
+  List<PlaybackHistory> historyLibrary({String? sourceKey}) => _history;
+
   final _favorites = [
     for (var i = 0; i < _itemCount; i++)
       FavoriteEntry(

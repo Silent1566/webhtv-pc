@@ -1,9 +1,11 @@
 /// 播放源（source）的稳定标识。
 ///
-/// 桥接重构后 PC 同时持有两类源：
+/// 桥接重构后 PC 持有三类源：
 /// - **本地源**：用户在 PC 上导入的配置，坐标是它的 `origin`；
 /// - **安卓源**：安卓设备上的某一个点播配置，坐标是设备 uuid + 该配置的
 ///   `interfaceKey`（安卓 `Config.ensureInterfaceKey()` 生成的稳定 UUID）。
+/// - **未映射的 WebDAV 源**：只保存云端 `sourceDigest`，用于显示不能安全映射到本机
+///   配置的历史，不提供播放能力。
 ///
 /// 为什么用 `interfaceKey` 而不是设备地址或配置名：设备地址会随
 /// `adb forward` 端口与 DHCP 变化，配置名用户可以随时改；只有 `interfaceKey`
@@ -20,6 +22,9 @@ const String sourceKeyKindLocal = 'local';
 
 /// 安卓源标识的类型前缀。
 const String sourceKeyKindBridge = 'bridge';
+
+/// WebDAV 中未映射来源的类型前缀。
+const String sourceKeyKindWebDav = 'webdav';
 
 /// 无法识别的标识。
 ///
@@ -74,6 +79,20 @@ abstract final class BridgeSourceKey {
   }
 }
 
+/// WebDAV 未映射来源标识：`webdav|<64位 sourceDigest>`。
+///
+/// 不可逆摘要原样保留，确保本机再次同步时使用相同历史键；绝不尝试从摘要
+/// 还原 URL 或猜测对应的本地配置。
+abstract final class WebDavSourceKey {
+  static final RegExp _digestPattern = RegExp(r'^[0-9a-f]{64}$');
+
+  static String of(String sourceDigest) {
+    final digest = sourceDigest.trim();
+    if (!_digestPattern.hasMatch(digest)) return '';
+    return '$sourceKeyKindWebDav$_separator$digest';
+  }
+}
+
 /// 解析后的源标识。
 class SourceKey {
   const SourceKey._({
@@ -82,12 +101,14 @@ class SourceKey {
     this.origin = '',
     this.deviceUuid = '',
     this.interfaceKey = '',
+    this.webDavDigest = '',
   });
 
   /// 原始字符串（`trim` 之后）。
   final String raw;
 
-  /// [sourceKeyKindLocal] / [sourceKeyKindBridge] / [sourceKeyKindUnknown]。
+  /// [sourceKeyKindLocal] / [sourceKeyKindBridge] / [sourceKeyKindWebDav] /
+  /// [sourceKeyKindUnknown]。
   final String kind;
 
   /// 本地源的 origin；非本地源为空串。
@@ -99,12 +120,20 @@ class SourceKey {
   /// 安卓源的 `interfaceKey`；非安卓源为空串。
   final String interfaceKey;
 
+  /// 未映射 WebDAV 来源的原始 SHA-256；其它源为空。
+  final String webDavDigest;
+
   bool get isLocal => kind == sourceKeyKindLocal;
 
   bool get isBridge => kind == sourceKeyKindBridge;
 
+  bool get isWebDav => kind == sourceKeyKindWebDav;
+
+  /// 是否对应本机可加载配置（本地源或安卓桥接源，不含未匹配的云端只读源）。
+  bool get isConfiguredSource => isLocal || isBridge;
+
   /// 是否为可识别的源。未知源只用于**展示与诊断**，不得参与历史分区决策。
-  bool get isKnown => isLocal || isBridge;
+  bool get isKnown => isLocal || isBridge || isWebDav;
 
   /// 用于日志与 UI 副标题的短标签。
   String get shortLabel {
@@ -115,6 +144,7 @@ class SourceKey {
           : interfaceKey;
       return '$deviceUuid/$tail';
     }
+    if (isWebDav) return '云端来源/${webDavDigest.substring(0, 8)}';
     return raw;
   }
 
@@ -156,6 +186,15 @@ SourceKey parseSourceKey(String? raw) {
       kind: sourceKeyKindBridge,
       deviceUuid: device,
       interfaceKey: key,
+    );
+  }
+  if (parts.length == 2 &&
+      parts.first == sourceKeyKindWebDav &&
+      WebDavSourceKey._digestPattern.hasMatch(parts[1])) {
+    return SourceKey._(
+      raw: text,
+      kind: sourceKeyKindWebDav,
+      webDavDigest: parts[1],
     );
   }
   return SourceKey._(raw: text, kind: sourceKeyKindUnknown);

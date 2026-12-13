@@ -45,6 +45,23 @@ HistoryGroupInput row({
     );
 
 void main() {
+  for (final mode in ['tmdb', 'title']) {
+    test('只读云端来源不与本地或其他云端来源合并：$mode', () {
+      const digestA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const digestB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      final groups = groupHistory([
+        row(id: 1, vodName: '同名剧', updatedAt: 400, sourceKey: 'webdav|$digestA', vodId: 'show', tmdbId: 7, mediaType: 'tv'),
+        row(id: 2, vodName: '同名剧', updatedAt: 300, sourceKey: 'webdav|$digestA', vodId: 'show', tmdbId: 7, mediaType: 'tv'),
+        row(id: 3, vodName: '同名剧', updatedAt: 200, sourceKey: 'webdav|$digestB', vodId: 'show', tmdbId: 7, mediaType: 'tv'),
+        row(id: 4, vodName: '同名剧', updatedAt: 100, sourceKey: 'local|https://example.org/config', vodId: 'show', tmdbId: 7, mediaType: 'tv'),
+      ], mode: mode);
+      expect(groups, hasLength(3));
+      expect(groups.first.members.map((item) => item.id), [1, 2]);
+      expect(groups[1].members.single.id, 3);
+      expect(groups.last.members.single.id, 4);
+    });
+  }
+
   group('UiHistoryAggregation', () {
     test('默认是 tmdb 聚合', () {
       expect(UiHistoryAggregation.normalize(null), UiHistoryAggregation.tmdb);

@@ -33,6 +33,10 @@ Future<void> openHistoryDetail(
   PlaybackHistory item,
 ) async {
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+  if (state.isHistoryReadOnly(item)) {
+    showToast('云端历史尚未匹配到本地播放源；导入对应源后才能查看详情或续播。');
+    return;
+  }
   final entryTrace = DetailEntryTrace.start(state.log);
   try {
     if (state.isHistoryFromOtherSource(item)) {

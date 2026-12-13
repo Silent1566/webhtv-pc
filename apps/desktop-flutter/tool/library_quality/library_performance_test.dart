@@ -167,7 +167,7 @@ Future<Map<String, Object?>> _pageSample(
   await _settle(tester);
   tester.view.physicalSize = const Size(1280, _height);
   final widget = _page(page, state);
-  final requestedBefore = state.requestedHistoryLimits.length;
+  final historyInputsBefore = state.historyLibraryInputCounts.length;
   final searchesBefore = state.searchInputCounts.length;
   final setup = Stopwatch()..start();
   Map<String, Object>? before;
@@ -249,10 +249,13 @@ Future<Map<String, Object?>> _pageSample(
       break;
   }
   if (page == 'history') {
-    expect(state.requestedHistoryLimits.skip(requestedBefore), isNotEmpty);
     expect(
-      state.requestedHistoryLimits.skip(requestedBefore),
-      everyElement(100),
+      state.historyLibraryInputCounts.skip(historyInputsBefore),
+      isNotEmpty,
+    );
+    expect(
+      state.historyLibraryInputCounts.skip(historyInputsBefore),
+      everyElement(data.count),
     );
   }
   return {
