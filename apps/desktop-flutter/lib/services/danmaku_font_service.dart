@@ -99,6 +99,42 @@ class DanmakuFontService {
     return false;
   }
 
+  /// 同步列出受管目录内所有有效字体（按展示名升序），供 UI 首帧直接展示。
+  List<DanmakuFontEntry> listFontsSync() {
+    final dir = Directory(directoryPath);
+    if (!dir.existsSync()) return const [];
+    final entries = <DanmakuFontEntry>[];
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        final ext = p.extension(name).toLowerCase();
+        if (!kDanmakuFontExtensions.contains(ext)) continue;
+        try {
+          final stat = entity.statSync();
+          if (stat.size <= 0 || stat.size > maxBytes) continue;
+          entries.add(
+            DanmakuFontEntry(
+              key: name,
+              displayName: p.basenameWithoutExtension(name),
+              path: entity.path,
+              byteLength: stat.size,
+            ),
+          );
+        } catch (_) {
+          continue;
+        }
+      }
+    } catch (_) {
+      return const [];
+    }
+    entries.sort(
+      (a, b) =>
+          a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+    );
+    return List.unmodifiable(entries);
+  }
+
   /// 列出受管目录内所有有效字体（按展示名升序）。
   Future<List<DanmakuFontEntry>> listFonts() async {
     final dir = Directory(directoryPath);

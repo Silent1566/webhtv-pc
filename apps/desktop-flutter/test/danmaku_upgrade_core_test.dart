@@ -267,6 +267,7 @@ void main() {
 
       final list = await service.listFonts();
       expect(list.length, 1);
+      expect(service.listFontsSync(), list);
 
       // 加载走缓存，不重复注册
       final fam1 = await service.ensureLoaded(entry1.key);

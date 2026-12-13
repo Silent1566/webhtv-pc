@@ -3863,8 +3863,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 先开页签式弹层调显示参数、切本集弹幕源；返回下一步动作。
   Future<void> _openDanmakuQuickSettings() async {
     final resolved = widget.state.resolvedDanmakuSources;
-    final fonts = await widget.state.listDanmakuFonts();
-    if (!mounted) return;
+    final fonts = widget.state.listDanmakuFontsSync();
     _danmakuSheetGeneration = _mediaGeneration;
     final action = await showDanmakuSettingsSheet(
       context,

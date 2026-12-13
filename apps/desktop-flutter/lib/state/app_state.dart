@@ -4058,6 +4058,10 @@ class AppState extends ChangeNotifier
   String? get resolvedDanmakuFontFamily =>
       danmakuFonts.cachedFamilyFor(danmakuStyle.fontKey);
 
+  /// 同步列出已导入的弹幕外部字体（供播放器弹层首帧同步打开）。
+  List<DanmakuFontEntry> listDanmakuFontsSync() =>
+      danmakuFonts.listFontsSync();
+
   /// 列出已导入的弹幕外部字体。
   Future<List<DanmakuFontEntry>> listDanmakuFonts() =>
       danmakuFonts.listFonts();
