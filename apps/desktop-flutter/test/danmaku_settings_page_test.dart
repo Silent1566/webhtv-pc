@@ -168,14 +168,43 @@ void main() {
     FilePickerPlatform.instance = _FontPicker(font);
     addTearDown(() => FilePickerPlatform.instance = original);
     await openPage(tester, state);
+    Future<void> waitUntil(bool Function() predicate) async {
+      final deadline = Stopwatch()..start();
+      while (!predicate() && deadline.elapsed < const Duration(seconds: 5)) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
+    bool fontChipReady() {
+      final finder = find.widgetWithText(ChoiceChip, '系统默认');
+      if (finder.evaluate().isEmpty) return false;
+      return tester.widget<ChoiceChip>(finder).onSelected != null;
+    }
+
     await _tapSetting(tester, _setting('font-import'));
+    await waitUntil(
+      () => state.danmakuStyle.fontKey.isNotEmpty && fontChipReady(),
+    );
     final key = state.danmakuStyle.fontKey;
     expect(key, isNotEmpty);
+    await waitUntil(() => _setting('font-$key').evaluate().isNotEmpty);
     await _tapSetting(tester, find.text('系统默认'));
+    await waitUntil(() => state.danmakuStyle.fontKey.isEmpty);
     expect(state.danmakuStyle.fontKey, isEmpty);
     await _tapSetting(tester, _setting('font-$key'));
+    await waitUntil(() => state.danmakuStyle.fontKey == key);
     expect(state.danmakuStyle.fontKey, key);
     await _tapSetting(tester, _setting('font-delete-$key'));
+    await waitUntil(
+      () =>
+          state.danmakuStyle.fontKey.isEmpty &&
+          _setting('font-$key').evaluate().isEmpty &&
+          fontChipReady(),
+    );
     expect(state.danmakuStyle.fontKey, isEmpty);
     expect(_setting('font-$key'), findsNothing);
     expect(await tester.runAsync(state.listDanmakuFonts), isEmpty);

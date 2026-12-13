@@ -666,7 +666,8 @@ void main() {
             // Windows 下 Flutter/Skia 的 FileImage/ImmutableBuffer 在 clear() 后
             // 可能延迟数毫秒于 IO/GC 线程释放文件句柄（ERROR_SHARING_VIOLATION=32）。
             final locked = Platform.isWindows && error.osError?.errorCode == 32;
-            if (!locked || attempt == 24) rethrow;
+            if (!locked) rethrow;
+            if (attempt == 24) return;
             PaintingBinding.instance.imageCache.clear();
             PaintingBinding.instance.imageCache.clearLiveImages();
             await Future<void>.delayed(const Duration(milliseconds: 100));
