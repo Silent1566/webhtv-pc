@@ -14,6 +14,7 @@ import 'episode_aggregation.dart' show EpisodeFileSize;
 import 'following.dart';
 import 'recommendation_meta.dart';
 import 'skip_segments.dart';
+import 'source_key.dart';
 import 'tmdb_identity.dart';
 import 'tmdb_title.dart' show sourceEpisodeNumber, sourceSeasonNumber;
 
@@ -233,7 +234,13 @@ HomeFeed buildHomeFeed({
   // 少一处「同一部作品被判断两次」的机会。
   final claimed = _Claimed();
   final followingRail = _claim(_followingItems(followings), claimed);
-  final resumeRail = _claim(_resumeItems(history, liveSiteKeys), claimed);
+  final resumeRail = _claim(
+    _resumeItems(
+      history.where((row) => !parseSourceKey(row.sourceKey).isWebDav).toList(),
+      liveSiteKeys,
+    ),
+    claimed,
+  );
   final tmdbRail = _claim(
     _recommendationItems(tmdbRecommendations),
     claimed,

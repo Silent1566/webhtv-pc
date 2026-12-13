@@ -242,6 +242,49 @@ void main() {
       }
     });
 
+    testWidgets('滚动列表包含最近100条之外的历史', (tester) async {
+      const count = 401;
+      for (var id = 1; id <= count; id++) {
+        seedHistory(id: id, vodName: '历史记录$id', updatedAt: id);
+      }
+      expect(state.database!.allHistory(), hasLength(count));
+      expect(state.historyLibrary(), hasLength(count));
+      await pumpHistory(tester);
+
+      final grid = tester.widget<GridView>(
+        find.byKey(const ValueKey('history-grid')),
+      );
+      expect(grid.childrenDelegate.estimatedChildCount, count);
+
+      final gridFinder = find.byKey(const ValueKey('history-grid'));
+      final scrollable = find.descendant(
+        of: gridFinder,
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('history-row-1')),
+        600,
+        scrollable: scrollable,
+      );
+      expect(find.byKey(const ValueKey('history-row-1')), findsOneWidget);
+    });
+
+    testWidgets('搜索结果不截断在前100条匹配记录', (tester) async {
+      const count = 130;
+      for (var id = 1; id <= count; id++) {
+        seedHistory(id: id, vodName: '搜索记录$id', updatedAt: id);
+      }
+      await pumpHistory(tester);
+
+      await tester.enterText(find.byType(TextField), '搜索记录');
+      await tester.pumpAndSettle();
+
+      final grid = tester.widget<GridView>(
+        find.byKey(const ValueKey('history-grid')),
+      );
+      expect(grid.childrenDelegate.estimatedChildCount, count);
+    });
+
     testWidgets('每张卡片只渲染一次片名 Text', (tester) async {
       seedHistory(id: 1, vodName: '唯一片名');
       await pumpHistory(tester);
@@ -974,6 +1017,118 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.textContaining('已不在当前配置中'), findsOneWidget);
+    });
+
+    testWidgets('未匹配来源的云端历史只在全部来源只读显示，且不会被点击播放或误删', (tester) async {
+      const digest =
+          'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      const webDavSource = 'webdav|$digest';
+      await seedSite();
+      state.database!.upsertHistory(
+        siteKey: 'site-a',
+        vodId: 'remote-1',
+        vodName: '云端未匹配剧',
+        flag: '线路一',
+        episodeName: '第3集',
+        episodeId: digest,
+        positionMs: 40000,
+        durationMs: 120000,
+        updatedAt: 2000,
+        sourceKey: webDavSource,
+      );
+      seedHistory(id: 2, vodName: '本地剧集', updatedAt: 1000);
+
+      await pumpHistory(tester);
+      expect(find.text('本地剧集'), findsOneWidget);
+      expect(find.text('云端未匹配剧'), findsNothing);
+
+      await tester.runAsync(() => state.setHistoryScope('global'));
+      await pumpHistory(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('云端未匹配剧'), findsOneWidget);
+      expect(find.text('来源未知 · bbbbbbbb'), findsOneWidget);
+
+      final remoteRow = state.historyLibrary().firstWhere((r) => r.vodId == 'remote-1');
+      await tester.tap(find.byKey(ValueKey('history-row-${remoteRow.id}')));
+      await tester.pump();
+      expect(find.byType(DetailPage), findsNothing);
+      expect(find.textContaining('尚未匹配到本地播放源'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history-bulk-delete')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('history-select-all')));
+      await tester.pump();
+      expect(find.text('已选 1 条'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('history-cancel-select')));
+      await tester.pump();
+      await tester.enterText(find.byType(TextField), '本地剧集');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('history-clear-all')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('将只读保留'), findsOneWidget);
+      await tester.tap(find.text('清空'));
+      await tester.pumpAndSettle();
+
+      final remaining = state.database!.allHistory();
+      expect(remaining, hasLength(1));
+      expect(remaining.single.vodId, 'remote-1');
+      expect(find.byKey(const ValueKey('history-bulk-delete')), findsNothing);
+    });
+
+    testWidgets('全新未导入配置时，当前来源不显示未匹配云端历史，切到全部来源可见', (tester) async {
+      const digest =
+          'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+      state.database!.upsertHistory(
+        siteKey: 'site-a',
+        vodId: 'fresh-remote',
+        vodName: '新机云端剧',
+        flag: '线路一',
+        episodeName: '第1集',
+        episodeId: digest,
+        positionMs: 10000,
+        durationMs: 60000,
+        updatedAt: 3000,
+        sourceKey: 'webdav|$digest',
+      );
+      await pumpHistory(tester);
+      expect(find.text('新机云端剧'), findsNothing);
+      expect(find.text('查看全部来源'), findsOneWidget);
+
+      await tester.tap(find.text('查看全部来源'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await pumpHistory(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('新机云端剧'), findsOneWidget);
+    });
+
+    testWidgets('删除态删掉最后一条本地记录后自动退出删除态，不再滞留只读卡片', (tester) async {
+      const digest =
+          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+      await seedSite();
+      state.database!.upsertHistory(
+        siteKey: 'site-a',
+        vodId: 'ro-1',
+        vodName: '只读云端剧',
+        flag: '线路一',
+        episodeName: '第1集',
+        episodeId: digest,
+        positionMs: 10000,
+        durationMs: 60000,
+        updatedAt: 2000,
+        sourceKey: 'webdav|$digest',
+      );
+      seedHistory(id: 2, vodName: '最后一条本地剧', updatedAt: 1000);
+      await tester.runAsync(() => state.setHistoryScope('global'));
+      await pumpHistory(tester);
+
+      await tester.longPress(find.byKey(const ValueKey('history-row-2')));
+      await tester.pump();
+      expect(find.text('完成'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('history-row-2')));
+      await tester.pumpAndSettle();
+      expect(find.text('完成'), findsNothing);
+      expect(find.text('只读云端剧'), findsOneWidget);
     });
   });
 }

@@ -362,6 +362,10 @@ class _LayoutTestState extends _ShellTestState {
       : const [];
 
   @override
+  List<PlaybackHistory> historyLibrary({String? sourceKey}) =>
+      recentHistory(sourceKey: sourceKey);
+
+  @override
   Future<Vod?> historyVod(PlaybackHistory row) async => null;
 }
 

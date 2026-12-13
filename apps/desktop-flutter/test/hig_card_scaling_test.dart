@@ -107,6 +107,9 @@ class _State extends AppState {
       ),
   ];
   @override
+  List<PlaybackHistory> historyLibrary({String? sourceKey}) =>
+      recentHistory(sourceKey: sourceKey);
+  @override
   List<FavoriteEntry> favorites({String? kind}) => [
     for (var i = 0; i < 18; i++)
       FavoriteEntry(

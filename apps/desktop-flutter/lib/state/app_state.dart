@@ -2512,6 +2512,7 @@ class AppState extends ChangeNotifier
         databasePath: _database == null ? null : paths.databasePath,
         cacheDir: paths.cacheDir,
         sourceKey: historySourceFilter,
+        includeWebDav: historyScopeIsGlobal,
         now: now,
       );
 
@@ -5492,12 +5493,14 @@ class AppState extends ChangeNotifier
       // 服务暂不可用时，保留历史或匹配表中的身份。
     }
     if (item == null || !current()) return null;
-    rememberHistoryIdentity(
-      siteKey: row.siteKey,
-      vodId: row.vodId,
-      item: item,
-      sourceKey: row.sourceKey,
-    );
+    if (!isHistoryReadOnly(row)) {
+      rememberHistoryIdentity(
+        siteKey: row.siteKey,
+        vodId: row.vodId,
+        item: item,
+        sourceKey: row.sourceKey,
+      );
+    }
     return item;
   }
 
@@ -9191,7 +9194,7 @@ class AppState extends ChangeNotifier
     final poster = posterUrl.trim();
     if (database == null || poster.isEmpty || item.vodPic == poster) return;
     // 隐身模式不写历史，也不做历史回填。
-    if (incognito) return;
+    if (incognito || isHistoryReadOnly(item)) return;
     try {
       database.upsertHistory(
         siteKey: item.siteKey,
@@ -9238,7 +9241,12 @@ class AppState extends ChangeNotifier
     final database = _database;
     final identity = TmdbIdentity.of(item.mediaType, item.tmdbId);
     // 隐身模式不写历史（与 `updateHistoryPoster` 同一条闸门）。
-    if (database == null || identity == null || incognito) return;
+    if (database == null ||
+        identity == null ||
+        incognito ||
+        parseSourceKey(sourceKey).isWebDav) {
+      return;
+    }
     try {
       final changed = database.updateHistoryIdentity(
         siteKey: siteKey,
@@ -10040,7 +10048,7 @@ class AppState extends ChangeNotifier
   /// 落库）时什么都不做——下一次进度写入会带上剧名，海报由懒补图接上。
   void _applyPushMatch({required String vodId, required TmdbItem item}) {
     final row = findHistory(siteKey: pushSiteKey, vodId: vodId);
-    if (row == null) return;
+    if (row == null || isHistoryReadOnly(row)) return;
     final poster = (item.posterUrl ?? '').trim();
     try {
       _database?.upsertHistory(
@@ -10322,8 +10330,8 @@ class AppState extends ChangeNotifier
 
   /// 实时同步已把新记录落库（`design/01` §4.2）：刷新内存历史视图。
   ///
-  /// 历史页是每次 build 直接读 `recentHistory()` 的，因此这里只需要
-  /// 通知监听者重建；不通知的后果是「库里有了但页面上一直看不到」。
+  /// 历史页每次 build 从数据库读取完整历史集，因此这里只需要通知监听者
+  /// 重建；不通知的后果是「库里有了但页面上一直看不到」。
   @override
   void notifySyncedDataChanged() {
     notifyListeners();
@@ -10386,7 +10394,10 @@ class AppState extends ChangeNotifier
     final database = _database;
     if (database == null) return 0;
     try {
-      return database.historyCount(sourceKey: sourceKey ?? historySourceFilter);
+      return database.historyCount(
+        sourceKey: sourceKey ?? historySourceFilter,
+        includeWebDav: sourceKey != null || historyScopeIsGlobal,
+      );
     } catch (error) {
       log.warning('统计播放历史失败：$error', scope: 'history');
       return 0;
@@ -10418,8 +10429,49 @@ class AppState extends ChangeNotifier
     }
   }
 
+  /// 历史页的完整记录集，不使用首页/推荐用的 100 条采样上限。
+  List<PlaybackHistory> historyLibrary({String? sourceKey}) {
+    final database = _database;
+    if (database == null) return const [];
+    try {
+      return database.allHistory(
+        sourceKey: sourceKey ?? historySourceFilter,
+        includeWebDav: sourceKey != null || historyScopeIsGlobal,
+      );
+    } catch (error) {
+      log.warning('读取完整播放历史失败：$error', scope: 'history');
+      return const [];
+    }
+  }
+
+  /// 历史页的完整搜索结果，不使用 100 条上限。
+  List<PlaybackHistory> searchHistoryLibrary(
+    String keyword, {
+    String? sourceKey,
+  }) {
+    final database = _database;
+    if (database == null) return const [];
+    try {
+      return database.searchAllHistory(
+        keyword,
+        sourceKey: sourceKey ?? historySourceFilter,
+        includeWebDav: sourceKey != null || historyScopeIsGlobal,
+      );
+    } catch (error) {
+      log.warning('搜索完整播放历史失败：$error', scope: 'history');
+      return const [];
+    }
+  }
+
+  /// 未匹配的云端历史只读；再次同步完成来源绑定后恢复普通历史操作。
+  bool isHistoryReadOnly(PlaybackHistory record) =>
+      parseSourceKey(record.sourceKey).isWebDav;
   void deleteHistory(int id) {
-    _database?.deleteHistory(id);
+    final database = _database;
+    if (database == null) return;
+    final record = database.historyById(id);
+    if (record != null && isHistoryReadOnly(record)) return;
+    database.deleteHistory(id);
     notifyListeners();
   }
 
@@ -10429,28 +10481,46 @@ class AppState extends ChangeNotifier
   /// 全局历史模式下清全部。`clearAll` 供「清空全部」入口显式指定。
   void clearHistory({bool clearAll = false}) {
     final scope = clearAll ? '' : historySourceFilter;
-    _database?.clearHistory(sourceKey: scope);
+    final database = _database;
+    if (database == null) return;
+    final records = database.allHistory(sourceKey: scope);
+    database.clearHistory(
+      sourceKey: scope,
+      preserveSourceKeys: _unmappedWebDavSourceKeys(records),
+    );
     // 「清空历史」同时清季度进度，但**保留**匹配与绑定（`03` §6.5）。
     _database?.clearTmdbSeasonProgress();
     log.info('已清空播放历史（配置未受影响）', scope: 'history');
     notifyListeners();
   }
 
+  Set<String> _unmappedWebDavSourceKeys(List<PlaybackHistory> records) {
+    return {
+      for (final record in records)
+        if (parseSourceKey(record.sourceKey).isWebDav) record.sourceKey,
+    };
+  }
+
   // -------------------------------------------------------------------------
   // 历史同名聚合（读视图）
   // -------------------------------------------------------------------------
 
-  /// 历史页的**分组视图**：把 [recentHistory] / [searchHistory] 的结果按
+  /// 历史页的**分组视图**：把 [historyLibrary] / [searchHistoryLibrary] 的结果按
   /// [historyAggregation] 投影成一张卡一组。
   ///
   /// 关键约束（对应 `docs/phase5/design/05`）：
   /// - 聚合只是**读视图**：写入仍是一集一条记录，切回 `none` 立刻恢复原样；
   /// - 组内代表记录取 `updatedAt` 最新（安卓 §8.1）；
   /// - 搜索关键词命中组内**任一成员**即保留该组（否则「搜某集搜不到」）。
-  List<HistoryGroup> historyGroups({String keyword = ''}) {
-    final records = keyword.isEmpty ? recentHistory() : searchHistory(keyword);
+  List<HistoryGroup> historyGroups({
+    String keyword = '',
+    List<PlaybackHistory>? records,
+  }) {
+    final entries =
+        records ??
+        (keyword.isEmpty ? historyLibrary() : searchHistoryLibrary(keyword));
     return groupHistory([
-      for (final record in records) _historyGroupInputOf(record),
+      for (final record in entries) _historyGroupInputOf(record),
     ], mode: historyAggregation);
   }
 
@@ -10488,6 +10558,10 @@ class AppState extends ChangeNotifier
     final key = sourceKey.trim();
     if (key.isEmpty) return null;
     if (key == activeSourceKey) return null;
+    final source = parseSourceKey(key);
+    if (source.isWebDav) {
+      return '来源未知 · ${source.webDavDigest.substring(0, 8)}';
+    }
     final record = _database?.configBySourceKey(key);
     if (record != null) {
       final name = record.name.trim();

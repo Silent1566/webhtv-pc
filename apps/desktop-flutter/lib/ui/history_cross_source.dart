@@ -62,6 +62,10 @@ Future<void> openHistoryFromOtherSource(
 }) async {
   // 用户设定：点历史是进详情还是直接播。原来源与当前源**同一套语义**。
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+  if (state.isHistoryReadOnly(item)) {
+    _toast(context, '云端历史尚未匹配到本地播放源；导入对应源后才能查看详情或续播。');
+    return;
+  }
   final wantsPlay =
       wantsPlayOverride ??
       (state.historyClickAction == UiHistoryClickAction.play);

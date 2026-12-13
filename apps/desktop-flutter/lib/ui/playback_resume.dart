@@ -159,6 +159,10 @@ Future<void> resumeHistoryEntry(
   Duration linesTimeout = folderLinesPrefetchTimeout,
 }) async {
   if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+  if (state.isHistoryReadOnly(item)) {
+    showToast('云端历史尚未匹配到本地播放源；导入对应源后才能查看详情或续播。');
+    return;
+  }
   final episodeTarget = restoreHistoryPlaybackTarget(item.episodeId);
   // 查**合并后**的站点集合：本地爬虫源只在那里（见 AppState.siteInActiveSource）。
   final site = state.siteInActiveSource(item.siteKey);
