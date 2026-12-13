@@ -84,6 +84,8 @@ import '../services/calendar_discovery_service.dart';
 import '../services/tmdb_calendar_client.dart';
 import '../services/doh_resolver.dart';
 import '../services/following_progress_service.dart';
+import '../core/home_recommendation_signal.dart';
+import '../services/home_recommendation_signal_store.dart';
 import '../services/following_service.dart';
 import '../services/following_air_time_service.dart';
 import '../services/notification_service.dart';
@@ -1197,8 +1199,10 @@ class AppState extends ChangeNotifier
   int _resolvedImageRouteVersion = -1;
 
   /// 图片失败回报的时间窗（自动线路的失败切换防抖）。
-  final Map<String, List<DateTime>> _imageRouteFailures = {};
+  final Map<String, Map<String, DateTime>> _imageRouteFailures = {};
   DateTime? _lastAutoProbeAt;
+  Future<String>? _autoRouteProbeFuture;
+  TmdbCancellationToken? _autoRouteProbeCancellation;
 
   /// 仅供测试：断言 TMDB 服务确实拿到了磁盘缓存（目录指向 [paths] 的缓存根）。
   @visibleForTesting
@@ -1274,28 +1278,71 @@ class AppState extends ChangeNotifier
   ///
   /// 只测图片：API 的延迟来自真实请求（成功即记账、失败进冷却），单独探一次
   /// 还要凭据，意义不大。返回一句人话给设置页。
-  Future<String> refreshTmdbAutoRoutes() async {
-    if (!_tmdbConfigStore.loaded) return 'TMDB 设置尚未加载';
-    if (!tmdbIsAutoRoute(tmdbUserConfig.imageBase)) return '当前不是自动线路';
-    for (final route in tmdbImageAutoCandidates) {
-      final probe = await _tmdbService.probeImageRoute(route);
-      if (probe.ok) {
-        _tmdbRoutes.success(TmdbRouteKind.image, route, probe.elapsed);
-      } else {
-        _tmdbRoutes.failure(TmdbRouteKind.image, route);
+  Future<String> refreshTmdbAutoRoutes() {
+    if (_disposed || !_tmdbConfigStore.loaded) {
+      return Future.value('TMDB 设置尚未加载');
+    }
+    final configured = tmdbUserConfig;
+    if (!tmdbIsAutoRoute(configured.imageBase)) {
+      return Future.value('当前不是自动线路');
+    }
+    final pending = _autoRouteProbeFuture;
+    if (pending != null) return pending;
+    final cancel = TmdbCancellationToken();
+    _autoRouteProbeCancellation = cancel;
+    _lastAutoProbeAt = DateTime.now();
+    return _autoRouteProbeFuture = _probeTmdbAutoRoutes(configured, cancel);
+  }
+
+  Future<String> _probeTmdbAutoRoutes(
+    TmdbConfig configured,
+    TmdbCancellationToken cancel,
+  ) async {
+    final configEpoch = _configMutationEpoch;
+    final activeRecordId = _activeRecord?.id;
+    bool current() =>
+        !_disposed &&
+        !cancel.isCancelled &&
+        configEpoch == _configMutationEpoch &&
+        activeRecordId == _activeRecord?.id &&
+        identical(_autoRouteProbeCancellation, cancel) &&
+        identical(tmdbUserConfig, configured);
+    try {
+      for (final route in tmdbImageAutoCandidates) {
+        final probe = await _tmdbService.probeImageRoute(route, cancel: cancel);
+        if (!current()) return '当前不是自动线路';
+        if (probe.ok) {
+          _tmdbRoutes.success(TmdbRouteKind.image, route, probe.elapsed);
+          _imageRouteFailures.remove(route);
+        } else if (!_tmdbRoutes.isCooling(TmdbRouteKind.image, route)) {
+          _tmdbRoutes.failure(TmdbRouteKind.image, route);
+        }
+      }
+      _notifyIfAlive();
+      final best = _tmdbRoutes.preferred(
+        TmdbRouteKind.image,
+        tmdbImageAutoCandidates,
+      );
+      final latency = _tmdbRoutes.latencyOf(TmdbRouteKind.image, best);
+      final host = Uri.tryParse(best)?.host ?? best;
+      final ms = latency == null ? '未测到' : '${latency.inMilliseconds} ms';
+      log.info('TMDB 图片自动线路：$host（$ms）', scope: 'tmdb');
+      return '自动线路已测速：$host · $ms';
+    } finally {
+      if (identical(_autoRouteProbeCancellation, cancel)) {
+        _autoRouteProbeFuture = null;
+        _autoRouteProbeCancellation = null;
       }
     }
-    _lastAutoProbeAt = DateTime.now();
-    _notifyIfAlive();
-    final best = _tmdbRoutes.preferred(
-      TmdbRouteKind.image,
-      tmdbImageAutoCandidates,
-    );
-    final latency = _tmdbRoutes.latencyOf(TmdbRouteKind.image, best);
-    final host = Uri.tryParse(best)?.host ?? best;
-    final ms = latency == null ? '未测到' : '${latency.inMilliseconds} ms';
-    log.info('TMDB 图片自动线路：$host（$ms）', scope: 'tmdb');
-    return '自动线路已测速：$host · $ms';
+  }
+
+  void _resetTmdbAutoRoutes() {
+    _autoRouteProbeCancellation?.cancel();
+    _autoRouteProbeCancellation = null;
+    _autoRouteProbeFuture = null;
+    _lastAutoProbeAt = null;
+    _imageRouteFailures.clear();
+    _tmdbRoutes.clear();
   }
 
   /// 图片加载失败的回报入口（自动线路的失败切换）。
@@ -1303,16 +1350,18 @@ class AppState extends ChangeNotifier
   /// 单张坏图（被删掉的海报、404）不代表线路坏，因此要求 **60 秒内同一线路
   /// 连续两张**失败才切换；切换后异步重测一次，让排序反映真实延迟。
   void reportTmdbImageFailure(String url) {
-    if (!_tmdbConfigStore.loaded) return;
+    if (_disposed || !_tmdbConfigStore.loaded) return;
     if (!tmdbIsAutoRoute(tmdbUserConfig.imageBase)) return;
     final route = tmdbImageRouteOfUrl(url, tmdbImageAutoCandidates);
     if (route == null) return;
+    if (_tmdbRoutes.isCooling(TmdbRouteKind.image, route)) return;
     final now = DateTime.now();
-    final failures = _imageRouteFailures.putIfAbsent(route, () => <DateTime>[]);
-    failures.add(now);
+    final failures = _imageRouteFailures.putIfAbsent(route, () => {});
     failures.removeWhere(
-      (at) => now.difference(at) > const Duration(seconds: 60),
+      (_, at) => now.difference(at) > const Duration(seconds: 60),
     );
+    if (failures.containsKey(url)) return;
+    failures[url] = now;
     if (failures.length < 2) return;
     failures.clear();
     _tmdbRoutes.failure(TmdbRouteKind.image, route);
@@ -1325,6 +1374,7 @@ class AppState extends ChangeNotifier
   }
 
   void _beginCurrentTmdbCredentialScope() {
+    _resetTmdbAutoRoutes();
     final record = _activeRecord;
     _tmdbSubscription.beginScope(
       record?.id ?? 0,
@@ -1338,6 +1388,7 @@ class AppState extends ChangeNotifier
     int configId,
     String sourceKey,
   ) {
+    _resetTmdbAutoRoutes();
     final epoch = _tmdbSubscription.beginScope(configId, sourceKey);
     final accepted = _tmdbSubscription.accept(
       imported.tmdbApiKeyCandidate,
@@ -2396,6 +2447,60 @@ class AppState extends ChangeNotifier
   ///
   /// 惰性创建、随 `AppState` 一起销毁：它是**应用会话**的资源，不是某个
   /// `HomePage` 页面的。页面销毁只解除订阅，在途任务照常收尾。
+  HomeRecommendationSignalStore? _homeRecommendationSignals;
+  /// 仅读取已加载到内存的交互来源信号，绝不在 build/project 路径触发同步文件 I/O。
+  List<HomeInteractionSignal> get cachedHomeRecommendationSignals =>
+      _homeRecommendationSignals?.signals ?? const [];
+  HomeRecommendationSignalStore get homeRecommendationSignals =>
+      _homeRecommendationSignals ??= HomeRecommendationSignalStore(
+        file: File('${paths.dataDir}/home-recommendation-signals.json'),
+        clock: heroSessionClock,
+      );
+
+  /// 记录用户从推荐位/轨道点击查看详情的来源（隐身模式不落盘）。
+  void recordHomeRecommendationDetailOpen({
+    required HomeRecommendationOrigin origin,
+    required String title,
+    String? workKey,
+    int tmdbId = 0,
+    String mediaType = '',
+    List<String> genres = const [],
+    List<String> countries = const [],
+  }) {
+    if (incognito) return;
+    homeRecommendationSignals.recordDetailOpen(
+      origin: origin,
+      title: title,
+      workKey: workKey,
+      tmdbId: tmdbId,
+      mediaType: mediaType,
+      genres: genres,
+      countries: countries,
+    );
+  }
+
+  /// 记录用户从推荐位/轨道直接起播的来源（隐身模式不落盘）。
+  void recordHomeRecommendationPlay({
+    required HomeRecommendationOrigin origin,
+    required String title,
+    String? workKey,
+    int tmdbId = 0,
+    String mediaType = '',
+    List<String> genres = const [],
+    List<String> countries = const [],
+  }) {
+    if (incognito) return;
+    homeRecommendationSignals.recordPlay(
+      origin: origin,
+      title: title,
+      workKey: workKey,
+      tmdbId: tmdbId,
+      mediaType: mediaType,
+      genres: genres,
+      countries: countries,
+    );
+  }
+
   HomeHeroSession? _homeHeroSession;
   HomeHeroSession get homeHeroSession =>
       _homeHeroSession ??= HomeHeroSession(this, clock: heroSessionClock);
@@ -5538,6 +5643,7 @@ class AppState extends ChangeNotifier
 
   /// 切换配置后重建 TMDB 服务，使 `config_id` 隔离生效（`02` §14 Q2）。
   void _resetTmdbServices() {
+    _resetTmdbAutoRoutes();
     _tmdbIdentityService = null;
     _tmdbSeasonService = null;
     _tmdbEnrichmentService = null;
@@ -5549,6 +5655,7 @@ class AppState extends ChangeNotifier
 
   /// 保存 TMDB 设置（修改即生效；原子写，`03` §5.5）。
   Future<bool> saveTmdbConfig(TmdbConfig config) async {
+    _resetTmdbAutoRoutes();
     final safeConfig = config.userSettings;
     final saved = await _tmdbConfigStore.save(safeConfig);
     if (saved) {
@@ -9609,6 +9716,31 @@ class AppState extends ChangeNotifier
         flag: flag,
         episodeId: episodeId,
       );
+      // 播放归因：若此次起播源自首页个性推荐（如 AI / TMDB / 豆瓣），
+      // 自动将之前的「查看详情」升级记录为高权重的「点击播放」信号。
+      if (_homeRecommendationSignals != null) {
+        final identity = TmdbIdentity.from(mediaType, tmdbId);
+        final detail = identity == null ? null : _tmdbService.cachedDetail(identity);
+        final genres = <String>[
+          if (detail != null) ...extractTmdbDetailGenres(detail),
+          if (vod.extra['type_name'] is String)
+            ...normalizeGenreTags(vod.extra['type_name'] as String),
+          if (vod.extra['vod_class'] is String)
+            ...normalizeGenreTags(vod.extra['vod_class'] as String),
+        ];
+        final countries = <String>[
+          if (detail != null) ...extractTmdbDetailCountries(detail),
+          if ((vod.vodArea ?? '').trim().isNotEmpty)
+            normalizeOriginCountry(vod.vodArea!),
+        ].where((c) => c.isNotEmpty).toList();
+        _homeRecommendationSignals!.attributePlaybackStart(
+          title: vod.vodName,
+          tmdbId: tmdbId,
+          mediaType: mediaType,
+          genres: genres,
+          countries: countries,
+        );
+      }
       if (!_disposed) progressRevision.value++;
       // 崩溃恢复上下文（P2-8）：与历史同源，但只存标识与进度。
       _recordRecoveryPlayback(
@@ -13700,6 +13832,7 @@ class AppState extends ChangeNotifier
     cancelNavigationPlayback(null, 'state_disposed');
     _cancelSearchWork();
     _disposed = true;
+    _resetTmdbAutoRoutes();
     for (final entry in _backgroundYields.entries) {
       entry.key.cancel();
       entry.value.complete();
@@ -13721,6 +13854,8 @@ class AppState extends ChangeNotifier
     _epgService?.close();
     _homeHeroSession?.dispose();
     _homeHeroSession = null;
+    _homeRecommendationSignals?.dispose();
+    _homeRecommendationSignals = null;
     _recommendationDependencies?.close();
     _detailRatingService?.close();
     _externalMetaService?.close();

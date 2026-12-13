@@ -161,7 +161,20 @@ class HomeHeroStartupCache {
     return reading.catchError((Object _) => <CachedHomeHero>[]);
   }
 
-  Future<void> save(String scope, Iterable<HomeHeroStartupCandidate> entries) {
+  /// Retains at most one active image set without adding it to the next-start index.
+  Future<void> save(
+    String scope,
+    Iterable<HomeHeroStartupCandidate> entries, {
+    Iterable<String> retainedImagePaths = const [],
+  }) {
+    final retainedFiles = retainedImagePaths
+        .where((path) =>
+            p.normalize(p.dirname(path)) == p.normalize(_directory.path) &&
+            _imagePattern.hasMatch(p.basename(path)))
+        .map(p.basename)
+        .toSet()
+        .take(_maxEntries)
+        .toSet();
     final generation = ++_writer.generation;
     return _enqueue(() async {
       if (generation != _writer.generation || !_validScope(scope)) return;
@@ -204,18 +217,24 @@ class HomeHeroStartupCache {
           scope,
           prepared,
           serial,
+          retainedFiles,
         );
       } on Object {
         await _pruneCacheImages(
           _directory.path,
           _maxEntries,
           _maxIndexBytes,
+          retainedFiles,
         );
       }
     });
   }
 
-  void _commit(String scope, List<_TransferredImage> images) {
+  void _commit(
+    String scope,
+    List<_TransferredImage> images,
+    Set<String> retainedFiles,
+  ) {
     try {
       final scopeHash = _hash(utf8.encode(scope));
       final prepared = <(Uint8List, Map<String, Object>)>[];
@@ -262,10 +281,13 @@ class HomeHeroStartupCache {
         _replace(item.$2['file']! as String, item.$1);
       }
       _replace('index.json', index);
-      _prune(prepared.map((item) => item.$2['file']! as String).toSet());
+      _prune({
+        ...retainedFiles,
+        ...prepared.map((item) => item.$2['file']! as String),
+      });
     } on Object {
       // The old index remains until rename; failed refreshes prune only orphans.
-      _pruneFromIndex();
+      _pruneFromIndex(retainedFiles);
     }
   }
 
@@ -423,7 +445,7 @@ class HomeHeroStartupCache {
     }
   }
 
-  void _pruneFromIndex() {
+  void _pruneFromIndex([Set<String> retainedFiles = const {}]) {
     try {
       if (!_safeDirectory(create: false)) return;
       final bytes = _readBounded(
@@ -431,12 +453,13 @@ class HomeHeroStartupCache {
         _maxIndexBytes,
       );
       if (bytes == null) {
-        _prune({});
+        _prune(retainedFiles);
         return;
       }
       final raw = jsonDecode(utf8.decode(bytes));
       if (raw is! Map || raw['entries'] is! List) return;
       _prune({
+        ...retainedFiles,
         for (final item in (raw['entries'] as List).take(_maxEntries))
           if (item is Map &&
               item['file'] is String &&
@@ -646,10 +669,11 @@ Future<void> _commitCacheImages(
   String scope,
   List<_TransferredImage> images,
   int serial,
+  Set<String> retainedFiles,
 ) => Isolate.run(() {
   final cache = _cacheAtPath(path, maxEntries, maxIndexBytes);
   cache._writer.serial = serial;
-  cache._commit(scope, images);
+  cache._commit(scope, images, retainedFiles);
 });
 
 Future<void> _clearCacheImages(
@@ -662,8 +686,9 @@ Future<void> _pruneCacheImages(
   String path,
   int maxEntries,
   int maxIndexBytes,
+  Set<String> retainedFiles,
 ) => Isolate.run(
-  () => _cacheAtPath(path, maxEntries, maxIndexBytes)._pruneFromIndex(),
+  () => _cacheAtPath(path, maxEntries, maxIndexBytes)._pruneFromIndex(retainedFiles),
 );
 
 Future<List<CachedHomeHero>> _readCacheInBackground(

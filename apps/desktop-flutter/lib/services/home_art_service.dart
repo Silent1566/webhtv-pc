@@ -45,6 +45,9 @@ import 'storage.dart';
 class HomeMeta {
   const HomeMeta({
     this.title = '',
+    this.episodeLabel = '',
+    this.episodeSourceName = '',
+    this.episodeIdentity,
     this.poster,
     this.backdrop,
     this.backdrops = const [],
@@ -58,6 +61,11 @@ class HomeMeta {
   /// 首页 hero 与卡片跟着用它，两边才不会出现「首页叫原始名、详情页叫刮削名」。
   /// 空串表示没有，页面保留站点原名。
   final String title;
+
+  /// 首页续播的 TMDB 刮削集名；空串表示沿用来源集名。
+  final String episodeLabel;
+  final String episodeSourceName;
+  final TmdbIdentity? episodeIdentity;
 
   final String? poster;
   final String? backdrop;
@@ -79,6 +87,11 @@ typedef HomeArtLoader = Future<Map<String, Object?>> Function(
   TmdbIdentity identity,
 );
 
+typedef HomeEpisodeLoader = Future<List<TmdbEpisode>> Function(
+  TmdbItem item,
+  int seasonNumber,
+);
+
 class _HomeMetaEntry {
   const _HomeMetaEntry({
     required this.key,
@@ -95,6 +108,8 @@ class _HomeMetaEntry {
     this.source,
     this.siteName = '',
     this.pinned,
+    this.episodeName = '',
+    this.resolveEpisodeTitle = false,
   });
 
   final String key;
@@ -111,19 +126,26 @@ class _HomeMetaEntry {
   final Future<Vod?> Function()? source;
   final String siteName;
   final MetaIdentity? pinned;
+  final String episodeName;
+  final bool resolveEpisodeTitle;
 }
 
 /// 首页取图服务。
 class HomeMetaService {
-  HomeMetaService({required TmdbService tmdb, HomeArtLoader? loader})
-    : _tmdb = tmdb,
-      _load =
-          loader ??
-          // 首页只要图，相关推荐那一坨不追加：同一个缓存键下少掉一大段响应体。
-          ((identity) => tmdb.detail(_itemOf(identity), includeRelated: false));
+  HomeMetaService({
+    required TmdbService tmdb,
+    HomeArtLoader? loader,
+    HomeEpisodeLoader? episodeLoader,
+  }) : _tmdb = tmdb,
+       _load =
+           loader ??
+           ((identity) =>
+               tmdb.detail(_itemOf(identity), includeRelated: false)),
+       _loadEpisodes = episodeLoader ?? tmdb.seasonEpisodes;
 
   final TmdbService _tmdb;
   final HomeArtLoader _load;
+  final HomeEpisodeLoader _loadEpisodes;
 
   /// 只对**已知 TMDB 身份**的条目取图；返回 key → [HomeMeta]。
   ///
@@ -232,6 +254,7 @@ class HomeMetaService {
     ExternalMetaService? external,
     MetaIdentity? Function(PlaybackHistory)? pinned,
     bool revalidateKnownIdentity = false,
+    Set<String> scrapedEpisodeHistoryKeys = const {},
     bool Function()? isCurrent,
     int concurrency = 2,
     Duration timeout = const Duration(seconds: 8),
@@ -248,6 +271,10 @@ class HomeMetaService {
             poster: row.vodPic,
             year: row.vodYear,
             mediaType: TmdbMediaType.parse(row.mediaType),
+            episodeName: row.episodeName,
+            resolveEpisodeTitle: scrapedEpisodeHistoryKeys.contains(
+              homeHistoryKey(row),
+            ),
             item: !revalidateKnownIdentity && row.hasTmdbIdentity
                 ? TmdbItem(
                     tmdbId: row.tmdbId,
@@ -288,7 +315,9 @@ class HomeMetaService {
             vodId: entry.key,
             title: entry.item.title,
             poster: entry.item.posterUrl,
-            year: firstYear(entry.item.subtitle) > 0 ? firstYear(entry.item.subtitle).toString() : '',
+            year: firstYear(entry.item.subtitle) > 0
+                ? firstYear(entry.item.subtitle).toString()
+                : '',
             overview: entry.item.overview ?? '',
             mediaType: entry.item.mediaType,
             item: entry.item,
@@ -312,7 +341,8 @@ class HomeMetaService {
     int concurrency = 2,
     Duration timeout = const Duration(seconds: 8),
   }) async {
-    final rows = {for (final entry in entries) entry.key: entry}.values.toList();
+    final rows = {for (final entry in entries) entry.key: entry}.values
+        .toList();
     if (rows.isEmpty) return const {};
     const fields = {
       // 标题也参与：首页 hero 与卡片要显示**刮削名**，与详情页头部同一条规则；
@@ -360,6 +390,7 @@ class HomeMetaService {
                   );
         });
     final details = <TmdbIdentity, Future<Map<String, Object?>>>{};
+    final seasons = <(TmdbIdentity, int), Future<List<TmdbEpisode>>>{};
     final matches = <String, Future<TmdbItem?>>{};
     final sources = <String, Future<Vod?>>{};
     final result = <String, HomeMeta>{};
@@ -384,11 +415,12 @@ class HomeMetaService {
             if (loaded == null) return vod;
             // 部分详情只补简介/线路，不能抹掉历史中已有的来源海报和年份。
             return Vod.fromJson({
-              ...vod.toJson(),
-              ...loaded.toJson(),
-              'vod_pic': _nonEmpty(loaded.vodPic) ?? vod.vodPic,
-              'vod_year': _nonEmpty(loaded.vodYear) ?? vod.vodYear,
-            }) ?? vod;
+                  ...vod.toJson(),
+                  ...loaded.toJson(),
+                  'vod_pic': _nonEmpty(loaded.vodPic) ?? vod.vodPic,
+                  'vod_year': _nonEmpty(loaded.vodYear) ?? vod.vodYear,
+                }) ??
+                vod;
           } catch (_) {
             // 站点被删除或离线时仍可按追剧标题匹配外部元数据。
             return vod;
@@ -402,6 +434,7 @@ class HomeMetaService {
         if (stopped()) return;
         TmdbDetailData? tmdb;
         TmdbIdentity? identity;
+        TmdbItem? matchedItem;
         // 持久化匹配命中会先于匹配器的站点闸门返回；禁用站点只能在这里拦。
         // 推荐/无站点条目没有 siteKey：站点白名单只该拦真实站点，不能把空 key
         // 判成「未在启用站点里」，否则配了白名单的用户会一次性失去全部推荐元数据。
@@ -417,6 +450,7 @@ class HomeMetaService {
               () async => row.item ?? await row.match(),
             );
             if (stopped()) return;
+            matchedItem = item;
             identity = item?.identity;
             if (identity != null) {
               final detail = await details.putIfAbsent(
@@ -435,6 +469,32 @@ class HomeMetaService {
           }
         }
         if (stopped()) return;
+        var episodeLabel = '';
+        if (row.resolveEpisodeTitle &&
+            matchedItem?.mediaType == TmdbMediaType.tv &&
+            identity != null) {
+          final seasonNumber = sourceSeasonNumber(row.episodeName);
+          final episodeNumber = sourceEpisodeNumber(row.episodeName);
+          if (seasonNumber >= 0 && episodeNumber > 0) {
+            try {
+              final episodes = await seasons.putIfAbsent((
+                identity,
+                seasonNumber,
+              ), () => _loadEpisodes(matchedItem!, seasonNumber));
+              if (stopped()) return;
+              final episode = episodes
+                  .where((candidate) => candidate.number == episodeNumber)
+                  .firstOrNull;
+              final title = episode?.title.trim() ?? '';
+              if (title.isNotEmpty &&
+                  !_isEpisodePlaceholder(title, episodeNumber)) {
+                episodeLabel = '第$episodeNumber集 · $title';
+              }
+            } catch (_) {
+              // 集元数据失败只保留来源集名，不影响首页其余字段。
+            }
+          }
+        }
         MetaFieldSnapshots? snapshots;
         if (usesExternal) {
           final mediaType = identity?.mediaType ?? row.mediaType;
@@ -515,7 +575,9 @@ class HomeMetaService {
           );
         }
         // 详情模型/站源已按背景字段规则提供海报兜底；不能再用宽高猜测将它排除。
-        final backdrop = data.backdropUrls.where((url) => url.trim().isNotEmpty).firstOrNull;
+        final backdrop = data.backdropUrls
+            .where((url) => url.trim().isNotEmpty)
+            .firstOrNull;
         result[row.key] = HomeMeta(
           title: _nonEmpty(data.title) ?? '',
           poster: _nonEmpty(data.posterUrl),
@@ -525,6 +587,9 @@ class HomeMetaService {
           genres: data.genres.take(3).toList(),
           year: _yearOf({'release_date': data.releaseDate}),
           rating: data.rating,
+          episodeLabel: episodeLabel,
+          episodeSourceName: row.episodeName,
+          episodeIdentity: episodeLabel.isEmpty ? null : identity,
         );
       }
     }
@@ -541,6 +606,15 @@ class HomeMetaService {
     );
     return Map.of(result);
   }
+
+  bool _isEpisodePlaceholder(String title, int episodeNumber) => RegExp(
+    r'^(?:(?:episode|ep|e)\s*0*' +
+        episodeNumber.toString() +
+        r'|第\s*0*' +
+        episodeNumber.toString() +
+        r'\s*集)$',
+    caseSensitive: false,
+  ).hasMatch(title);
 
   /// 拼地址口径与 `TmdbDetailData.fromDetail` 一致：背景走 `backdropBase`、
   /// 海报走 `imageBase`，各自取排序后的第一张。

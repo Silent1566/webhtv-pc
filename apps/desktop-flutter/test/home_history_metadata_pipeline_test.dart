@@ -12,6 +12,7 @@ import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
+import 'package:webhtv_pc/core/tmdb_media.dart';
 import 'package:webhtv_pc/services/douban_recommendation_service.dart';
 import 'package:webhtv_pc/services/external_meta_service.dart';
 import 'package:webhtv_pc/services/home_art_service.dart';
@@ -29,7 +30,11 @@ const posterOnly = <String, Object?>{
   'images': {
     'backdrops': [],
     'posters': [
-      {'file_path': '/hhZx0mcYpKsWaz3r3FWT6octsXt.jpg', 'width': 1696, 'height': 2528},
+      {
+        'file_path': '/hhZx0mcYpKsWaz3r3FWT6octsXt.jpg',
+        'width': 1696,
+        'height': 2528,
+      },
     ],
   },
   'overview': 'TMDB简介',
@@ -39,23 +44,24 @@ const posterOnly = <String, Object?>{
   ],
 };
 
-PlaybackHistory row({String mediaType = 'tv'}) => PlaybackHistory(
-  id: 1,
-  sourceKey: 'original-source',
-  siteKey: 'original-site',
-  vodId: 'atvp_detail:132095',
-  vodName: '女友的妹妹：充满诱惑的三角关系',
-  vodPic: 'https://resource.example/poster.jpg',
-  vodYear: '2024',
-  flag: 'quark',
-  episodeName: '第1集',
-  episodeId: 'original-entry',
-  positionMs: 60000,
-  durationMs: 780000,
-  updatedAt: 123,
-  tmdbId: 336223,
-  mediaType: mediaType,
-);
+PlaybackHistory row({String mediaType = 'tv', String episodeName = '第1集'}) =>
+    PlaybackHistory(
+      id: 1,
+      sourceKey: 'original-source',
+      siteKey: 'original-site',
+      vodId: 'atvp_detail:132095',
+      vodName: '女友的妹妹：充满诱惑的三角关系',
+      vodPic: 'https://resource.example/poster.jpg',
+      vodYear: '2024',
+      flag: 'quark',
+      episodeName: episodeName,
+      episodeId: 'original-entry',
+      positionMs: 60000,
+      durationMs: 780000,
+      updatedAt: 123,
+      tmdbId: 336223,
+      mediaType: mediaType,
+    );
 
 MetaPipeline only(List<MetaSourceKind> order) {
   var result = MetaPipeline.defaults;
@@ -138,7 +144,8 @@ void main() {
     final resolved = await service.resolveHistory(
       [history],
       pipeline: only([MetaSourceKind.tmdb]),
-      match: (_) async => throw StateError('known identity must not search again'),
+      match: (_) async =>
+          throw StateError('known identity must not search again'),
     );
     const expected = '$imageBase/hhZx0mcYpKsWaz3r3FWT6octsXt.jpg';
     expect(resolved[homeHistoryKey(history)]!.backdrop, expected);
@@ -158,11 +165,15 @@ void main() {
   test('资源源排在TMDB前时背景、海报、标题及年份都来自资源源', () async {
     final history = row();
     var sourceCalls = 0;
-    final service = HomeMetaService(tmdb: metadata(), loader: (_) async => posterOnly);
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (_) async => posterOnly,
+    );
     final resolved = await service.resolveHistory(
       [history],
       pipeline: only([MetaSourceKind.source, MetaSourceKind.tmdb]),
-      match: (_) async => throw StateError('known identity must not search again'),
+      match: (_) async =>
+          throw StateError('known identity must not search again'),
       source: (entry) async {
         expect(entry.sourceKey, 'original-source');
         sourceCalls++;
@@ -185,6 +196,154 @@ void main() {
     expect(art.year, '2025');
   });
 
+  test('首页续播在TMDB匹配后显示规范集号和刮削集标题', () async {
+    final history = row(episodeName: 'S01E01.2024.2160p.IQ.WEB-DL.H265');
+    final item = TmdbItem(
+      tmdbId: 336223,
+      mediaType: TmdbMediaType.tv,
+      title: history.vodName,
+    );
+    final requests = <String>[];
+    final tmdb = TmdbService(
+      config: () => const TmdbConfig(apiKey: 'fixture'),
+      client: MockClient((request) async {
+        requests.add(request.url.path);
+        if (request.url.path.endsWith('/tv/336223/season/1')) {
+          return http.Response(
+            jsonEncode({
+              'id': 456,
+              'season_number': 1,
+              'episodes': [
+                {'id': 99001, 'episode_number': 1, 'name': '归来的声音'},
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path.endsWith('/tv/336223')) {
+          return http.Response(
+            jsonEncode(posterOnly),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(tmdb.close);
+    final service = HomeMetaService(tmdb: tmdb);
+    final resolved = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async => item,
+      scrapedEpisodeHistoryKeys: {homeHistoryKey(history)},
+    );
+    expect(
+      requests.where((path) => path.endsWith('/tv/336223/season/1')),
+      hasLength(1),
+    );
+    expect(resolved[homeHistoryKey(history)]!.episodeLabel, '第1集 · 归来的声音');
+  });
+
+  test('匹配失败或季度不明确时不加载刮削集名', () async {
+    var seasonRequests = 0;
+    final unmatched = row(episodeName: 'S01E01 source-original-label');
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (_) async => posterOnly,
+      episodeLoader: (_, _) async {
+        seasonRequests++;
+        return const [TmdbEpisode(number: 1, title: '不应出现')];
+      },
+    );
+    final noMatch = await service.resolveHistory(
+      [unmatched],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async => null,
+      scrapedEpisodeHistoryKeys: {homeHistoryKey(unmatched)},
+    );
+    expect(noMatch[homeHistoryKey(unmatched)]!.episodeLabel, isEmpty);
+    final unknownSeason = row(episodeName: '第1集 source-original-label');
+    final unknown = await service.resolveHistory(
+      [unknownSeason],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async => TmdbItem(
+        tmdbId: 336223,
+        mediaType: TmdbMediaType.tv,
+        title: unknownSeason.vodName,
+      ),
+      scrapedEpisodeHistoryKeys: {homeHistoryKey(unknownSeason)},
+    );
+    expect(unknown[homeHistoryKey(unknownSeason)]!.episodeLabel, isEmpty);
+    expect(seasonRequests, 0);
+  });
+
+  test('TMDB未提供可读集标题时不生成误导标签', () async {
+    final history = row(episodeName: 'S01E01 source-label');
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (_) async => posterOnly,
+      episodeLoader: (_, _) async => const [
+        TmdbEpisode(number: 1, title: 'Episode 1'),
+      ],
+    );
+    final resolved = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      revalidateKnownIdentity: true,
+      match: (_) async => TmdbItem(
+        tmdbId: 336223,
+        mediaType: TmdbMediaType.tv,
+        title: history.vodName,
+      ),
+      scrapedEpisodeHistoryKeys: {homeHistoryKey(history)},
+    );
+    expect(resolved[homeHistoryKey(history)]!.episodeLabel, isEmpty);
+  });
+  test('分季查询失败仍返回已刮削作品字段并保留来源集名', () async {
+    final history = row(episodeName: 'S01E01.2024.2160p.IQ.WEB-DL.H265');
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (_) async => posterOnly,
+      episodeLoader: (_, _) async => throw StateError('season unavailable'),
+    );
+    final resolved = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      scrapedEpisodeHistoryKeys: {homeHistoryKey(history)},
+      match: (_) async => null,
+    );
+    final meta = resolved[homeHistoryKey(history)]!;
+    expect(meta.episodeLabel, isEmpty);
+    expect(meta.overview, 'TMDB简介');
+    expect(meta.backdrop, '$imageBase/hhZx0mcYpKsWaz3r3FWT6octsXt.jpg');
+    expect(history.episodeName, 'S01E01.2024.2160p.IQ.WEB-DL.H265');
+  });
+
+  test('未进入首屏刮削集名预算的历史不追加分季请求', () async {
+    final history = row(episodeName: 'S01E01.2024.2160p.IQ.WEB-DL.H265');
+    var seasonRequests = 0;
+    final service = HomeMetaService(
+      tmdb: metadata(),
+      loader: (_) async => posterOnly,
+      episodeLoader: (_, _) async {
+        seasonRequests++;
+        return const [TmdbEpisode(number: 1, title: '归来的声音')];
+      },
+    );
+    final resolved = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      match: (_) async => null,
+    );
+    expect(seasonRequests, 0);
+    expect(resolved[homeHistoryKey(history)]!.episodeLabel, isEmpty);
+    expect(resolved[homeHistoryKey(history)]!.overview, 'TMDB简介');
+  });
   test('TMDB关闭仍按豆瓣字段链补背景，不抓照片评论', () async {
     final dir = Directory.systemTemp.createTempSync('home-history-fields');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -223,7 +382,8 @@ void main() {
       [history],
       pipeline: only([MetaSourceKind.douban, MetaSourceKind.source]),
       external: external,
-      pinned: (_) => MetaIdentity.of(MetaSourceKind.douban, TmdbMediaType.tv, 38645936),
+      pinned: (_) =>
+          MetaIdentity.of(MetaSourceKind.douban, TmdbMediaType.tv, 38645936),
       match: (_) async => throw StateError('TMDB disabled must not match'),
     );
     final art = resolved[homeHistoryKey(history)]!;
@@ -231,6 +391,9 @@ void main() {
     expect(art.overview, '豆瓣简介');
     expect(art.backdrop, 'https://douban.example/cover.jpg');
     expect(art.poster, 'https://douban.example/cover.jpg');
-    expect(paths.where((p) => p.endsWith('/photos') || p.contains('comments')), isEmpty);
+    expect(
+      paths.where((p) => p.endsWith('/photos') || p.contains('comments')),
+      isEmpty,
+    );
   });
 }
