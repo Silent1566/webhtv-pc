@@ -198,10 +198,6 @@ class _HomePageState extends State<HomePage> {
     _session.attachImageLoader(widget.heroImageLoader);
     _session.attach();
     _session.addListener(_onSessionChanged);
-    // 放到首帧之后：第一帧必须是本地内容，不能被网络挡住（§5「不显示骨架」）。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _session.startBackgroundLoads();
-    });
   }
 
   void _onSessionChanged() {

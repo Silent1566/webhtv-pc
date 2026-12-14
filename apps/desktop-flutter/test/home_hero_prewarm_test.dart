@@ -106,17 +106,13 @@ Future<T> _awaitCacheWithPump<T>(
 }
 
 Future<void> _drainHeroCacheBarriers(WidgetTester tester, Directory dir) async {
-  await _awaitCacheWithPump(
+  await _awaitCacheWithPump<void>(
     tester,
-    () => HomeHeroStartupCache(directory: dir).readAsync('barrier'),
-  );
-  await _awaitCacheWithPump(
-    tester,
-    () => HomeHeroStartupCache.session(directory: dir).readAsync('barrier'),
-  );
-  await _awaitCacheWithPump(
-    tester,
-    () => HomeHeroPrewarmStore(directory: dir).readAsync('barrier'),
+    () => Future.wait<void>([
+      HomeHeroStartupCache(directory: dir).readAsync('barrier'),
+      HomeHeroStartupCache.session(directory: dir).readAsync('barrier'),
+      HomeHeroPrewarmStore(directory: dir).readAsync('barrier'),
+    ]),
   );
 }
 
@@ -698,7 +694,9 @@ void main() {
         final deadline = Stopwatch()..start();
         while (PaintingBinding.instance.imageCache.pendingImageCount > 0 &&
             deadline.elapsed < const Duration(seconds: 10)) {
-          await tester.runAsync(() => Future<void>(() {}));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
+          );
           tester.binding.scheduleFrame();
           await tester.pump();
         }
@@ -870,14 +868,18 @@ void main() {
             ],
           ),
         );
-        final deadline = Stopwatch()..start();
-        while (!events.published.isCompleted &&
-            deadline.elapsed < const Duration(seconds: 10)) {
-          await tester.pump();
-          await Future<void>(() {});
-        }
-        expect(events.published.isCompleted, isTrue, reason: '真实预热写入完成事件必须到达');
       });
+      // 分离真实 IO/图片编码与 FakeAsync 帧调度，避免在 runAsync 内调用 pump 导致 CI 死锁。
+      final publishDeadline = Stopwatch()..start();
+      while (!events.published.isCompleted &&
+          publishDeadline.elapsed < const Duration(seconds: 15)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        tester.binding.scheduleFrame();
+        await tester.pump();
+      }
+      expect(events.published.isCompleted, isTrue, reason: '真实预热写入完成事件必须到达');
       await tester.pumpWidget(home());
       final activeAfter = tester.widget<HomeHero>(find.byType(HomeHero)).items;
       expect(activeAfter.map((item) => item.key), keys);
