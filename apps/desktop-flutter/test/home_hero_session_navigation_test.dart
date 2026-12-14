@@ -56,6 +56,7 @@ class _NavigationState extends AppState {
   final TmdbService metadata;
   Future<TmdbItem?> Function(PlaybackHistory)? historyMatcher;
   final rows = [for (var index = 0; index < 13; index++) _history(index)];
+  final globalHistoryLimits = <int>[];
 
   @override
   TmdbService get tmdbService => metadata;
@@ -64,8 +65,10 @@ class _NavigationState extends AppState {
   bool get externalMetaEnabled => false;
 
   @override
-  List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) =>
-      rows;
+  List<PlaybackHistory> recentHistory({int limit = 100, String? sourceKey}) {
+    if (sourceKey == '') globalHistoryLimits.add(limit);
+    return rows.take(limit).toList();
+  }
 
   @override
   Future<TmdbItem?> historyTmdbItem(
@@ -338,7 +341,13 @@ void main() {
       expect(find.text('另一个页面'), findsOneWidget);
       returnImageGate = Completer<void>();
 
+      state.globalHistoryLimits.clear();
       await tester.pumpWidget(home());
+      expect(
+        state.globalHistoryLimits,
+        [100, 4],
+        reason: '回到首页首帧只读取一份列表和一份推荐种子',
+      );
       expect(returnImageGate.isCompleted, isFalse);
       expect(heroFinder, findsOneWidget, reason: '返回首帧不能等待图片复查');
       expect(tester.widget<HomeHero>(heroFinder).items, hasLength(12));

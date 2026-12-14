@@ -1560,102 +1560,94 @@ class _AppShellState extends State<AppShell> {
           ),
         ),
         child: Scaffold(
-          body: WallpaperBackdrop(
-            url: _state.config?.wallpaper,
-            builder: (context, hasWallpaper) {
-              final hasArtwork = _homeHeroBackdrop.value != null || hasWallpaper;
-              return Stack(
-                children: [
-                  // 只允许固定背景延伸到顶栏；滚动内容从顶栏之后开始。
-                  // 轮播切图只刷新背景层，避免每 8 秒整壳重建 HomePage 并重复跑投影查询。
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: ValueListenableBuilder<Widget?>(
-                        valueListenable: _homeHeroBackdrop,
-                        builder: (_, heroBackdrop, _) =>
-                            heroBackdrop ?? const SizedBox.shrink(),
-                      ),
+          body: _withShellBackdrop(
+            context,
+            child: Stack(
+              children: [
+                // 只允许固定背景延伸到顶栏；滚动内容从顶栏之后开始。
+                // 轮播切图只刷新背景层，避免每 8 秒整壳重建 HomePage 并重复跑投影查询。
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ValueListenableBuilder<Widget?>(
+                      valueListenable: _homeHeroBackdrop,
+                      builder: (_, heroBackdrop, _) =>
+                          heroBackdrop ?? const SizedBox.shrink(),
                     ),
                   ),
-                  Positioned.fill(
-                    child: ShellDockInsets(
-                      bottom: kShellDockContentClearance,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          return Padding(
-                            padding: const EdgeInsets.only(
-                              top: kShellContentTopInset,
-                            ),
-                            child: Column(
-                              children: [
-                                if (startupNotifications.isNotEmpty)
-                                  ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxHeight:
-                                          ((constraints.maxHeight -
-                                                      kShellContentTopInset) /
-                                                  3)
-                                              .clamp(0.0, double.infinity),
-                                    ),
-                                    child: SingleChildScrollView(
-                                      primary: false,
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: startupNotifications,
-                                      ),
-                                    ),
+                ),
+                Positioned.fill(
+                  child: ShellDockInsets(
+                    bottom: kShellDockContentClearance,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return Padding(
+                          padding: const EdgeInsets.only(
+                            top: kShellContentTopInset,
+                          ),
+                          child: Column(
+                            children: [
+                              if (startupNotifications.isNotEmpty)
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxHeight:
+                                        ((constraints.maxHeight -
+                                                    kShellContentTopInset) /
+                                                3)
+                                            .clamp(0.0, double.infinity),
                                   ),
-                                Expanded(
-                                  child: ClipRect(
-                                    child: AppShellTransition(
-                                      sectionIndex: _section.index,
-                                      child: _buildContent(
-                                        hasArtwork: hasArtwork,
-                                      ),
+                                  child: SingleChildScrollView(
+                                    primary: false,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: startupNotifications,
                                     ),
                                   ),
                                 ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ),
-                  const Positioned.fill(child: ShellNavigationDock()),
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: Listener(
-                      key: const ValueKey('shell-top-bar-hit-region'),
-                      behavior: HitTestBehavior.opaque,
-                      child: ShellHeader(
-                        integrated: true,
-                        brandMark: _BrandMark(logo: _state.config?.logo),
-                        title: ShellDock.labels[_section.index],
-                        configName: _state.activeRecord?.name,
-                        siteName: _state.selectedSite?.name,
-                        canSelectSite: _state.hasVisibleSite,
-                        version: appVersion,
-                        webHomeLoadError: _state.webHomeLoadError,
-                        diagnosticsSummary: _state.importDiagnosticsSummary,
-                        backdrop: GlassTopBarBackdrop.flatSurface,
-                        onOpenConfig: _openConfigSwitcher,
-                        sitePickerButtonKey: _sitePickerButtonKey,
-                        onOpenSitePicker: () => _openSitePicker(
-                          origin: panelOriginRect(
-                            context,
-                            _sitePickerButtonKey,
+                              Expanded(
+                                child: ClipRect(
+                                  child: AppShellTransition(
+                                    sectionIndex: _section.index,
+                                    child: _buildContent(),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        onOpenPush: _openPushDialog,
-                      ),
+                        );
+                      },
                     ),
                   ),
-                ],
-              );
-            },
+                ),
+                const Positioned.fill(child: ShellNavigationDock()),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: Listener(
+                    key: const ValueKey('shell-top-bar-hit-region'),
+                    behavior: HitTestBehavior.opaque,
+                    child: ShellHeader(
+                      integrated: true,
+                      brandMark: _BrandMark(logo: _state.config?.logo),
+                      title: ShellDock.labels[_section.index],
+                      configName: _state.activeRecord?.name,
+                      siteName: _state.selectedSite?.name,
+                      canSelectSite: _state.hasVisibleSite,
+                      version: appVersion,
+                      webHomeLoadError: _state.webHomeLoadError,
+                      diagnosticsSummary: _state.importDiagnosticsSummary,
+                      backdrop: GlassTopBarBackdrop.flatSurface,
+                      onOpenConfig: _openConfigSwitcher,
+                      sitePickerButtonKey: _sitePickerButtonKey,
+                      onOpenSitePicker: () => _openSitePicker(
+                        origin: panelOriginRect(context, _sitePickerButtonKey),
+                      ),
+                      onOpenPush: _openPushDialog,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
           // 首次启动的边界提示不可跳过。
           bottomSheet: boundaryAccepted
@@ -1664,6 +1656,13 @@ class _AppShellState extends State<AppShell> {
         ),
       ),
     );
+  }
+
+  Widget _withShellBackdrop(BuildContext context, {required Widget child}) {
+    final backdrop = context.findAncestorWidgetOfExactType<WallpaperBackdrop>();
+    final url = _state.config?.wallpaper;
+    if (backdrop != null && backdrop.url == url) return child;
+    return WallpaperBackdrop(url: url, builder: (_, _) => child);
   }
 
   void _selectDestination(int index) {
@@ -1682,23 +1681,19 @@ class _AppShellState extends State<AppShell> {
     });
   }
 
-  Widget _buildContent({required bool hasArtwork}) {
+  Widget _buildContent() {
     switch (_section) {
       case ShellSection.home:
         return HomePage(
           state: _state,
-          hasShellArtwork: hasArtwork,
+          hasShellArtwork: true,
           onHeroBackdropChanged: (backdrop) {
             if (!mounted ||
                 _section != ShellSection.home ||
                 _homeHeroBackdrop.value == backdrop) {
               return;
             }
-            final hadBackdrop = _homeHeroBackdrop.value != null;
             _homeHeroBackdrop.value = backdrop;
-            if (hadBackdrop != (backdrop != null)) {
-              setState(() {});
-            }
           },
           onOpenBrowse: () => setState(() {
             _section = ShellSection.browse;
