@@ -237,6 +237,12 @@ const Map<String, String> kSubtitleProviderLabels = {
   'assrt': 'ASSRT',
   'xunlei': '迅雷字幕',
   'shooter': '射手字幕',
+  'subtitledb': 'SubtitleDB',
+  'gestdown': 'Gestdown',
+  'subtis': 'Subtis',
+  'subdl': 'SubDL',
+  'opensubtitles': 'OpenSubtitles',
+  'subsource': 'SubSource',
 };
 
 String subtitleProviderLabel(String id) => kSubtitleProviderLabels[id] ?? id;

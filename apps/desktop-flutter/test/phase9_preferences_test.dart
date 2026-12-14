@@ -154,7 +154,8 @@ void main() {
     test('默认不写盘；显式设置后写顶层 subtitles / danmaku 段', () async {
       final store = UiPreferencesStore(path: settingsPath);
       await store.load();
-      expect(store.subtitleSettings.hasAnyProvider, isFalse);
+      expect(store.subtitleSettings.hasAnyProvider, isTrue);
+      expect(store.subtitleSettings.isEnabled, isFalse);
       expect(store.danmakuSettings.isEnabled, isFalse);
       expect(readRaw().containsKey('subtitles'), isFalse);
       expect(readRaw().containsKey('danmaku'), isFalse);

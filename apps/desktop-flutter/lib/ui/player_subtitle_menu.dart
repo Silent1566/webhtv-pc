@@ -37,12 +37,80 @@ const String _embeddedSubtitleIdPrefix = 'embedded:';
 /// 文件路径，不是轨道号），只有引擎此刻上报的主字幕才是。未选/关闭时引擎给的
 /// 是 `auto`/`no` 这类伪轨，统一成空串（＝ 没有主字幕要剔除）。
 String _primarySubtitleTrackId(PlayerController controller) {
-  final menuId = controller.selectedSubtitle?.id.trim() ?? '';
-  if (menuId.startsWith(_embeddedSubtitleIdPrefix)) {
-    return menuId.substring(_embeddedSubtitleIdPrefix.length);
+  return controller.primarySubtitleTrackId;
+}
+
+bool _isSelectedMainSubtitle(
+  PlayerController controller,
+  SubtitleOption option,
+) {
+  final selected = controller.selectedSubtitle;
+  if (selected == null) return false;
+  if (option.id == SubtitleOption.offId) {
+    return selected.id == SubtitleOption.offId;
   }
-  final engineId = controller.player.state.track.subtitle.id.trim();
-  return isRealSubtitleTrackId(engineId) ? engineId : '';
+  if (option.isExternal && selected.isExternal) {
+    final optionUrl = option.url?.trim() ?? '';
+    final selectedUrl = selected.url?.trim() ?? '';
+    if (optionUrl.isNotEmpty && selectedUrl.isNotEmpty) {
+      return optionUrl == selectedUrl;
+    }
+  }
+  return selected.kind == option.kind && selected.id == option.id;
+}
+
+String _subtitleSourceLabel(SubtitleOption option) {
+  final explicit = option.sourceLabel.trim();
+  if (explicit.isNotEmpty) return explicit;
+  final provider = option.providerId.trim();
+  if (provider.isNotEmpty) {
+    return provider == 'local' ? '本地文件' : subtitleProviderLabel(provider);
+  }
+  return option.isExternal ? '外挂' : '内嵌';
+}
+
+String? _mainSubtitleMeta(PlayerController controller, SubtitleOption option) {
+  if (option.id == SubtitleOption.offId) return null;
+  final parts = <String>[_subtitleSourceLabel(option)];
+  final format = option.format.trim();
+  if (option.isExternal && format.isNotEmpty) {
+    parts.add(format.toUpperCase());
+  }
+  final language = option.language.trim();
+  if (language.isNotEmpty && !option.label.contains(language)) {
+    parts.add(language);
+  }
+  final secondaryId = controller.secondarySubtitleId;
+  if (option.isExternal) {
+    final trackId = controller.loadedExternalTrackIdFor(option.url);
+    if (trackId != null && trackId == secondaryId) {
+      parts.add('当前次字幕');
+    } else if (trackId != null && controller.supportsSecondarySubtitle) {
+      parts.add('已加载');
+    }
+  } else if (option.id.startsWith(_embeddedSubtitleIdPrefix)) {
+    final embeddedId = option.id.substring(_embeddedSubtitleIdPrefix.length);
+    if (embeddedId.isNotEmpty && embeddedId == secondaryId) {
+      parts.add('当前次字幕');
+    }
+  }
+  return parts.join(' · ');
+}
+
+String? _secondarySubtitleMeta(
+  PlayerController controller,
+  PlayerTrackOption option,
+) {
+  if (option.isOff) return null;
+  final external = controller.externalSubtitleForTrackId(option.id);
+  if (external != null) {
+    final parts = <String>[_subtitleSourceLabel(external)];
+    final format = external.format.trim();
+    if (format.isNotEmpty) parts.add(format.toUpperCase());
+    parts.add('与主字幕同时显示');
+    return parts.join(' · ');
+  }
+  return '内嵌 · 与主字幕同时显示';
 }
 
 extension _PlayerPageSubtitleMenu on _PlayerPageState {
@@ -163,46 +231,160 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
     // 不自己数轨、也不自己判同轨——判两处迟早出现「界面开着、内核写的是 no」。
     final primaryId = _primarySubtitleTrackId(_controller);
     final rawSubtitleTracks = _controller.rawSubtitleTrackInfos;
-    final showSecondary = canOfferSecondarySubtitle(
-      tracks: rawSubtitleTracks,
-      primaryId: primaryId,
-    );
+    final supportsSecondary = _controller.supportsSecondarySubtitle;
+    final activeTrackCount = options
+        .where((option) => option.id != SubtitleOption.offId)
+        .length;
+    final externalTrackCount = options
+        .where((option) => option.isExternal)
+        .length;
+    final embeddedTrackCount = activeTrackCount - externalTrackCount;
+    final showSecondary =
+        supportsSecondary &&
+        canOfferSecondarySubtitle(
+          tracks: rawSubtitleTracks,
+          primaryId: primaryId,
+        );
     final secondaryOptions = showSecondary
         ? buildSecondarySubtitleOptions(
             tracks: rawSubtitleTracks,
-            selectedId: _options.secondarySubtitleId,
+            selectedId: _controller.secondarySubtitleId,
             excludeId: primaryId,
           )
         : const <PlayerTrackOption>[];
+    final summaryText = activeTrackCount == 0
+        ? '暂无字幕轨'
+        : externalTrackCount > 0 && embeddedTrackCount > 0
+        ? '共 $activeTrackCount 条（外挂 $externalTrackCount · 内嵌 $embeddedTrackCount）'
+        : externalTrackCount > 0
+        ? '共 $activeTrackCount 条（外挂 $externalTrackCount）'
+        : '共 $activeTrackCount 条（内嵌 $embeddedTrackCount）';
     ModalRoute<Object?>? menuRoute;
     Widget content(BuildContext context) {
       menuRoute = ModalRoute.of<Object?>(context);
+      final theme = Theme.of(context);
+      final muted = theme.colorScheme.onSurfaceVariant;
+      final accent = theme.colorScheme.primary;
       return SafeArea(
         child: ListView(
           shrinkWrap: true,
           physics: origin == null ? null : const NeverScrollableScrollPhysics(),
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.lg,
+                AppSpace.md,
+                AppSpace.lg,
+                AppSpace.sm,
+              ),
+              child: Wrap(
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.xs,
+                children: [
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpace.md,
+                        vertical: AppSpace.xs,
+                      ),
+                    ),
+                    icon: const Icon(Icons.search, size: 16),
+                    label: const Text('搜索字幕…'),
+                    onPressed: () => Navigator.of(context).pop('search'),
+                  ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpace.md,
+                        vertical: AppSpace.xs,
+                      ),
+                    ),
+                    icon: const Icon(Icons.folder_open_outlined, size: 16),
+                    label: const Text('选择本地字幕文件…'),
+                    onPressed: () => Navigator.of(context).pop('local'),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpace.lg,
+                AppSpace.md,
+                AppSpace.lg,
+                AppSpace.xs,
+              ),
+              child: Row(
+                children: [
+                  Text(
+                    '主字幕',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: AppSpace.sm),
+                  Expanded(
+                    child: Text(
+                      summaryText,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: muted,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
             for (final option in options)
-              ListTile(
-                leading: Icon(
-                  option.id == SubtitleOption.offId
-                      ? Icons.subtitles_off_outlined
-                      : (option.isExternal
-                            ? Icons.description_outlined
-                            : Icons.subtitles_outlined),
-                ),
-                title: Text(option.label),
-                subtitle: option.isExternal
-                    ? Text(
-                        '外挂 · ${option.format.toUpperCase()}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    : const Text('内嵌'),
-                trailing: _controller.selectedSubtitle == option
-                    ? const Icon(Icons.check)
-                    : null,
-                onTap: () => Navigator.of(context).pop(option),
+              Builder(
+                builder: (context) {
+                  final isSelected = _isSelectedMainSubtitle(
+                    _controller,
+                    option,
+                  );
+                  final meta = _mainSubtitleMeta(_controller, option);
+                  return ListTile(
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: AppSpace.lg,
+                    ),
+                    selected: isSelected,
+                    selectedTileColor: accent.withValues(alpha: 0.10),
+                    leading: Icon(
+                      option.id == SubtitleOption.offId
+                          ? Icons.subtitles_off_outlined
+                          : (option.isExternal
+                                ? Icons.description_outlined
+                                : Icons.subtitles_outlined),
+                      size: 20,
+                      color: isSelected ? accent : muted,
+                    ),
+                    title: Text(
+                      option.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: meta == null
+                        ? null
+                        : Text(
+                            meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: muted,
+                            ),
+                          ),
+                    trailing: isSelected
+                        ? Icon(Icons.check, size: 18, color: accent)
+                        : null,
+                    onTap: () => Navigator.of(context).pop(option),
+                  );
+                },
               ),
             if (options.isEmpty)
               const ListTile(
@@ -213,17 +395,55 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
             // 占掉唯一那条后候选为空，做出来就是个点不出东西的死入口。
             if (showSecondary)
               ..._secondarySubtitleTiles(context, secondaryOptions),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.search),
-              title: const Text('搜索字幕…'),
-              onTap: () => Navigator.of(context).pop('search'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.folder_open_outlined),
-              title: const Text('选择本地字幕文件…'),
-              onTap: () => Navigator.of(context).pop('local'),
-            ),
+            if (supportsSecondary && !showSecondary && activeTrackCount >= 2)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpace.lg,
+                  AppSpace.xs,
+                  AppSpace.lg,
+                  AppSpace.sm,
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 16, color: muted),
+                    const SizedBox(width: AppSpace.sm),
+                    Expanded(
+                      child: Text(
+                        '加载两条及以上字幕后可启用双字幕',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (!supportsSecondary &&
+                (activeTrackCount >= 2 || rawSubtitleTracks.length >= 2)) ...[
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpace.lg,
+                  AppSpace.sm,
+                  AppSpace.lg,
+                  AppSpace.sm,
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 16, color: muted),
+                    const SizedBox(width: AppSpace.sm),
+                    Expanded(
+                      child: Text(
+                        '次字幕仅支持 MPV 内核，当前内核仅支持单字幕',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const Divider(height: 1),
             // 偏移这两组就地刷新：页面的 setState 到不了这个弹层，而当前值
             // 读的是页面字段 `_options`（`_livePatchOptions` 会同步更新它），
@@ -314,15 +534,6 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
       if (!selected.isExternal && selected.id != SubtitleOption.offId) {
         _rememberTrackChoice(PlayerTrackSlot.subtitle, selected.id);
       }
-      // 主字幕换了，次字幕可能正好落在同一条轨上：core 的 `withSecondarySubtitle`
-      // 把这种组合回落到「关闭」（同一条轨当主+次只会在画面上把同一行字叠两遍）。
-      // 回落要写回落盘，否则菜单下次打开读的还是旧值——界面显示次字幕开着，
-      // 内核里却已经是 `no`。没有变化时不动落盘（不为一趟菜单开合写一次盘）。
-      final synced = _options.withSecondarySubtitle(
-        id: _options.secondarySubtitleId,
-        primaryId: _primarySubtitleTrackId(_controller),
-      );
-      if (synced != _options) _livePatchOptions(synced);
       return;
     }
     widget.state.log.warning(
@@ -341,25 +552,87 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
   List<Widget> _secondarySubtitleTiles(
     BuildContext context,
     List<PlayerTrackOption> options,
-  ) => [
-    const Divider(height: 1),
-    Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-      child: Text('次字幕', style: Theme.of(context).textTheme.titleSmall),
-    ),
-    for (final option in options)
-      ListTile(
-        leading: Icon(
-          option.isOff
-              ? Icons.subtitles_off_outlined
-              : Icons.subtitles_outlined,
+  ) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final accent = theme.colorScheme.primary;
+    final candidateCount = options.where((option) => !option.isOff).length;
+    return [
+      const Divider(height: 1),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.lg,
+          AppSpace.md,
+          AppSpace.lg,
+          AppSpace.xs,
         ),
-        title: Text(option.label),
-        subtitle: option.isOff ? null : const Text('与主字幕同时显示'),
-        trailing: option.selected ? const Icon(Icons.check) : null,
-        onTap: () => Navigator.of(context).pop(option),
+        child: Row(
+          children: [
+            Text(
+              '次字幕',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: AppSpace.sm),
+            Expanded(
+              child: Text(
+                '$candidateCount 条可选 · 双字幕',
+                textAlign: TextAlign.end,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: muted),
+              ),
+            ),
+          ],
+        ),
       ),
-  ];
+      for (final option in options)
+        Builder(
+          builder: (context) {
+            final isExternal =
+                !option.isOff &&
+                _controller.externalSubtitleForTrackId(option.id) != null;
+            final meta = _secondarySubtitleMeta(_controller, option);
+            return ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: AppSpace.lg,
+              ),
+              selected: option.selected,
+              selectedTileColor: accent.withValues(alpha: 0.10),
+              leading: Icon(
+                option.isOff
+                    ? Icons.subtitles_off_outlined
+                    : (isExternal
+                          ? Icons.description_outlined
+                          : Icons.subtitles_outlined),
+                size: 20,
+                color: option.selected ? accent : muted,
+              ),
+              title: Text(
+                option.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: meta == null
+                  ? null
+                  : Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                    ),
+              trailing: option.selected
+                  ? Icon(Icons.check, size: 18, color: accent)
+                  : null,
+              onTap: () => Navigator.of(context).pop(option),
+            );
+          },
+        ),
+    ];
+  }
 
   /// 次字幕选中：写内核 → 落盘 → 本集立即生效（不重开、不切集）。
   ///
@@ -382,15 +655,9 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
       widget.state.log.warning('次字幕写入异常 $error', scope: 'subtitle');
     }
     if (!mounted) return;
-    _livePatchOptions(
-      _options.withSecondarySubtitle(
-        id: id,
-        primaryId: _primarySubtitleTrackId(_controller),
-      ),
-    );
     if (applied) {
       widget.state.log.info(
-        '次字幕已切换 secondary-sid=${id.trim()}',
+        '次字幕已切换 secondary-sid=${_controller.secondarySubtitleId}',
         scope: 'subtitle',
       );
       return;
