@@ -374,6 +374,71 @@ void main() {
       },
     );
 
+    test(
+      'incompatible cross-site automatic cache preserves and conflicts the global title domain',
+      () {
+        final db = AppDatabase.inMemory();
+        addTearDown(db.dispose);
+        final store = DatabaseTmdbMatchStore(database: db, configId: 1);
+        const live = TmdbItem(
+          tmdbId: 1,
+          mediaType: TmdbMediaType.tv,
+          title: '凡人修仙传',
+          subtitle: '2025',
+        );
+        const anime = TmdbItem(
+          tmdbId: 2,
+          mediaType: TmdbMediaType.tv,
+          title: '凡人修仙传',
+          subtitle: '2020',
+        );
+        store.putAuto(
+          siteKey: 'youku',
+          vodId: 'live',
+          sourceTitle: '凡人修仙传',
+          item: live,
+          matchedAt: 1,
+        );
+        store.putAuto(
+          siteKey: 'bili',
+          vodId: 'anime',
+          sourceTitle: '凡人修仙传',
+          item: live,
+          matchedAt: 2,
+        );
+
+        final discard = store.prepareAutomaticDiscard(
+          siteKey: 'bili',
+          vodId: 'anime',
+          sourceTitle: '凡人修仙传',
+          rejects: (record) => record.identity.tmdbId == 1,
+          preserveGlobalTitle: true,
+        );
+        discard();
+        store.putAuto(
+          siteKey: 'bili',
+          vodId: 'anime',
+          sourceTitle: '凡人修仙传',
+          item: anime,
+          matchedAt: 3,
+        );
+
+        expect(
+          store.find(siteKey: 'third', vodId: 'other', sourceTitle: '凡人修仙传'),
+          isNull,
+          reason: 'different auto identities across sites must block the shared title fallback',
+        );
+        final marker = db.findTmdbMatch(
+          configId: 1,
+          siteKey: '',
+          vodId: TmdbCacheKey.normalizeSourceTitle('凡人修仙传'),
+          sourceTitle: '__conflict__',
+          scope: 'title',
+        );
+        expect(marker, isNotNull);
+      },
+    );
+
     test('removeTmdbMatches 删除全部标题键', () {
       final db = AppDatabase.inMemory();
       for (final title in ['', 'A', 'B']) {

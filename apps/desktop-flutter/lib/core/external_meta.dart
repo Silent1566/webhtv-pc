@@ -14,6 +14,7 @@ library;
 
 import 'meta_source.dart';
 import 'tmdb_identity.dart';
+import 'tmdb_match_policy.dart';
 import 'tmdb_title.dart';
 
 // ---------------------------------------------------------------------------
@@ -107,11 +108,14 @@ class MetaQuery {
     this.episodeCount = 0,
     this.aliases = const [],
     this.imdbId = '',
+    this.sourceKind = SourceKind.unknown,
+    this.episodeEvidence,
   });
 
   final String title;
   final int year;
   final String imdbId;
+
   /// null 表示站源没有可信的电影/剧集类型提示。
   final bool? isTv;
 
@@ -120,6 +124,26 @@ class MetaQuery {
 
   /// 其它可尝试的标题（原名、去掉季号的名字等）。
   final List<String> aliases;
+
+  /// 站源显式声明的动画/真人形态，未知为 [SourceKind.unknown]。
+  final SourceKind sourceKind;
+
+  /// 站源集数与连载状态证据；缺省时由 [episodeCount] 兜底构造。
+  final SourceEpisodeEvidence? episodeEvidence;
+
+  SourceEpisodeEvidence get effectiveEpisodeEvidence {
+    final explicit = episodeEvidence;
+    if (explicit != null) return explicit;
+    if (episodeCount >= 2) {
+      return SourceEpisodeEvidence(
+        observedCount: episodeCount,
+        maxEpisodeNumber: episodeCount,
+        capacityRequired: episodeCount,
+        explicitSeason: sourceSeasonNumber(title),
+      );
+    }
+    return SourceEpisodeEvidence.empty;
+  }
 
   /// 归一化后的查询标题列表（去空、去重、保持顺序）。
   List<String> get queries {
@@ -141,7 +165,14 @@ class MetaQuery {
     null => null,
   };
 
-  String get key => '${mediaType?.name ?? 'unknown'}|$year|$episodeCount|${normalizeTitle(title)}|${aliases.map(normalizeTitle).join('|')}';
+  String get key {
+    final base =
+        '${mediaType?.name ?? 'unknown'}|$year|$episodeCount|${normalizeTitle(title)}|${aliases.map(normalizeTitle).join('|')}';
+    if (sourceKind == SourceKind.unknown && episodeEvidence == null) {
+      return base;
+    }
+    return '$base|${sourceKind.name}|${episodeEvidence?.cacheKey ?? ''}';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -162,6 +193,7 @@ class MetaCandidate {
     this.seasonLabel = '',
     this.facts,
     this.people,
+    this.isAnimation,
   });
 
   final MetaIdentity identity;
@@ -200,6 +232,9 @@ class MetaCandidate {
   /// Bangumi 在 `infobox` 的「主演/导演」键里，TMDB 只能靠详情 credits。
   /// 统一成一行文本，候选行就不必认识三个来源的字段形状。
   final String? people;
+
+  /// 候选是否为动画（Bangumi type=2 为 true、type=6 为 false；未知为 null）。
+  final bool? isAnimation;
 
   /// 列表副标题：`2023 · 第一季 · 豆瓣`；缺项自动省略。
   String get subtitleForList => [
@@ -245,6 +280,8 @@ abstract final class MetaMatchRules {
     MetaCandidate candidate, {
     required List<String> queries,
     int year = 0,
+    SourceKind sourceKind = SourceKind.unknown,
+    SourceEpisodeEvidence episodeEvidence = SourceEpisodeEvidence.empty,
   }) {
     var best = 0;
     for (final query in queries) {
@@ -258,6 +295,13 @@ abstract final class MetaMatchRules {
     }
     if (best == 0) return 0;
 
+    best += animationKindScore(sourceKind, candidate.isAnimation);
+    best += externalEpisodeCountScore(
+      source: episodeEvidence,
+      mediaType: candidate.identity.mediaType,
+      candidateEpisodes: candidate.episodeCount,
+    );
+
     // 年份：查得到且候选也查得到才比，两边有一边未知就不加分也不扣分
     // （未知不是「不匹配」，扣分会让老片/新片一律掉线）。
     if (year > 0 && candidate.year > 0) {
@@ -267,7 +311,17 @@ abstract final class MetaMatchRules {
       } else if (delta == 1) {
         best += yearNearBonus;
       } else if (delta >= 3) {
-        best -= yearMismatchPenalty;
+        final ongoingLongSeries =
+            candidate.identity.isTv &&
+            candidate.year < year &&
+            (sourceKind == SourceKind.animation ||
+                episodeEvidence.capacityRequired >= 20) &&
+            candidate.episodeCount >= 40 &&
+            candidate.episodeCount >=
+                (episodeEvidence.observedCount * 0.8).round();
+        if (!ongoingLongSeries) {
+          best -= yearMismatchPenalty;
+        }
       }
     }
     return best;
@@ -284,20 +338,46 @@ abstract final class MetaMatchRules {
     final queries = query.queries;
     if (queries.isEmpty) return null;
 
+    final effectiveKind = query.sourceKind != SourceKind.unknown
+        ? query.sourceKind
+        : detectSourceKind(title: query.title);
+    final episodeEvidence = query.effectiveEpisodeEvidence;
     final scored = <({MetaCandidate candidate, int score, int index})>[];
     final seen = <String>{};
     final season = sourceSeasonNumber(query.title);
     for (var index = 0; index < candidates.length; index++) {
       final candidate = candidates[index];
       // 类型不符的候选直接出局：电影不该顶替剧集，反之亦然。
-      if (query.mediaType != null && candidate.identity.mediaType != query.mediaType) continue;
+      if (query.mediaType != null &&
+          candidate.identity.mediaType != query.mediaType) {
+        continue;
+      }
       if (!seen.add(candidate.identity.key)) continue;
       final candidateSeason = sourceSeasonNumber(candidate.title) > 0
           ? sourceSeasonNumber(candidate.title)
           : sourceSeasonNumber(candidate.originalTitle);
-      if (season > 0 && candidateSeason > 0 && season != candidateSeason) continue;
+      if (season > 0 && candidateSeason > 0 && season != candidateSeason) {
+        continue;
+      }
+      if (animationKindScore(effectiveKind, candidate.isAnimation) < 0) {
+        continue;
+      }
+      if (externalEpisodeCountScore(
+            source: episodeEvidence,
+            mediaType: candidate.identity.mediaType,
+            candidateEpisodes: candidate.episodeCount,
+          ) <=
+          -55) {
+        continue;
+      }
       if (score(candidate, queries: queries) < acceptScore) continue;
-      final value = score(candidate, queries: queries, year: query.year);
+      final value = score(
+        candidate,
+        queries: queries,
+        year: query.year,
+        sourceKind: effectiveKind,
+        episodeEvidence: episodeEvidence,
+      );
       if (value <= 0) continue;
       scored.add((candidate: candidate, score: value, index: index));
     }

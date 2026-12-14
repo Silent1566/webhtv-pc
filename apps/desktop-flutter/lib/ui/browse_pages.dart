@@ -46,6 +46,7 @@ import '../core/source_meta_resolver.dart';
 import '../core/source_swap.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
+import '../core/tmdb_match_policy.dart';
 import '../core/tmdb_season.dart';
 import '../core/tmdb_source_payload.dart';
 import '../core/tmdb_media.dart';
@@ -2675,12 +2676,7 @@ class _DetailPageState extends State<DetailPage> {
     // 后自然重跑一趟，而不是拿着旧结果永远补不上 IMDb。
     var imdbId = externalImdbId(_ownedTmdb?.detail).trim();
     if (imdbId.isEmpty) imdbId = (_externalMeta?.imdbId ?? '').trim();
-    final query = MetaQuery(
-      title: title,
-      year: firstYear(vod.vodYear ?? ''),
-      isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
-      imdbId: imdbId,
-    );
+    final query = _metaQueryOf(vod, imdbId: imdbId);
     final rule = widget.state.metaPipeline.ruleOf(MetaField.rating);
     final key =
         '${vod.vodId}|${_pageSite?.key}|$imdbId|${query.key}|${rule.toJson()}';
@@ -2714,11 +2710,7 @@ class _DetailPageState extends State<DetailPage> {
     if (_autoTmdbKey == key) return;
     _autoTmdbKey = key;
     final identity = await state.externalMetaService.resolveIdentity(
-      MetaQuery(
-        title: vod.vodName,
-        year: firstYear(vod.vodYear ?? ''),
-        isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
-      ),
+      _metaQueryOf(vod),
       MetaSourceKind.tmdb,
       0,
     );
@@ -2730,10 +2722,8 @@ class _DetailPageState extends State<DetailPage> {
     await state.matchTmdbManual(item: item, sourceTitle: vod.vodName);
   }
 
-  MetaQuery _videoQuery(Vod vod) => MetaQuery(
-    title: vod.vodName.trim(),
-    year: firstYear(vod.vodYear ?? ''),
-    isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
+  MetaQuery _videoQuery(Vod vod) => _metaQueryOf(
+    vod,
     imdbId: externalImdbId(_ownedTmdb?.detail).trim().isNotEmpty
         ? externalImdbId(_ownedTmdb?.detail).trim()
         : (_externalMeta?.imdbId ?? '').trim(),
@@ -2809,6 +2799,13 @@ class _DetailPageState extends State<DetailPage> {
 
   void _ensureVideos(Vod vod) {
     final state = widget.state;
+    if (!state.externalMetaEnabled) {
+      _videosKey = null;
+      _videosGeneration++;
+      _doubanVideos = const [];
+      _doubanVideosSettled = false;
+      return;
+    }
     final key = _videoKey(vod);
     if (_videosKey == key) {
       _updateTmdbVideoFallback(vod);
@@ -2883,11 +2880,7 @@ class _DetailPageState extends State<DetailPage> {
     }
     final title = vod.vodName.trim();
     if (title.isEmpty) return;
-    final query = MetaQuery(
-      title: title,
-      year: firstYear(vod.vodYear ?? ''),
-      isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
-    );
+    final query = _metaQueryOf(vod);
     final key = '${vod.vodId}|${_pageSite?.key}|${query.key}|${rule.toJson()}';
     if (_commentsKey == key) return;
     _commentsKey = key;
@@ -2926,15 +2919,7 @@ class _DetailPageState extends State<DetailPage> {
       _externalMetaPolicyFingerprintEpoch = -1;
       return;
     }
-    final type = '${vod.extra['type_name'] ?? ''}'.toLowerCase();
-    final query = MetaQuery(
-      title: vod.vodName,
-      year: firstYear(vod.vodYear ?? ''),
-      isTv: _tvHintOf(type),
-      aliases: [
-        if (vod.extra['original_title'] case final String original) original,
-      ],
-    );
+    final query = _metaQueryOf(vod, includeAliases: true);
     final state = widget.state;
     final pipeline = state.metaPipeline;
     final pinned = state.metaOverrides.of(vod.vodId);
@@ -3155,20 +3140,70 @@ class _DetailPageState extends State<DetailPage> {
   ///
   /// 为什么不用 `isTv` 的默认值：判错会让 `MetaMatchRules` 把类型不符的候选
   /// 直接丢掉，宁可交 `null` 让外部站自己按类型检索。
+  MetaQuery _metaQueryOf(
+    Vod vod, {
+    String imdbId = '',
+    bool includeAliases = false,
+  }) {
+    final typeName = '${vod.extra['type_name'] ?? ''}'.trim();
+    final playLines = widget.state.playLinesOf(vod);
+    final evidence = extractSourceEpisodeEvidence(
+      title: vod.vodName,
+      remarks: vod.vodRemarks,
+      playLines: playLines,
+    );
+    return MetaQuery(
+      title: vod.vodName.trim(),
+      year: firstYear(vod.vodYear ?? ''),
+      isTv: _tvHintOf(typeName.toLowerCase()),
+      episodeCount: evidence.observedCount,
+      aliases: includeAliases
+          ? [
+              if (vod.extra['original_title'] case final String original)
+                original,
+            ]
+          : const [],
+      imdbId: imdbId,
+      sourceKind: detectSourceKind(
+        typeName: typeName,
+        title: vod.vodName,
+        remarks: vod.vodRemarks,
+      ),
+      episodeEvidence: evidence.hasSignal ? evidence : null,
+    );
+  }
+
   static bool? _tvHintOf(String type) {
     if (type.isEmpty) return null;
-    if (type.contains('电影')) return false;
+    if (type.contains('电影') ||
+        type.contains('電影') ||
+        type.contains('剧场版') ||
+        type.contains('劇場版')) {
+      return false;
+    }
     const tvHints = [
       '电视剧',
+      '電視劇',
       '剧集',
+      '劇集',
       '国产剧',
+      '國產劇',
       '日剧',
+      '日劇',
       '美剧',
+      '美劇',
       '韩剧',
+      '韓劇',
       '连续剧',
+      '連續劇',
       '动漫',
+      '動漫',
       '动画',
+      '動畫',
+      '番剧',
+      '番劇',
       '综艺',
+      '綜藝',
     ];
     if (tvHints.any(type.contains)) return true;
     return null;
@@ -6272,11 +6307,7 @@ class _DetailPageState extends State<DetailPage> {
     final ref = person.ref;
     final state = widget.state;
     final vod = _currentVod ?? widget.vod;
-    final query = MetaQuery(
-      title: vod.vodName,
-      year: firstYear(vod.vodYear ?? ''),
-      isTv: _tvHintOf('${vod.extra['type_name'] ?? ''}'.toLowerCase()),
-    );
+    final query = _metaQueryOf(vod);
     // TMDB 人物 → 豆瓣人物：在**这部剧的豆瓣演职员表**里按姓名找，
     // 恰好 1 条才采用（宁缺勿错）。同步方法里拿不到豆瓣 cast，因此放在
     // photoLoader 的异步里做——顺带能把相册直接返回给人物页。
