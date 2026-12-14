@@ -688,12 +688,14 @@ class TmdbMatchCache {
   }
 
   /// 按读取顺序记录被拒的自动证据，不包含手动、其他作品或后续写入。
+  /// 只记录此 site/vod 的自动结论；全局标题域保留并由新结论维护冲突状态。
   void Function() prepareAutomaticDiscard(
     String siteKey,
     String vodId,
     String sourceTitle,
-    bool Function(TmdbMatchRecord) rejects,
-  ) {
+    bool Function(TmdbMatchRecord) rejects, {
+    bool preserveGlobalTitle = false,
+  }) {
     if (siteKey.isEmpty || vodId.isEmpty) return () {};
     final observed = <String, TmdbMatchRecord>{};
     final normalized = TmdbCacheKey.normalizeSourceTitle(sourceTitle);
@@ -701,7 +703,9 @@ class TmdbMatchCache {
     for (final key in [
       scopedKey,
       if (normalized.isNotEmpty) TmdbCacheKey.entry(siteKey, vodId),
-      if (normalized.isNotEmpty && !_conflicts.contains(normalized))
+      if (!preserveGlobalTitle &&
+          normalized.isNotEmpty &&
+          !_conflicts.contains(normalized))
         TmdbCacheKey.title(normalized),
     ]) {
       final record = _entries[key];
@@ -720,6 +724,8 @@ class TmdbMatchCache {
       }
     };
   }
+
+
 
   /// 移除一个条目的全部键（`01` §2.5 媒体重新匹配时使用）。
   bool remove(String siteKey, String vodId) {
@@ -741,7 +747,7 @@ class TmdbMatchCache {
   ///
   /// - 同身份 → 覆盖；
   /// - 手动 vs 自动 → 手动优先，自动不得覆盖手动；
-  /// - 手动 vs 手动且身份不同 → 记冲突。
+  /// - 同一标题域出现不同身份 → 保留标题域并记冲突，禁止跨站自动借用。
   void _putTitle(String normalizedTitle, TmdbMatchRecord record) {
     final key = TmdbCacheKey.title(normalizedTitle);
     if (key.isEmpty) return;

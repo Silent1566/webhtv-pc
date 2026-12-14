@@ -2217,6 +2217,7 @@ class AppState extends ChangeNotifier
               ),
       );
       if (keyword != null) {
+        final rawType = '${vod.extra['type_name'] ?? ''}'.trim();
         await tmdb.loadMatch(
           generation: generation,
           sourceTitle: vod.vodName,
@@ -2225,6 +2226,12 @@ class AppState extends ChangeNotifier
           vodName: vod.vodName,
           vodRemarks: vod.vodRemarks,
           vodYear: vod.vodYear,
+          vodTypeName: rawType.isEmpty ? null : rawType,
+          vodArea: vod.vodArea,
+          vodActor: vod.vodActor,
+          vodDirector: vod.vodDirector,
+          vodContent: vod.vodContent,
+          playLines: lines ?? playLinesOf(vod),
         );
         if (generation != tmdb.generation ||
             detailGeneration != _detailRunId ||
@@ -8902,6 +8909,7 @@ class AppState extends ChangeNotifier
       // `indexs == 1` 是用户拍板的导航源判据（`Site.indexs`）；合成条目另算，
       // 见 [_navSourceFor]。其余站点一律按普通站点加载，行为与以前逐字一致。
       navSource: _navSourceFor(site, vod),
+      preDetail: !synthetic,
       knownIdentity: _knownIdentityWithoutPlayback(site, vod),
     );
     _notifyIfAlive();

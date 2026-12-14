@@ -578,6 +578,13 @@ class TmdbState extends ChangeNotifier {
     String? vodName,
     String? vodRemarks,
     String? vodYear,
+    String? vodTypeName,
+    String? vodArea,
+    String? vodActor,
+    String? vodDirector,
+    String? vodContent,
+    List<VodPlayLine> playLines = const [],
+    bool preDetail = false,
     TmdbMediaType? expectedMediaType,
     String siteName = '',
   }) async {
@@ -595,6 +602,13 @@ class TmdbState extends ChangeNotifier {
           vodName: vodName,
           vodRemarks: vodRemarks,
           vodYear: vodYear,
+          vodTypeName: vodTypeName,
+          vodArea: vodArea,
+          vodActor: vodActor,
+          vodDirector: vodDirector,
+          vodContent: vodContent,
+          playLines: playLines,
+          preDetail: preDetail,
           expectedMediaType: expectedMediaType,
         ),
       );
@@ -604,6 +618,7 @@ class TmdbState extends ChangeNotifier {
         case TmdbMatchDisabled():
           _phase = TmdbLoadPhase.disabled;
         case TmdbMatchConflict():
+          if (_sourcePayload == null) _clearWorkScoped();
           _phase = TmdbLoadPhase.ready;
         case TmdbMatchMiss(:final reason, :final detail):
           // 网络/鉴权失败属可重试错误态；无候选/歧义只是未匹配（`01` §8）。
@@ -629,6 +644,7 @@ class TmdbState extends ChangeNotifier {
               _phase = TmdbLoadPhase.disabled;
             case TmdbMissReason.noCandidates:
             case TmdbMissReason.ambiguous:
+              if (_sourcePayload == null) _clearWorkScoped();
               _phase = TmdbLoadPhase.ready;
           }
         case TmdbMatchHit(:final record):
@@ -700,6 +716,7 @@ class TmdbState extends ChangeNotifier {
     int configId = 0,
     List<VodPlayLine>? lines,
     bool navSource = false,
+    bool preDetail = false,
     TmdbIdentity? knownIdentity,
     String? selectedLineFlag,
     TmdbSeasonSourceScope? seasonSourceScope,
@@ -814,7 +831,8 @@ class TmdbState extends ChangeNotifier {
         final missing = _sourceMissing({
           for (final scope in _sourceInitial)
             if (scope != 'videos' ||
-                (_videosEnabled() && !videoRequestsDeferred)) scope,
+                (_videosEnabled() && !videoRequestsDeferred))
+              scope,
         });
         await loadDetail(
           generation: generation,
@@ -831,15 +849,23 @@ class TmdbState extends ChangeNotifier {
         return;
       }
       if (seededIdentity == null) {
+        final rawType = '${vod.extra['type_name'] ?? ''}'.trim();
         await loadMatch(
           generation: generation,
           sourceTitle: vod.vodName,
           siteName: siteName,
           // 对齐上游：自动匹配拿到的是整个 Vod，年份取 vod.year → vod.name → 关键词，
-          // 备注参与季度与分季变体判定。少传这几项，站源里的年份就只能靠标题串猜。
+          // 分类/备注/演员/线路集数共同参与同名真人剧与动漫消歧。
           vodName: vod.vodName,
           vodRemarks: vod.vodRemarks,
           vodYear: vod.vodYear,
+          vodTypeName: rawType.isEmpty ? null : rawType,
+          vodArea: vod.vodArea,
+          vodActor: vod.vodActor,
+          vodDirector: vod.vodDirector,
+          vodContent: vod.vodContent,
+          playLines: playLines,
+          preDetail: preDetail,
         );
       } else {
         // 已知作品身份只用于本次加载，不写站源匹配缓存（合成条目没有 vodId）。
@@ -1435,7 +1461,8 @@ class TmdbState extends ChangeNotifier {
         }
       }
     } finally {
-      if (!stopAfterFirstSuccess && _allSeasonsInFlightGeneration == generation) {
+      if (!stopAfterFirstSuccess &&
+          _allSeasonsInFlightGeneration == generation) {
         _allSeasonsInFlightGeneration = null;
       }
     }
@@ -1472,7 +1499,9 @@ class TmdbState extends ChangeNotifier {
           ? const <TmdbVideo>[]
           : TmdbVideo.listFrom(
               _detail?['videos'],
-              scope: currentItem.isTv ? TmdbVideoScope.tv : TmdbVideoScope.movie,
+              scope: currentItem.isTv
+                  ? TmdbVideoScope.tv
+                  : TmdbVideoScope.movie,
             );
       final seasonVideos =
           source == null || _selectedSeason < 0 || !currentItem.isTv

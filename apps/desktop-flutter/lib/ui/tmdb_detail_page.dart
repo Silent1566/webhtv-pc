@@ -29,6 +29,7 @@ import '../core/related_videos.dart';
 import '../core/playback_platform.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
+import '../core/tmdb_match_policy.dart';
 import '../core/tmdb_media.dart';
 import '../services/detail_rating_service.dart';
 import '../services/external_meta_service.dart';
@@ -352,11 +353,23 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       mediaType: widget.identity.mediaType,
       title: data.title,
     );
+    final isAnimationGenre = data.genres.any((g) {
+      final lower = g.toLowerCase();
+      return lower.contains('动画') ||
+          lower.contains('動畫') ||
+          lower.contains('animation');
+    });
     final query = MetaQuery(
       title: data.title,
       aliases: [data.originalTitle],
       year: int.tryParse(data.yearLabel) ?? 0,
       isTv: data.isTv,
+      episodeCount: data.episodeCount,
+      sourceKind: isAnimationGenre
+          ? SourceKind.animation
+          : (data.genres.isNotEmpty
+                ? SourceKind.liveAction
+                : SourceKind.unknown),
     );
     var douban = const <TmdbVideo>[];
     var tmdb = const <TmdbVideo>[];
