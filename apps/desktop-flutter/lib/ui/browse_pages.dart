@@ -2799,6 +2799,8 @@ class _DetailPageState extends State<DetailPage> {
 
   void _ensureVideos(Vod vod) {
     final state = widget.state;
+    // 外部元数据关闭时不需要构造视频查询键；这也避免在首帧里重复解析线路。
+    if (!state.externalMetaEnabled) return;
     final key = _videoKey(vod);
     if (_videosKey == key) {
       _updateTmdbVideoFallback(vod);
