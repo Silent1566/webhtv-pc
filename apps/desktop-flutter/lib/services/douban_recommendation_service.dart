@@ -577,9 +577,7 @@ class DoubanRecommendationService {
     final rating = _rating(rich);
     final poster = (candidate.posterUrl ?? '').trim();
     final cover = _text(rich, const ['cover_url']);
-    final subtitle = _cardSubtitleParts(
-      _text(rich, const ['card_subtitle']),
-    );
+    final subtitle = _cardSubtitleParts(_text(rich, const ['card_subtitle']));
     return MetaCandidate(
       identity: candidate.identity,
       title: candidate.title,
@@ -593,6 +591,8 @@ class DoubanRecommendationService {
       seasonLabel: candidate.seasonLabel,
       facts: subtitle.facts.isEmpty ? null : subtitle.facts,
       people: subtitle.people,
+      isAnimation:
+          _doubanFactsIsAnimation(subtitle.facts) ?? candidate.isAnimation,
     );
   }
 
@@ -601,6 +601,18 @@ class DoubanRecommendationService {
   /// 四段是常态；纪录片常见三段（`地区 / 类型 / 导演`，没有主演）。三段时
   /// 最后一段可能是有声片主持人而不是导演，因此只标「主创」——错标角色比
   /// 不标更糟。三段以下不猜，整段留在事实行。
+  bool? _doubanFactsIsAnimation(String facts) {
+    final text = facts.trim();
+    if (text.isEmpty) return null;
+    final lower = text.toLowerCase();
+    if (lower.contains('动画') ||
+        lower.contains('動畫') ||
+        lower.contains('animation')) {
+      return true;
+    }
+    return text.contains('·') ? false : null;
+  }
+
   ({String facts, String? people}) _cardSubtitleParts(String raw) {
     final parts = raw
         .split('/')

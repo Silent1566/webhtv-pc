@@ -105,6 +105,8 @@ final RegExp _edgePunctuation = RegExp(
   r'^[\s:：,，.。·|/\\]+|[\s:：,，.。·|/\\]+$',
 );
 
+final RegExp _annualSuffix = RegExp(r'年番[ ]*[0-9]{0,2}$');
+
 /// 年份（归一化用）：前后非数字边界，范围 1900–2099。
 final RegExp yearPattern = RegExp(r'(?<!\d)(19\d{2}|20\d{2})(?!\d)');
 
@@ -269,7 +271,14 @@ String cleanTitle(String input) {
   text = text.replaceAll(_edgePunctuation, '');
   text = text.trim();
 
-  return text.isEmpty ? raw : text;
+  if (text.isEmpty) return raw;
+  return cleanAnnualSuffix(text);
+}
+
+/// 剥离尾部「年番 / 年番4」标记，避免把长篇国漫年番当作片名或季号。
+String cleanAnnualSuffix(String title) {
+  final stripped = title.replaceFirst(_annualSuffix, '').trim();
+  return stripped.isEmpty ? title : stripped;
 }
 
 /// 缓存键用的稳定归一化：先剥掉**全部**括号段，再走 [normalizeTitle]。

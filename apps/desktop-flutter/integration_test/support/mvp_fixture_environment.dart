@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
+import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/ui/toast.dart';
@@ -139,7 +140,14 @@ class _FixtureAppState extends AppState {
     this.requests,
     this.bootstrapGate,
     this.controlledBootstrap,
-  ) : super(paths: paths, log: LogService());
+  ) : super(
+        paths: paths,
+        log: LogService(),
+        // MVP-A verifies the fixture-backed site flow; keep optional hot-rank
+        // work deterministic so it cannot open an external socket after a test
+        // has already completed. The real service remains covered separately.
+        searchSuggestService: _FixtureSearchSuggestService(),
+      );
 
   final List<Uri> requests;
   final Future<void>? bootstrapGate;
@@ -183,6 +191,12 @@ class _FixtureAppState extends AppState {
     _metadataClient.close();
     super.dispose();
   }
+}
+
+class _FixtureSearchSuggestService extends SearchSuggestService {
+  @override
+  Future<List<SearchSuggestItem>> hotRank(HotRankCategory category) async =>
+      const [];
 }
 
 class _EmptyMetadataClient extends http.BaseClient {

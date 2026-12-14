@@ -26,9 +26,11 @@ import '../core/home_feed.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
 import '../core/protocol.dart';
+import '../core/playback.dart' show parseVodPlayLines;
 import '../core/source_meta_resolver.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
+import '../core/tmdb_match_policy.dart';
 import '../core/tmdb_media.dart';
 import '../core/tmdb_title.dart';
 import 'external_meta_service.dart';
@@ -498,10 +500,23 @@ class HomeMetaService {
         MetaFieldSnapshots? snapshots;
         if (usesExternal) {
           final mediaType = identity?.mediaType ?? row.mediaType;
+          final typeName = '${vod.extra['type_name'] ?? ''}'.trim();
+          final evidence = extractSourceEpisodeEvidence(
+            title: vod.vodName,
+            remarks: vod.vodRemarks,
+            playLines: parseVodPlayLines(vod),
+          );
           final query = MetaQuery(
             title: vod.vodName,
             year: firstYear(vod.vodYear ?? ''),
             isTv: mediaType == null ? null : mediaType == TmdbMediaType.tv,
+            episodeCount: evidence.observedCount,
+            sourceKind: detectSourceKind(
+              typeName: typeName,
+              title: vod.vodName,
+              remarks: vod.vodRemarks,
+            ),
+            episodeEvidence: evidence.hasSignal ? evidence : null,
           );
           final pin = row.pinned;
           final queryKey = jsonEncode([

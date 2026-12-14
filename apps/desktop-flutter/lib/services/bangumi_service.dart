@@ -481,6 +481,7 @@ class BangumiService {
       final title = nameCn.isEmpty ? name : nameCn;
       final poster = _posterOf(map);
       final summary = _text(map, 'summary');
+      final rawType = _int(map['type']);
       result.add(
         MetaCandidate(
           identity: identity,
@@ -493,6 +494,7 @@ class BangumiService {
           overview: summary.isEmpty ? null : summary,
           seasonLabel: _seasonLabel(title.isEmpty ? name : title),
           people: _peopleOf(map),
+          isAnimation: rawType == 2 ? true : (rawType == 6 ? false : null),
         ),
       );
     }

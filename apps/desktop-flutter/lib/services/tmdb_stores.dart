@@ -68,7 +68,16 @@ class DatabaseTmdbMatchStore implements TmdbMatchStore {
       if (_compatible(anchorRecord, normalized)) return anchorRecord;
 
       if (normalized.isEmpty) return null;
-      // 标题域：以 (site_key='', vod_id=归一化标题) 承载；冲突用 source_title 标记。
+      // Conflict markers are stored under the marker's own source_title key,
+      // so query them before reading the ordinary title-domain entry.
+      final conflict = _row(
+        siteKey: '',
+        vodId: normalized,
+        sourceTitle: _conflictMarker,
+        scope: _titleScope,
+      );
+      if (conflict != null) return null;
+      // 标题域：以 (site_key='', vod_id=归一化标题) 承载。
       final title = _row(
         siteKey: '',
         vodId: normalized,
@@ -201,14 +210,19 @@ class DatabaseTmdbMatchStore implements TmdbMatchStore {
     required String vodId,
     required String sourceTitle,
     required bool Function(TmdbMatchRecord) rejects,
+    bool preserveGlobalTitle = false,
   }) {
     final title = TmdbCacheKey.normalizeSourceTitle(sourceTitle);
     final observed = <Row>[];
     try {
+      // Incompatible cross-site evidence preserves the global title until putAuto
+      // can reconcile a replacement into a title conflict. Confirmed history misses
+      // retain the default behavior and discard the global stale entry.
       for (final (site, id, alias, scope) in [
         if (title.isNotEmpty) (siteKey, vodId, title, _scopedScope),
         (siteKey, vodId, '', _entryScope),
-        if (title.isNotEmpty) ('', title, '', _titleScope),
+        if (!preserveGlobalTitle && title.isNotEmpty)
+          ('', title, '', _titleScope),
       ]) {
         final row = _row(
           siteKey: site,

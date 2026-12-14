@@ -35,6 +35,7 @@ http.Response rawResponse(String body, int status) =>
 /// 一条三次元（`type = 6`）搜索结果，形状照 2026-11 实测。
 Map<String, Object?> subjectItem({
   Object? id = 187187,
+  Object? type = 6,
   String name = 'Stranger Things',
   String nameCn = '怪奇物语',
   String platform = '欧美剧',
@@ -48,7 +49,7 @@ Map<String, Object?> subjectItem({
   String summary = '小镇上的怪事。',
 }) => {
   'id': id,
-  'type': 6,
+  'type': type,
   'name': name,
   'name_cn': nameCn,
   'date': date,
@@ -102,6 +103,16 @@ void main() {
                 eps: 12,
                 totalEpisodes: 12,
               ),
+              // 动画（type = 2）标记 isAnimation = true。
+              subjectItem(
+                id: 106449,
+                type: 2,
+                name: '凡人修仙传',
+                nameCn: '凡人修仙传',
+                platform: 'WEB',
+                eps: 204,
+                totalEpisodes: 204,
+              ),
               // id <= 0：没有可用身份，丢弃。
               subjectItem(id: 0),
             ],
@@ -118,7 +129,7 @@ void main() {
       final found = await service.search(const MetaQuery(title: '怪奇物语'));
 
       expect(requests, 1);
-      expect(found, hasLength(4));
+      expect(found, hasLength(5));
 
       final first = found.first;
       expect(first.identity.key, 'bangumi:tv:187187');
@@ -138,12 +149,15 @@ void main() {
       expect(found[2].title, 'Some Movie');
       expect(found[3].identity.mediaType, TmdbMediaType.tv);
       expect(found[3].originalTitle, '');
+      expect(found[4].identity.id, 106449);
+      expect(found[4].isAnimation, isTrue);
       // 不做二次排序：保留外部源给出的顺序。
       expect(found.map((candidate) => candidate.identity.id).toList(), [
         187187,
         383130,
         200000,
         200001,
+        106449,
       ]);
 
       // 同一 URL 命中内存缓存，不再打网络。
