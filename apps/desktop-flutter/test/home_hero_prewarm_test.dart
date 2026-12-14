@@ -60,6 +60,62 @@ Future<Uint8List> _png(int width, int height) async {
   }
 }
 
+/// 在 testWidgets 的 FakeAsync 环境中等待后台 Isolate 缓存队列排空。
+///
+/// 若前置 `save()` / `readAsync()` 是在 FakeAsync 区域内发起的，其 `Isolate.run`
+/// 完成后的续体会排进 FakeAsync 微任务队列；若此时在 `tester.runAsync` 内直接
+/// `await readAsync(...)` 而不冲刷 FakeAsync 微任务，会形成互相等待的死锁。
+Future<T> _awaitCacheWithPump<T>(
+  WidgetTester tester,
+  Future<T> Function() action, {
+  Duration timeout = const Duration(seconds: 20),
+}) async {
+  var done = false;
+  T? value;
+  Object? error;
+  StackTrace? stack;
+  await tester.runAsync(() async {
+    unawaited(
+      action().then(
+        (result) {
+          value = result;
+          done = true;
+        },
+        onError: (Object e, StackTrace s) {
+          error = e;
+          stack = s;
+          done = true;
+        },
+      ),
+    );
+  });
+  final deadline = Stopwatch()..start();
+  while (!done && deadline.elapsed < timeout) {
+    await tester.pump();
+    if (done) break;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+  }
+  await tester.pump();
+  if (!done) {
+    throw TimeoutException('等待后台缓存异步屏障超时', timeout);
+  }
+  if (error != null) Error.throwWithStackTrace(error!, stack!);
+  return value as T;
+}
+
+Future<void> _drainHeroCacheBarriers(WidgetTester tester, Directory dir) async {
+  await _awaitCacheWithPump<void>(
+    tester,
+    () => Future.wait<void>([
+      HomeHeroStartupCache(directory: dir).readAsync('barrier'),
+      HomeHeroStartupCache.session(directory: dir).readAsync('barrier'),
+      HomeHeroPrewarmStore(directory: dir).readAsync('barrier'),
+    ]),
+  );
+}
+
 class _PrewarmTestState extends AppState {
   _PrewarmTestState(
     Directory dir,
@@ -523,10 +579,8 @@ void main() {
       );
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        await HomeHeroStartupCache(directory: dir).readAsync('barrier');
-        await HomeHeroStartupCache.session(directory: dir).readAsync('barrier');
-        await HomeHeroPrewarmStore(directory: dir).readAsync('barrier');
       });
+      await _drainHeroCacheBarriers(tester, dir);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       final first = tester.widget<HomePage>(find.byType(HomePage));
@@ -835,11 +889,12 @@ void main() {
         activeAfter.map((item) => item.backdrop),
         activeBefore.map((item) => item.backdrop),
       );
-      final nextBundle = await tester.runAsync(
+      final nextBundle = await _awaitCacheWithPump(
+        tester,
         () => HomeHeroPrewarmStore(directory: dir).readAsync(scope),
       );
       expect(nextBundle, hasLength(12));
-      expect(nextBundle!.first.title, '下次启动新推荐1');
+      expect(nextBundle.first.title, '下次启动新推荐1');
       for (final item in activeAfter) {
         final file = File.fromUri(Uri.parse(item.backdrop!));
         expect(
@@ -896,25 +951,40 @@ void main() {
       // 在删除临时缓存根之前显式清空先前预热与原始压缩字节验证所用的真实 cache。
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
-      // 队列前驱可能挂在 FakeAsync Zone 的回调链上；必须交替放行真实 IO 与 FakeAsync 微任务。
-      var barriersDone = false;
-      final barriers = Future.wait<void>([
-        HomeHeroStartupCache(directory: dir).readAsync('barrier'),
-        HomeHeroStartupCache.session(directory: dir).readAsync('barrier'),
-        HomeHeroPrewarmStore(directory: dir).readAsync('barrier'),
-      ]).whenComplete(() => barriersDone = true);
-      final barrierDeadline = Stopwatch()..start();
-      while (!barriersDone &&
-          barrierDeadline.elapsed < const Duration(seconds: 15)) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 5)),
-        );
-        await tester.pump();
-      }
-      expect(barriersDone, isTrue, reason: '清理临时目录前所有缓存写队列必须排空');
-      await barriers;
-      PaintingBinding.instance.imageCache.clear();
-      PaintingBinding.instance.imageCache.clearLiveImages();
+      await _drainHeroCacheBarriers(tester, dir);
+      await tester.runAsync(() async {
+        PaintingBinding.instance.imageCache.clear();
+        PaintingBinding.instance.imageCache.clearLiveImages();
+      });
+    });
+
+    testWidgets('FakeAsync 内发起的缓存写入不会令后台屏障等待死锁', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('hero-prewarm-barrier-');
+      addTearDown(() {
+        try {
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        } on FileSystemException catch (error) {
+          final locked = Platform.isWindows && error.osError?.errorCode == 32;
+          if (!locked) rethrow;
+        }
+      });
+      final cache = HomeHeroStartupCache(directory: dir);
+      unawaited(
+        cache.save('fake-async-scope', [
+          HomeHeroStartupCandidate(
+            key: _bindingKey('tv:9901'),
+            sourceUrl: 'https://public.invalid/barrier-test.png',
+            title: '屏障回归测试',
+            bytes: hdBackdrop,
+          ),
+        ]),
+      );
+      await _drainHeroCacheBarriers(tester, dir);
+      final saved = await _awaitCacheWithPump(
+        tester,
+        () => cache.readAsync('fake-async-scope'),
+      );
+      expect(saved, hasLength(1));
     });
   });
 }

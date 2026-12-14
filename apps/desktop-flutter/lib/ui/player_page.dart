@@ -918,7 +918,7 @@ class _PlayerPageState extends State<PlayerPage>
   bool _gestureSpeedEligible = false;
   bool _windowFocused = true;
   bool _appActive = true;
-  final Set<int> _pressedPointers = {};
+  final Map<int, PointerDownEvent> _pressedPointers = {};
 
   /// 最近一次长按手势请求的倍速（仅供测试观测，生产代码不读）。
   double? _lastGestureSpeed;
@@ -6534,6 +6534,7 @@ class _PlayerPageState extends State<PlayerPage>
     );
     return Listener(
       onPointerDown: _onPlayerPointerDown,
+      onPointerHover: _onPlayerPointerHover,
       onPointerUp: (event) => _pressedPointers.remove(event.pointer),
       onPointerCancel: (event) => _pressedPointers.remove(event.pointer),
       child: page,
@@ -7814,11 +7815,21 @@ class _PlayerPageState extends State<PlayerPage>
   }
 
   void _onPlayerPointerDown(PointerDownEvent event) {
-    _pressedPointers.add(event.pointer);
+    _pressedPointers[event.pointer] = event;
     _gestureSpeedEligible = _windowFocused && _appActive;
     final wasKeepingControls = _keepControlsForKeyboard;
     _keyboardTraversingControls = false;
     if (wasKeepingControls) _touchControls();
+  }
+
+  void _onPlayerPointerHover(PointerHoverEvent event) {
+    if (event.kind != PointerDeviceKind.mouse || event.buttons != 0) return;
+    // 原生菜单回焦可能丢失 up。无按键悬停意味着这只鼠标的旧按压已经结束。
+    for (final down in _pressedPointers.values) {
+      if (down.kind == event.kind && down.device == event.device) {
+        GestureBinding.instance.cancelPointer(down.pointer);
+      }
+    }
   }
 
   void _touchFullscreenCursor() {
@@ -8268,7 +8279,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   void _cancelGestureSpeed() {
     _gestureSpeedEligible = false;
-    for (final pointer in _pressedPointers) {
+    for (final pointer in _pressedPointers.keys) {
       GestureBinding.instance.cancelPointer(pointer);
     }
     _pressedPointers.clear();
