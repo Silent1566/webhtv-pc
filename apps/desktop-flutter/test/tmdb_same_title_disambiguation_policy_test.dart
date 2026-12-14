@@ -78,6 +78,35 @@ VodPlayLine _numberedLine(String flag, int count) => VodPlayLine(
 );
 
 void main() {
+  test('single numbered episode remains one across three quality versions', () {
+    final source = extractSourceEpisodeEvidence(
+      playLines: [
+        VodPlayLine(
+          flag: '正片',
+          episodes: [
+            for (final quality in ['480p', '720p', '1080p'])
+              VodEpisode(name: '第1集 $quality', url: quality),
+          ],
+        ),
+      ],
+    );
+    expect(source.observedCount, 1);
+    expect(source.capacityRequired, 1);
+    expect(source.hasSignal, isFalse);
+  });
+  test('ended series cannot earn a last-air-date broadcast year bonus', () {
+    final item = _tvItem(1, '同名作品', '2020', [16]);
+    final detail = _tvDetail(
+      totalEpisodes: 24,
+      status: 'Ended',
+      inProduction: false,
+      genreIds: [16],
+      seasonCounts: [24],
+      firstAirDate: '2020-01-01',
+      lastAirDate: '2025-01-01',
+    );
+    expect(activeBroadcastYearBonus(2025, item, detail), 0);
+  });
   group('年番尾标清洗', () {
     test('剥离尾部年番标记但保留纯年番与前缀年番片名', () {
       expect(cleanTitle('凡人修仙传 年番4'), '凡人修仙传');

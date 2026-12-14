@@ -127,6 +127,7 @@ http.Client _fakeClient({
 });
 
 void main() {
+  _reviewRegressions();
   group('TmdbIdentityService 同名真人剧与动漫自动匹配', () {
     test('无分类无年份时通过集数强区分 140 集连载动漫与 30 集完结真人剧', () async {
       final client = _fakeClient(
@@ -853,11 +854,7 @@ void main() {
         106449,
       );
       expect(
-        store.find(
-          siteKey: 'third',
-          vodId: 'other',
-          sourceTitle: '凡人修仙传',
-        ),
+        store.find(siteKey: 'third', vodId: 'other', sourceTitle: '凡人修仙传'),
         isNull,
         reason: 'cross-site animation/live-action evidence must mark the shared title domain ambiguous',
       );
@@ -1015,6 +1012,330 @@ void main() {
       );
       expect(state2.hasMatch, isFalse);
       expect(state2.detail, isNull, reason: '不兼容自动缓存被作废后不得残留旧真人剧详情');
+    });
+  });
+}
+
+void _reviewRegressions() {
+  const title = '同名作品';
+  Map<String, Object?> result(int id, int year, int genre) => _tvSearchResult(
+    id: id,
+    name: title,
+    firstAirDate: '$year-01-01',
+    genreIds: [genre],
+  );
+  Map<String, Object?> detail(int id, int year, int genre) => _tvDetail(
+    id: id,
+    name: title,
+    totalEpisodes: 24,
+    status: 'Ended',
+    inProduction: false,
+    genreIds: [genre],
+    seasonCounts: [24],
+    firstAirDate: '$year-01-01',
+  );
+
+  void missCase(
+    String label,
+    List<Map<String, Object?>> results,
+    Map<String, Map<String, Object?>> details, {
+    String? kind,
+    String? year,
+    bool preDetail = false,
+    bool smart = true,
+    bool checkAmbiguous = false,
+  }) {
+    test(label, () async {
+      final store = InMemoryTmdbMatchStore();
+      final client = _fakeClient(searchResults: results, details: details);
+      final matcher = TmdbIdentityService(
+        config: () => _config(smartMatch: smart),
+        service: TmdbService(
+          config: () => _config(smartMatch: smart),
+          client: client,
+        ),
+        store: store,
+      );
+      final outcome = await matcher.match(
+        TmdbMatchRequest(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitle: title,
+          vodName: preDetail ? null : title,
+          vodTypeName: kind,
+          vodYear: year,
+          preDetail: preDetail,
+        ),
+      );
+      expect(outcome.item, isNull);
+      expect(outcome.result, isA<TmdbMatchMiss>());
+      if (checkAmbiguous) {
+        expect(
+          (outcome.result as TmdbMatchMiss).reason,
+          TmdbMissReason.ambiguous,
+        );
+      }
+      expect(store.find(siteKey: 's', vodId: 'v', sourceTitle: title), isNull);
+    });
+  }
+
+  group('review regressions: incomplete evidence and current manual ownership', () {
+    missCase(
+      'known live-action candidate is rejected even when detail returns 404',
+      [result(2, 2025, 18)],
+      {},
+      kind: '动漫',
+      year: '2025',
+    );
+    missCase(
+      'failed animation detail cannot give live-action a split-score advantage',
+      [result(2, 2025, 18), result(1, 2020, 16)],
+      {'/tv/2': detail(2, 2025, 18)},
+      checkAmbiguous: true,
+    );
+    missCase(
+      'preDetail smart near-year TV tie does not bind before source details',
+      [result(2, 2024, 18), result(3, 2024, 18)],
+      {'/tv/2': detail(2, 2024, 18), '/tv/3': detail(3, 2024, 18)},
+      preDetail: true,
+      year: '2025',
+      checkAmbiguous: true,
+    );
+    missCase(
+      'strict same-year TV tie does not silently choose the first result',
+      [result(2, 2025, 18), result(3, 2025, 18)],
+      {'/tv/2': detail(2, 2025, 18), '/tv/3': detail(3, 2025, 18)},
+      smart: false,
+      year: '2025',
+      checkAmbiguous: true,
+    );
+    missCase(
+      'ended older anime does not qualify through a current last-air year',
+      [result(1, 2020, 16)],
+      {
+        '/tv/1': {...detail(1, 2020, 16), 'last_air_date': '2025-01-01'},
+      },
+      kind: '动漫',
+      year: '2025',
+    );
+
+    test('single movie survives duplicate versions of episode one', () async {
+      final client = _fakeClient(
+        searchResults: [_movieSearchResult(id: 4, title: title)],
+        details: {
+          '/movie/4': {'id': 4, 'title': title},
+        },
+      );
+      final matcher = TmdbIdentityService(
+        config: () => _config(),
+        service: TmdbService(config: () => _config(), client: client),
+        store: InMemoryTmdbMatchStore(),
+      );
+      final outcome = await matcher.match(
+        TmdbMatchRequest(
+          siteKey: 's',
+          vodId: 'movie',
+          sourceTitle: title,
+          playLines: [
+            VodPlayLine(
+              flag: '正片',
+              episodes: [
+                for (final quality in ['480p', '720p', '1080p'])
+                  VodEpisode(name: '第1集 $quality', url: quality),
+              ],
+            ),
+          ],
+        ),
+      );
+      expect(outcome.item?.tmdbId, 4);
+    });
+
+    for (final authFailure in [false, true]) {
+      test(
+        authFailure
+            ? 'cached detail auth failures still propagate'
+            : 'cached detail cancellation still preserves the cache',
+        () async {
+          var current = true;
+          final store = InMemoryTmdbMatchStore();
+          store.putAuto(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitle: title,
+            item: const TmdbItem(
+              tmdbId: 2,
+              mediaType: TmdbMediaType.tv,
+              title: title,
+            ),
+            matchedAt: 1,
+          );
+          final client = MockClient((request) async {
+            current = false;
+            return http.Response(
+              authFailure ? '{}' : jsonEncode(detail(2, 2025, 18)),
+              authFailure ? 401 : 200,
+              headers: {'content-type': 'application/json'},
+            );
+          });
+          final matcher = TmdbIdentityService(
+            config: () => _config(),
+            service: TmdbService(config: () => _config(), client: client),
+            store: store,
+          );
+          await expectLater(
+            matcher.match(
+              const TmdbMatchRequest(
+                siteKey: 's',
+                vodId: 'v',
+                sourceTitle: title,
+              ),
+              isCurrent: () => authFailure || current,
+            ),
+            throwsA(
+              authFailure
+                  ? isA<TmdbAuthException>()
+                  : isA<TmdbCancelledException>(),
+            ),
+          );
+          expect(
+            store
+                .find(siteKey: 's', vodId: 'v', sourceTitle: title)
+                ?.identity
+                .tmdbId,
+            2,
+          );
+        },
+      );
+    }
+    test('manual binding written while cached detail is in flight wins the outcome', () async {
+      final store = InMemoryTmdbMatchStore();
+      store.putAuto(
+        siteKey: 's',
+        vodId: 'v',
+        sourceTitle: title,
+        item: const TmdbItem(
+          tmdbId: 2,
+          mediaType: TmdbMediaType.tv,
+          title: title,
+        ),
+        matchedAt: 1,
+      );
+      final client = MockClient((request) async {
+        store.putManual(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitles: [title],
+          item: const TmdbItem(
+            tmdbId: 1,
+            mediaType: TmdbMediaType.tv,
+            title: title,
+          ),
+          matchedAt: 2,
+        );
+        return http.Response(
+          jsonEncode(detail(2, 2025, 18)),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final matcher = TmdbIdentityService(
+        config: () => _config(),
+        service: TmdbService(config: () => _config(), client: client),
+        store: store,
+      );
+      final outcome = await matcher.match(
+        const TmdbMatchRequest(siteKey: 's', vodId: 'v', sourceTitle: title),
+      );
+      expect(outcome.item?.tmdbId, 1);
+      expect(outcome.level, 'manual');
+      expect(
+        store.find(siteKey: 's', vodId: 'v', sourceTitle: title)?.isManual,
+        isTrue,
+      );
+    });
+
+    test(
+      'manual binding written during a fresh search wins the returned identity',
+      () async {
+        final store = InMemoryTmdbMatchStore();
+        final client = MockClient((request) async {
+          store.putManual(
+            siteKey: 's',
+            vodId: 'v',
+            sourceTitles: [title],
+            item: const TmdbItem(
+              tmdbId: 1,
+              mediaType: TmdbMediaType.tv,
+              title: title,
+            ),
+            matchedAt: 2,
+          );
+          final payload = request.url.path.endsWith('/search/multi')
+              ? {
+                  'results': [result(2, 2025, 18)],
+                }
+              : detail(2, 2025, 18);
+          return http.Response(
+            jsonEncode(payload),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+        final matcher = TmdbIdentityService(
+          config: () => _config(),
+          service: TmdbService(config: () => _config(), client: client),
+          store: store,
+        );
+        final outcome = await matcher.match(
+          const TmdbMatchRequest(siteKey: 's', vodId: 'v', sourceTitle: title),
+        );
+        expect(outcome.item?.tmdbId, 1);
+        expect(outcome.level, 'manual');
+      },
+    );
+
+    test('season-year validation and disambiguation share at most six detail requests', () async {
+      final requests = <Uri>[];
+      final client = _fakeClient(
+        requests: requests,
+        searchResults: [for (var id = 1; id <= 8; id++) result(id, 2020, 18)],
+        details: {
+          for (var id = 1; id <= 8; id++)
+            '/tv/$id': {
+              ...detail(id, 2020, 18),
+              'seasons': [
+                {
+                  'season_number': 2,
+                  'episode_count': 24,
+                  'air_date': '2025-01-01',
+                },
+              ],
+            },
+        },
+      );
+      final matcher = TmdbIdentityService(
+        config: () => _config(),
+        service: TmdbService(config: () => _config(), client: client),
+        store: InMemoryTmdbMatchStore(),
+      );
+      await matcher.match(
+        const TmdbMatchRequest(
+          siteKey: 's',
+          vodId: 'v',
+          sourceTitle: title,
+          vodName: '$title 第二季',
+          vodYear: '2025',
+        ),
+      );
+      final details = requests
+          .where((uri) => !uri.path.contains('search'))
+          .toList();
+      expect(details.length, lessThanOrEqualTo(6));
+      expect(
+        details.map((uri) => uri.path).toSet().length,
+        details.length,
+        reason: 'season-year and scoring must reuse the same per-request detail evidence',
+      );
     });
   });
 }

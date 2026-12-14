@@ -365,7 +365,7 @@ SourceEpisodeEvidence extractSourceEpisodeEvidence({
       }
     }
     final flagCount =
-        (distinctNumbers.length >= 2 && numberedItems * 2 >= rawCount)
+        (distinctNumbers.isNotEmpty && numberedItems * 2 >= rawCount)
         ? distinctNumbers.length
         : rawCount;
     final contiguous =
@@ -654,7 +654,6 @@ bool isAutoMatchIncompatible({
   required TmdbItem item,
   required Map<String, Object?>? detail,
 }) {
-  if (detail == null) return false;
   if (animationKindScore(sourceKind, isTmdbAnimation(item, detail)) < 0) {
     return true;
   }
@@ -682,6 +681,13 @@ int activeBroadcastYearBonus(
       if (firstYear(_asString(entry['air_date'])) == sourceYear) return 120;
     }
   }
+  final status = (_asString(detail['status']) ?? '').toLowerCase();
+  if (status == 'ended' || status == 'canceled') return 0;
+  final ongoing =
+      detail['in_production'] == true ||
+      status == 'returning series' ||
+      status == 'in production';
+  if (!ongoing) return 0;
   return firstYear(_asString(detail['last_air_date'])) >= sourceYear ? 80 : 0;
 }
 

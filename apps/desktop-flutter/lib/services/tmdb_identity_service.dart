@@ -303,6 +303,7 @@ class TmdbIdentityService {
       vodId: request.vodId,
       sourceTitle: request.sourceTitle,
     );
+    final details = _MatchDetailRequests(_service, live);
     final cached = readCache();
     final revalidate =
         cached != null &&
@@ -322,8 +323,22 @@ class TmdbIdentityService {
     if (cached != null && !revalidate) {
       if (!revalidateAutomaticCache && !cached.isManual) {
         final cachedItem = cached.toItem();
-        final cachedDetail = await _fetchDisambiguationDetail(cachedItem);
+        final cachedDetail = await _fetchDisambiguationDetail(
+          cachedItem,
+          details,
+        );
         if (!live()) throw const TmdbCancelledException();
+        final latest = readCache();
+        if (latest != null &&
+            !identical(latest, cached) &&
+            (latest.isManual ||
+                !latest.sameIdentity(cached) ||
+                latest.matchedAt != cached.matchedAt)) {
+          return TmdbMatchOutcome(
+            result: TmdbMatchHit(latest),
+            level: latest.isManual ? 'manual' : 'cache',
+          );
+        }
         final unwantedSplit =
             cachedDetail != null &&
             isUnwantedSplitSeasonVariant(
@@ -331,14 +346,12 @@ class TmdbIdentityService {
               _detailTitle(cachedDetail),
             );
         final cacheKeyword = request.searchKeyword ?? request.sourceTitle;
-        final incompatible =
-            cachedDetail != null &&
-            isAutoMatchIncompatible(
-              sourceKind: request.sourceKindFor(cacheKeyword),
-              episodeEvidence: request.episodeEvidenceFor(cacheKeyword),
-              item: cachedItem,
-              detail: cachedDetail,
-            );
+        final incompatible = isAutoMatchIncompatible(
+          sourceKind: request.sourceKindFor(cacheKeyword),
+          episodeEvidence: request.episodeEvidenceFor(cacheKeyword),
+          item: cachedItem,
+          detail: cachedDetail,
+        );
         if (unwantedSplit || incompatible) {
           final discard = _store.prepareAutomaticDiscard(
             siteKey: request.siteKey,
@@ -422,6 +435,7 @@ class TmdbIdentityService {
           keyword,
           request,
           year,
+          details,
           onSeasonError: revalidateAutomaticCache ? incompleteEvidence : null,
           onAmbiguous: () => sawAmbiguous = true,
         );
@@ -439,8 +453,9 @@ class TmdbIdentityService {
 
     // 搜索期间可能有手动绑定或更新的自动证据；旧请求不能覆盖它或返回旧结论。
     TmdbMatchOutcome? interveningHit() {
-      if (!revalidateAutomaticCache) return null;
       final latest = readCache();
+      if (latest?.isManual == true) return cacheHit(latest!);
+      if (!revalidateAutomaticCache) return null;
       if (latest == null) return null;
       final unchanged =
           !latest.isManual &&
@@ -851,7 +866,8 @@ class TmdbIdentityService {
     List<TmdbItem> items,
     String keyword,
     TmdbMatchRequest request,
-    int sourceYearValue, {
+    int sourceYearValue,
+    _MatchDetailRequests details, {
     void Function(Object)? onSeasonError,
     void Function()? onAmbiguous,
   }) async {
@@ -865,24 +881,25 @@ class TmdbIdentityService {
       keyword,
       matchText,
       sourceYearValue,
+      details,
       onSeasonError: onSeasonError,
     );
     if (exactMatches.length == 1) {
       final single = exactMatches.first;
-      final detail = await _fetchDisambiguationDetail(single);
-      if (detail != null &&
-          isAutoMatchIncompatible(
-            sourceKind: sourceKind,
-            episodeEvidence: episodeEvidence,
-            item: single,
-            detail: detail,
-          )) {
+      final detail = await _fetchDisambiguationDetail(single, details);
+      if (isAutoMatchIncompatible(
+        sourceKind: sourceKind,
+        episodeEvidence: episodeEvidence,
+        item: single,
+        detail: detail,
+      )) {
         if (sourceYearValue > 0 && config.smartMatch) {
           final older = await _matchOlderSeries(
             items,
             keyword,
             request,
             sourceYearValue,
+            details,
             onAmbiguous: onAmbiguous,
           );
           if (older != null) return (item: older, level: 'smart');
@@ -896,18 +913,11 @@ class TmdbIdentityService {
       return (item: single, level: 'strict');
     }
     if (exactMatches.length > 1) {
-      if (request.preDetail &&
-          sourceKind == SourceKind.unknown &&
-          !episodeEvidence.hasSignal &&
-          !request.hasSourcePeople &&
-          shouldDeferPreVodExactTie(exactMatches[0], exactMatches[1])) {
-        onAmbiguous?.call();
-        return null;
-      }
       final chosen = await _chooseFromMultipleMatches(
         exactMatches,
         keyword,
         request,
+        details,
         broadcastYear: 0,
         smartMode: config.smartMatch,
         onAmbiguous: onAmbiguous,
@@ -919,6 +929,7 @@ class TmdbIdentityService {
           keyword,
           request,
           sourceYearValue,
+          details,
           onAmbiguous: onAmbiguous,
         );
         if (older != null) return (item: older, level: 'smart');
@@ -932,6 +943,7 @@ class TmdbIdentityService {
         keyword,
         request,
         sourceYearValue,
+        details,
         onAmbiguous: onAmbiguous,
       );
       if (older != null) return (item: older, level: 'smart');
@@ -942,6 +954,7 @@ class TmdbIdentityService {
       keyword,
       request,
       sourceYearValue,
+      details,
     );
     if (contained != null) return (item: contained, level: 'containedYear');
 
@@ -952,6 +965,7 @@ class TmdbIdentityService {
       keyword,
       request,
       sourceYearValue,
+      details,
       onAmbiguous: onAmbiguous,
     );
     if (smart != null) return (item: smart, level: 'smart');
@@ -962,7 +976,8 @@ class TmdbIdentityService {
     List<TmdbItem> items,
     String keyword,
     String matchText,
-    int sourceYearValue, {
+    int sourceYearValue,
+    _MatchDetailRequests details, {
     void Function(Object)? onSeasonError,
   }) async {
     final normalized = normalizeTitle(keyword);
@@ -984,6 +999,7 @@ class TmdbIdentityService {
         season,
         sourceYearValue,
         onSeasonError,
+        details,
       )) {
         matches.add(item);
       }
@@ -996,7 +1012,8 @@ class TmdbIdentityService {
     List<TmdbItem> items,
     String keyword,
     TmdbMatchRequest request,
-    int sourceYearValue, {
+    int sourceYearValue,
+    _MatchDetailRequests details, {
     void Function()? onAmbiguous,
   }) async {
     final sameTitle = await _collectExactMatches(
@@ -1004,6 +1021,7 @@ class TmdbIdentityService {
       keyword,
       request.matchSourceText,
       0,
+      details,
     );
     if (sameTitle.isEmpty) return null;
     final conflict = hasAnimationVsLiveActionConflict(sameTitle);
@@ -1028,6 +1046,7 @@ class TmdbIdentityService {
       older,
       keyword,
       request,
+      details,
       broadcastYear: sourceYearValue,
       smartMode: true,
       onAmbiguous: onAmbiguous,
@@ -1040,6 +1059,7 @@ class TmdbIdentityService {
     String keyword,
     TmdbMatchRequest request,
     int sourceYearValue,
+    _MatchDetailRequests details,
   ) async {
     if (sourceYearValue <= 0) return null;
     final normalized = normalizeTitle(keyword);
@@ -1053,15 +1073,15 @@ class TmdbIdentityService {
       final title = normalizeTitle(removeYearFromTitle(item.title, itemYear));
       if (title.length < 4 || normalized.length < 4) continue;
       if (!title.contains(normalized) && !normalized.contains(title)) continue;
-      final detail = await _fetchDisambiguationDetail(item);
-      if (detail != null &&
-          (isUnwantedSplitSeasonVariant(matchText, _detailTitle(detail)) ||
-              isAutoMatchIncompatible(
-                sourceKind: sourceKind,
-                episodeEvidence: episodeEvidence,
-                item: item,
-                detail: detail,
-              ))) {
+      final detail = await _fetchDisambiguationDetail(item, details);
+      if ((detail != null &&
+              isUnwantedSplitSeasonVariant(matchText, _detailTitle(detail))) ||
+          isAutoMatchIncompatible(
+            sourceKind: sourceKind,
+            episodeEvidence: episodeEvidence,
+            item: item,
+            detail: detail,
+          )) {
         continue;
       }
       return item;
@@ -1074,7 +1094,8 @@ class TmdbIdentityService {
     List<TmdbItem> items,
     String keyword,
     TmdbMatchRequest request,
-    int sourceYearValue, {
+    int sourceYearValue,
+    _MatchDetailRequests details, {
     void Function()? onAmbiguous,
   }) async {
     final normalized = normalizeTitle(keyword);
@@ -1106,6 +1127,7 @@ class TmdbIdentityService {
         exactYear,
         keyword,
         request,
+        details,
         onAmbiguous: onAmbiguous,
       );
     }
@@ -1114,6 +1136,7 @@ class TmdbIdentityService {
         closeYear,
         keyword,
         request,
+        details,
         onAmbiguous: onAmbiguous,
       );
     }
@@ -1122,6 +1145,7 @@ class TmdbIdentityService {
         sameTitle,
         keyword,
         request,
+        details,
         onAmbiguous: onAmbiguous,
       );
     }
@@ -1131,24 +1155,25 @@ class TmdbIdentityService {
   Future<TmdbItem?> _resolveSmartCandidates(
     List<TmdbItem> matches,
     String keyword,
-    TmdbMatchRequest request, {
+    TmdbMatchRequest request,
+    _MatchDetailRequests details, {
     void Function()? onAmbiguous,
   }) async {
     if (matches.isEmpty) return null;
     if (matches.length == 1) {
       final single = matches.first;
-      final detail = await _fetchDisambiguationDetail(single);
-      if (detail != null &&
-          (isUnwantedSplitSeasonVariant(
+      final detail = await _fetchDisambiguationDetail(single, details);
+      if ((detail != null &&
+              isUnwantedSplitSeasonVariant(
                 request.matchSourceText,
                 _detailTitle(detail),
-              ) ||
-              isAutoMatchIncompatible(
-                sourceKind: request.sourceKindFor(keyword),
-                episodeEvidence: request.episodeEvidenceFor(keyword),
-                item: single,
-                detail: detail,
-              ))) {
+              )) ||
+          isAutoMatchIncompatible(
+            sourceKind: request.sourceKindFor(keyword),
+            episodeEvidence: request.episodeEvidenceFor(keyword),
+            item: single,
+            detail: detail,
+          )) {
         return null;
       }
       return single;
@@ -1157,6 +1182,7 @@ class TmdbIdentityService {
       matches,
       keyword,
       request,
+      details,
       broadcastYear: 0,
       smartMode: true,
       onAmbiguous: onAmbiguous,
@@ -1167,24 +1193,31 @@ class TmdbIdentityService {
   Future<TmdbItem?> _chooseFromMultipleMatches(
     List<TmdbItem> matches,
     String keyword,
-    TmdbMatchRequest request, {
+    TmdbMatchRequest request,
+    _MatchDetailRequests detailRequests, {
     required int broadcastYear,
     required bool smartMode,
     void Function()? onAmbiguous,
   }) async {
+    if (request.preDetail &&
+        matches.length > 1 &&
+        request.sourceKindFor(keyword) == SourceKind.unknown &&
+        !request.episodeEvidenceFor(keyword).hasSignal &&
+        !request.hasSourcePeople &&
+        shouldDeferPreVodExactTie(matches[0], matches[1])) {
+      onAmbiguous?.call();
+      return null;
+    }
     const maxCandidates = 6;
     final count = matches.length < maxCandidates
         ? matches.length
         : maxCandidates;
     final pool = matches.sublist(0, count);
-    final details = await _fetchDisambiguationDetails(pool);
+    final details = await _fetchDisambiguationDetails(pool, detailRequests);
     final matchText = request.matchSourceText;
     final sourceKind = request.sourceKindFor(keyword);
     final episodeEvidence = request.episodeEvidenceFor(keyword);
-    final hasAnimationConflict = hasAnimationVsLiveActionConflict(
-      pool,
-      details,
-    );
+    final completeDetails = details.every((detail) => detail != null);
 
     const minScore = -1 << 30;
     TmdbItem? best;
@@ -1198,25 +1231,30 @@ class TmdbIdentityService {
           isUnwantedSplitSeasonVariant(matchText, _detailTitle(detail))) {
         continue;
       }
-      final splitScore = detail == null
+      final scoringDetail = completeDetails ? detail : null;
+      final splitScore = scoringDetail == null
           ? 0
-          : splitSeasonDetailScore(matchText, _detailTitle(detail));
+          : splitSeasonDetailScore(matchText, _detailTitle(scoringDetail));
       final animScore = animationKindScore(
         sourceKind,
         isTmdbAnimation(item, detail),
       );
-      final epScore = episodeCountScore(episodeEvidence, item, detail);
-      final yearScore = activeBroadcastYearBonus(broadcastYear, item, detail);
+      final epScore = episodeCountScore(episodeEvidence, item, scoringDetail);
+      final yearScore = activeBroadcastYearBonus(
+        broadcastYear,
+        item,
+        scoringDetail,
+      );
       if (animScore < 0 || epScore <= -55) continue;
       if (broadcastYear > 0 && yearScore == 0) continue;
       final peopleScore = peopleMatchScore(
-        detail,
+        scoringDetail,
         actor: request.vodActor,
         director: request.vodDirector,
         content: request.vodContent,
       );
       final countryScore = explicitCountryMatchScore(
-        detail,
+        scoringDetail,
         area: request.vodArea,
         typeName: request.vodTypeName,
         remarks: request.vodRemarks,
@@ -1249,11 +1287,8 @@ class TmdbIdentityService {
     final minGap = smartMode ? 25 : 50;
     final gap = secondScore == minScore ? bestScore : bestScore - secondScore;
     if (bestScore >= 0 && gap >= minGap) return best;
-    if (hasAnimationConflict || broadcastYear > 0) {
-      onAmbiguous?.call();
-      return null;
-    }
-    return best;
+    onAmbiguous?.call();
+    return null;
   }
 
   /// `detailTitle` = `name + original_name + title + original_title`（`01` §5.4）。
@@ -1266,6 +1301,7 @@ class TmdbIdentityService {
 
   Future<List<Map<String, Object?>?>> _fetchDisambiguationDetails(
     List<TmdbItem> pool,
+    _MatchDetailRequests requests,
   ) async {
     const concurrency = 3;
     final details = List<Map<String, Object?>?>.filled(pool.length, null);
@@ -1274,7 +1310,8 @@ class TmdbIdentityService {
           ? start + concurrency
           : pool.length;
       final batch = await Future.wait([
-        for (var i = start; i < end; i++) _fetchDisambiguationDetail(pool[i]),
+        for (var i = start; i < end; i++)
+          _fetchDisambiguationDetail(pool[i], requests),
       ]);
       for (var i = 0; i < batch.length; i++) {
         details[start + i] = batch[i];
@@ -1285,9 +1322,10 @@ class TmdbIdentityService {
 
   Future<Map<String, Object?>?> _fetchDisambiguationDetail(
     TmdbItem item,
+    _MatchDetailRequests requests,
   ) async {
     try {
-      return await _service.detail(item, includeRelated: false);
+      return await requests.load(item);
     } on TmdbAuthException {
       rethrow;
     } on TmdbCancelledException {
@@ -1303,6 +1341,7 @@ class TmdbIdentityService {
     int seasonNumber,
     int sourceYearValue,
     void Function(Object)? onError,
+    _MatchDetailRequests requests,
   ) async {
     if (item.mediaType != TmdbMediaType.tv ||
         seasonNumber <= 0 ||
@@ -1310,8 +1349,8 @@ class TmdbIdentityService {
       return false;
     }
     try {
-      final detail = await _service.detail(item, includeRelated: false);
-      final seasons = detail['seasons'];
+      final detail = await requests.load(item);
+      final seasons = detail?['seasons'];
       if (seasons is! List) return false;
       for (final raw in seasons) {
         if (raw is! Map) continue;
@@ -1335,6 +1374,30 @@ class TmdbIdentityService {
 // ---------------------------------------------------------------------------
 // 内部工具
 // ---------------------------------------------------------------------------
+
+class _MatchDetailRequests {
+  _MatchDetailRequests(this.service, this.isCurrent);
+
+  final TmdbService service;
+  final bool Function() isCurrent;
+  final _requests = <String, Future<Map<String, Object?>?>>{};
+
+  Future<Map<String, Object?>?> load(TmdbItem item) async {
+    if (!isCurrent()) throw const TmdbCancelledException();
+    final key = item.identity?.key;
+    if (key == null) return null;
+    final existing = _requests[key];
+    if (existing != null) return existing;
+    if (_requests.length >= 6) return null;
+    return _requests[key] = _fetch(item);
+  }
+
+  Future<Map<String, Object?>?> _fetch(TmdbItem item) async {
+    final result = await service.detail(item, includeRelated: false);
+    if (!isCurrent()) throw const TmdbCancelledException();
+    return result;
+  }
+}
 
 String? _string(Object? value) {
   if (value == null) return null;
