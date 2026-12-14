@@ -1513,28 +1513,6 @@ class PlayerController extends ChangeNotifier {
     try {
       final platform = _player.platform;
       if (option.id == SubtitleOption.offId) {
-        if (platform is NativePlayer) {
-          return await _serializeSubtitleWrite(() async {
-            if (!isCurrent()) return false;
-            final previous = await _readNativeProperty(platform, 'sid');
-            await platform.setProperty('sid', 'no');
-            final actual = (await platform.getProperty('sid')).trim();
-            if (actual != 'no') {
-              await _restoreNativeSid(platform, previous, session);
-              throw StateError(
-                'MPV did not disable the previous subtitle track',
-              );
-            }
-            if (!isCurrent()) {
-              await _restoreNativeSid(platform, previous, session);
-              return false;
-            }
-            _selectedSubtitle = SubtitleOption.off;
-            _selectedSubtitleDocument = null;
-            _publishNativeSubtitleTrack(platform, 'no', SubtitleOption.off);
-            return true;
-          });
-        }
         final previous = _player.state.track.subtitle;
         await _serializeSubtitleWrite(
           () => _player.setSubtitleTrack(SubtitleTrack.no()),
@@ -1550,14 +1528,22 @@ class PlayerController extends ChangeNotifier {
         return true;
       }
       if (option.isExternal) {
-        if (platform is NativePlayer) {
-          return await _selectNativeExternalSubtitle(
-            platform,
-            option,
-            headers: headers,
-            session: session,
-            isCurrent: isCurrent,
-          );
+        if (platform is NativePlayer &&
+            await _supportsNativeSubtitleCommands(platform)) {
+          if (!isCurrent()) return false;
+          try {
+            return await _selectNativeExternalSubtitle(
+              platform,
+              option,
+              headers: headers,
+              session: session,
+              isCurrent: isCurrent,
+            );
+          } on UnsupportedError {
+            // Fall back to setSubtitleTrack on narrow NativePlayer fakes.
+          } on NoSuchMethodError {
+            // Fall back to setSubtitleTrack on narrow NativePlayer fakes.
+          }
         }
         return await _selectExternalSubtitleWithPlayer(
           option,
@@ -1574,8 +1560,11 @@ class PlayerController extends ChangeNotifier {
         );
       }
       final trackId = option.id.substring('embedded:'.length);
-      if (platform is NativePlayer) {
-        return await _serializeSubtitleWrite(() async {
+      if (platform is NativePlayer &&
+          await _supportsNativeSubtitleCommands(platform)) {
+        if (!isCurrent()) return false;
+        try {
+          return await _serializeSubtitleWrite(() async {
           if (!isCurrent()) return false;
           final previous = await _readNativeProperty(platform, 'sid');
           final selected = await _writeNativeSid(
@@ -1597,7 +1586,12 @@ class PlayerController extends ChangeNotifier {
           _selectedSubtitleDocument = null;
           _publishNativeSubtitleTrack(platform, trackId, option);
           return true;
-        });
+          });
+        } on UnsupportedError {
+          // Fall back to setSubtitleTrack on narrow NativePlayer fakes.
+        } on NoSuchMethodError {
+          // Fall back to setSubtitleTrack on narrow NativePlayer fakes.
+        }
       }
       final previous = _player.state.track.subtitle;
       await _serializeSubtitleWrite(
@@ -1683,6 +1677,19 @@ class PlayerController extends ChangeNotifier {
       return (await player.getProperty(property)).trim();
     } catch (_) {
       return '';
+    }
+  }
+
+  Future<bool> _supportsNativeSubtitleCommands(NativePlayer player) async {
+    try {
+      final sid = (await player.getProperty('sid')).trim();
+      return sid.isNotEmpty;
+    } on UnsupportedError {
+      return false;
+    } on NoSuchMethodError {
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -2243,6 +2250,8 @@ class PlayerController extends ChangeNotifier {
   Set<String> _invalidateSubtitleSession() {
     _subtitleSession++;
     _subtitleSelection++;
+    _subtitleWrites = Future<void>.value();
+    _pendingSubtitleWrites = 0;
     _mpvSubtitleTrackCache.clear();
     _loadedExternalSubtitles.clear();
     _externalTrackFiles.clear();
@@ -2635,7 +2644,6 @@ class PlayerController extends ChangeNotifier {
     final cancellation = isCurrent == null ? null : Completer<void>();
     _liveOpenCancellation = cancellation;
     try {
-      if (_pendingSubtitleWrites > 0) await _waitForSubtitleWrites();
       if (_disposed || (isCurrent != null && !isCurrent())) {
         return _failure(url, 'Playback superseded', stopwatch);
       }
