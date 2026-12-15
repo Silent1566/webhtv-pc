@@ -17,6 +17,7 @@ import 'package:webhtv_pc/services/douban_recommendation_service.dart';
 import 'package:webhtv_pc/services/external_meta_service.dart';
 import 'package:webhtv_pc/services/home_art_service.dart';
 import 'package:webhtv_pc/services/storage.dart';
+import 'package:webhtv_pc/services/tmdb_cache.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
 
 const imageBase = 'https://images.tmdb.org/t/p/w500';
@@ -197,6 +198,8 @@ void main() {
   });
 
   test('首页续播在TMDB匹配后显示规范集号和刮削集标题', () async {
+    final dir = await Directory.systemTemp.createTemp('home-season-cache');
+    addTearDown(() => dir.delete(recursive: true));
     final history = row(episodeName: 'S01E01.2024.2160p.IQ.WEB-DL.H265');
     final item = TmdbItem(
       tmdbId: 336223,
@@ -205,6 +208,7 @@ void main() {
     );
     final requests = <String>[];
     final tmdb = TmdbService(
+      cache: TmdbCache(cacheDir: dir.path),
       config: () => const TmdbConfig(apiKey: 'fixture'),
       client: MockClient((request) async {
         requests.add(request.url.path);
@@ -245,6 +249,15 @@ void main() {
       hasLength(1),
     );
     expect(resolved[homeHistoryKey(history)]!.episodeLabel, '第1集 · 归来的声音');
+
+    final requestCount = requests.length;
+    final rail = await service.resolveHistory(
+      [history],
+      pipeline: only([MetaSourceKind.tmdb]),
+      match: (_) async => item,
+    );
+    expect(rail[homeHistoryKey(history)]!.episodeLabel, '第1集 · 归来的声音');
+    expect(requests, hasLength(requestCount), reason: '普通轨道只读已有分季缓存');
   });
 
   test('匹配失败或季度不明确时不加载刮削集名', () async {
