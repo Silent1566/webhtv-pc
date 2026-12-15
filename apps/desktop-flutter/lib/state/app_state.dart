@@ -10634,7 +10634,11 @@ class AppState extends ChangeNotifier
       workTitle: row.vodName,
       movie: row.mediaType == 'movie',
     );
-    var episodeLabel = episode.label;
+    var episodeLabel = row.siteKey == pushSiteKey && episode.number <= 0
+        ? (pushEpisodeLabel(row.episodeName).isEmpty
+              ? episode.raw
+              : pushEpisodeLabel(row.episodeName))
+        : episode.label;
     ({String title, String? poster, String episodeLabel}) original() => (
       title: row.vodName,
       poster: row.vodPic,

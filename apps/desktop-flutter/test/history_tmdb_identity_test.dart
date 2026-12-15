@@ -311,6 +311,11 @@ void main() {
     expect(label('2024 1080P'), '2024 1080P');
     expect(label('花絮 S02E12'), '花絮 S02E12');
     expect(label('[6.17G] 1'), '第1集');
+    expect(label('我的奇妙男友2.S02E12.1080p.mkv', tmdbId: 1), '第12集');
+    expect(label('第12集(3.01 GB)', tmdbId: 1), '第12集');
+    expect(label('更新至第二十四集 · 国语中字'), '更新至第二十四集 · 国语中字');
+    expect(label('第2集 月下重逢'), '第2集 月下重逢');
+    expect(label('第12集（上）'), '第12集（上）');
     expect(label('S02E13'), '第13集');
     expect(label('HD中字'), 'HD中字');
     expect(label('S02E12', type: 'movie'), 'S02E12');
