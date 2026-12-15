@@ -10,9 +10,15 @@
 library;
 
 export 'subtitle_providers/assrt_provider.dart';
+export 'subtitle_providers/gestdown_provider.dart';
 export 'subtitle_providers/http_provider.dart';
 export 'subtitle_providers/local_provider.dart';
+export 'subtitle_providers/opensubtitles_provider.dart';
 export 'subtitle_providers/provider.dart';
 export 'subtitle_providers/registry.dart';
 export 'subtitle_providers/shooter_provider.dart';
+export 'subtitle_providers/subdl_provider.dart';
+export 'subtitle_providers/subsource_provider.dart';
+export 'subtitle_providers/subtis_provider.dart';
+export 'subtitle_providers/subtitle_db_provider.dart';
 export 'subtitle_providers/xunlei_provider.dart';

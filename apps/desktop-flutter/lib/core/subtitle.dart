@@ -27,6 +27,8 @@ class SubtitleOption {
     this.isDefault = false,
     this.format = '',
     this.url,
+    this.providerId = '',
+    this.sourceLabel = '',
   });
 
   /// 播放器内唯一标识：外挂为 `external:<index>`，内嵌为 `embedded:<trackId>`。
@@ -40,6 +42,8 @@ class SubtitleOption {
 
   /// 仅外挂字幕有地址。
   final String? url;
+  final String providerId;
+  final String sourceLabel;
 
   bool get isExternal => kind == SubtitleSourceKind.external;
 
@@ -180,6 +184,8 @@ String inferSubtitleFormat(String url, {String declared = ''}) {
 List<SubtitleOption> externalSubtitleOptions(
   List<SubtitleInfo> subs, {
   void Function(SubtitleInfo sub, String reason)? onDiscard,
+  String providerId = '',
+  String sourceLabel = '',
 }) {
   final options = <SubtitleOption>[];
   for (var index = 0; index < subs.length; index++) {
@@ -204,6 +210,8 @@ List<SubtitleOption> externalSubtitleOptions(
         isDefault: sub.isDefault,
         format: format,
         url: url,
+        providerId: providerId,
+        sourceLabel: sourceLabel,
       ),
     );
   }

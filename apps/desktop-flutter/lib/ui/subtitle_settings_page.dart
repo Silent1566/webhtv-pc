@@ -12,6 +12,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../core/subtitle_settings.dart'
+    show isPrintableAsciiSubtitleCredential;
 import '../services/app_paths.dart';
 import '../state/app_state.dart';
 import 'common.dart';
@@ -57,10 +59,22 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
   late final TextEditingController _token;
   late final TextEditingController _assrtToken;
   late final TextEditingController _directories;
+  late final TextEditingController _subdlToken;
+  late final TextEditingController _openSubtitlesToken;
+  late final TextEditingController _subSourceToken;
   bool _revealToken = false;
   bool _revealAssrtToken = false;
   bool _xunleiEnabled = false;
   bool _shooterEnabled = false;
+  bool _subtitleDbEnabled = false;
+  bool _gestdownEnabled = false;
+  bool _subtisEnabled = false;
+  bool _subdlEnabled = false;
+  bool _openSubtitlesEnabled = false;
+  bool _subSourceEnabled = false;
+  bool _revealSubdlToken = false;
+  bool _revealOpenSubtitlesToken = false;
+  bool _revealSubSourceToken = false;
   String? _endpointError;
 
   String? get _message => _saveStatus.saved == false
@@ -88,6 +102,17 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
     );
     _xunleiEnabled = settings.xunleiEnabled;
     _shooterEnabled = settings.shooterEnabled;
+    _subtitleDbEnabled = settings.subtitleDbEnabled;
+    _gestdownEnabled = settings.gestdownEnabled;
+    _subtisEnabled = settings.subtisEnabled;
+    _subdlEnabled = settings.subdlEnabled;
+    _openSubtitlesEnabled = settings.openSubtitlesEnabled;
+    _subSourceEnabled = settings.subSourceEnabled;
+    _subdlToken = TextEditingController(text: settings.subdlToken);
+    _openSubtitlesToken = TextEditingController(
+      text: settings.openSubtitlesToken,
+    );
+    _subSourceToken = TextEditingController(text: settings.subSourceToken);
   }
 
   @override
@@ -97,6 +122,9 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
     _token.dispose();
     _assrtToken.dispose();
     _directories.dispose();
+    _subdlToken.dispose();
+    _openSubtitlesToken.dispose();
+    _subSourceToken.dispose();
     super.dispose();
   }
 
@@ -132,6 +160,15 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
       assrtToken: _assrtToken.text.trim(),
       xunleiEnabled: _xunleiEnabled,
       shooterEnabled: _shooterEnabled,
+      subtitleDbEnabled: _subtitleDbEnabled,
+      gestdownEnabled: _gestdownEnabled,
+      subtisEnabled: _subtisEnabled,
+      subdlEnabled: _subdlEnabled,
+      subdlToken: _subdlToken.text.trim(),
+      openSubtitlesEnabled: _openSubtitlesEnabled,
+      openSubtitlesToken: _openSubtitlesToken.text.trim(),
+      subSourceEnabled: _subSourceEnabled,
+      subSourceToken: _subSourceToken.text.trim(),
     );
     if (settings == state.subtitleSettings && _saveStatus.saved != false) {
       return;
@@ -157,7 +194,7 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
     await _save();
   }
 
-  /// 已启用的源数量：五个来源彼此独立，逐个问 [SubtitleSettings] 的 getter。
+  /// 已启用的源数量：各来源彼此独立，逐个问 [SubtitleSettings] 的 getter。
   int get _enabledSourceCount {
     final settings = widget.state.subtitleSettings;
     return [
@@ -166,6 +203,12 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
       settings.hasAssrt,
       settings.hasXunlei,
       settings.hasShooter,
+      settings.hasSubtitleDb,
+      settings.hasGestdown,
+      settings.hasSubtis,
+      settings.hasSubdl,
+      settings.hasOpenSubtitles,
+      settings.hasSubSource,
     ].where((enabled) => enabled).length;
   }
 
@@ -176,9 +219,65 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
     return '当前状态：已配置字幕源 · 已启用 $_enabledSourceCount 个源$auto';
   }
 
+  Widget _sourceToggle({
+    required String keyName,
+    required String title,
+    required String subtitle,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) => SwitchListTile(
+    key: ValueKey(keyName),
+    contentPadding: EdgeInsets.zero,
+    title: Text(title),
+    subtitle: Text(subtitle),
+    value: value,
+    onChanged: onChanged,
+  );
+
+  Widget _credentialField({
+    required String fieldKey,
+    required String label,
+    required TextEditingController controller,
+    required bool revealed,
+    required VoidCallback onReveal,
+    String? errorText,
+  }) => TextField(
+    key: ValueKey(fieldKey),
+    controller: controller,
+    onChanged: (_) {
+      setState(() {});
+      _save();
+    },
+    obscureText: !revealed,
+    decoration: InputDecoration(
+      labelText: label,
+      errorText: errorText,
+      suffixIcon: IconButton(
+        key: ValueKey('$fieldKey-reveal'),
+        tooltip: revealed ? '隐藏 $label' : '显示 $label',
+        icon: Icon(revealed ? Icons.visibility_off : Icons.visibility),
+        onPressed: onReveal,
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final subdlKeyValid = _subdlToken.text.trim().isNotEmpty;
+    final openSubtitlesKey = _openSubtitlesToken.text.trim();
+    final openSubtitlesKeyValid = isPrintableAsciiSubtitleCredential(
+      openSubtitlesKey,
+    );
+    final openSubtitlesKeyError =
+        openSubtitlesKey.isEmpty || openSubtitlesKeyValid
+        ? null
+        : 'API Key 只能包含可打印 ASCII 字符';
+    final subSourceKey = _subSourceToken.text.trim();
+    final subSourceKeyValid = isPrintableAsciiSubtitleCredential(subSourceKey);
+    final subSourceKeyError = subSourceKey.isEmpty || subSourceKeyValid
+        ? null
+        : 'API Key 只能包含可打印 ASCII 字符';
     return SettingsRouteScaffold(
       title: const Text('字幕源'),
       wallpaperUrl: widget.state.config?.wallpaper,
@@ -343,6 +442,133 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
               ),
             ],
           ),
+          SettingsSection(
+            title: 'SubtitleDB',
+            children: [
+              _sourceToggle(
+                keyName: 'subtitle-subtitledb-enabled',
+                title: '启用 SubtitleDB 字幕源',
+                subtitle: '免 API Key，可搜索影片及剧集字幕',
+                value: _subtitleDbEnabled,
+                onChanged: (value) {
+                  setState(() => _subtitleDbEnabled = value);
+                  _save();
+                },
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'Gestdown',
+            children: [
+              _sourceToggle(
+                keyName: 'subtitle-gestdown-enabled',
+                title: '启用 Gestdown 字幕源',
+                subtitle: '免 API Key，仅搜索带季集信息的英文剧集字幕',
+                value: _gestdownEnabled,
+                onChanged: (value) {
+                  setState(() => _gestdownEnabled = value);
+                  _save();
+                },
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'Subtis',
+            children: [
+              _sourceToggle(
+                keyName: 'subtitle-subtis-enabled',
+                title: '启用 Subtis 字幕源',
+                subtitle: '免 API Key，搜索电影字幕',
+                value: _subtisEnabled,
+                onChanged: (value) {
+                  setState(() => _subtisEnabled = value);
+                  _save();
+                },
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'SubDL',
+            children: [
+              _credentialField(
+                fieldKey: 'subtitle-subdl-token',
+                label: 'SubDL API Key',
+                controller: _subdlToken,
+                revealed: _revealSubdlToken,
+                onReveal: () =>
+                    setState(() => _revealSubdlToken = !_revealSubdlToken),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              _sourceToggle(
+                keyName: 'subtitle-subdl-enabled',
+                title: '启用 SubDL 字幕源',
+                subtitle: '需要先填写 API Key；留空时不会发起搜索',
+                value: subdlKeyValid && _subdlEnabled,
+                onChanged: !subdlKeyValid
+                    ? null
+                    : (value) {
+                        setState(() => _subdlEnabled = value);
+                        _save();
+                      },
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'OpenSubtitles',
+            children: [
+              _credentialField(
+                fieldKey: 'subtitle-opensubtitles-token',
+                label: 'OpenSubtitles API Key',
+                controller: _openSubtitlesToken,
+                revealed: _revealOpenSubtitlesToken,
+                errorText: openSubtitlesKeyError,
+                onReveal: () => setState(
+                  () => _revealOpenSubtitlesToken = !_revealOpenSubtitlesToken,
+                ),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              _sourceToggle(
+                keyName: 'subtitle-opensubtitles-enabled',
+                title: '启用 OpenSubtitles 字幕源',
+                subtitle: '需要先填写 API Key；留空时不会发起搜索',
+                value: openSubtitlesKeyValid && _openSubtitlesEnabled,
+                onChanged: !openSubtitlesKeyValid
+                    ? null
+                    : (value) {
+                        setState(() => _openSubtitlesEnabled = value);
+                        _save();
+                      },
+              ),
+            ],
+          ),
+          SettingsSection(
+            title: 'SubSource',
+            children: [
+              _credentialField(
+                fieldKey: 'subtitle-subsource-token',
+                label: 'SubSource API Key',
+                controller: _subSourceToken,
+                revealed: _revealSubSourceToken,
+                errorText: subSourceKeyError,
+                onReveal: () => setState(
+                  () => _revealSubSourceToken = !_revealSubSourceToken,
+                ),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              _sourceToggle(
+                keyName: 'subtitle-subsource-enabled',
+                title: '启用 SubSource 字幕源',
+                subtitle: '需要先填写 API Key；留空时不会发起搜索',
+                value: subSourceKeyValid && _subSourceEnabled,
+                onChanged: !subSourceKeyValid
+                    ? null
+                    : (value) {
+                        setState(() => _subSourceEnabled = value);
+                        _save();
+                      },
+              ),
+            ],
+          ),
           SettingsActions(
             children: [
               Text(
@@ -358,6 +584,11 @@ class _SubtitleSettingsPageState extends State<SubtitleSettingsPage> {
             ],
           ),
           const SizedBox(height: AppSpace.xl),
+          Text(
+            'API Key 保存在本机 settings.json；未启用或缺少密钥的服务不会发起搜索。',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: AppSpace.sm),
           Text(
             _statusText,
             key: const ValueKey('subtitle-status'),

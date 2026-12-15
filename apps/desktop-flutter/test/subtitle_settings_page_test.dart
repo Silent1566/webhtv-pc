@@ -90,7 +90,7 @@ void main() {
 
   Finder assrtField() => find.byKey(const ValueKey('subtitle-assrt-token'));
 
-  testWidgets('默认三个源全关，状态行显示未配置', (tester) async {
+  testWidgets('默认五个免密钥源开启，状态行显示已启用 5 个源', (tester) async {
     await pumpPage(tester);
 
     await reveal(tester, assrtField());
@@ -99,19 +99,18 @@ void main() {
 
     final xunlei = find.byKey(const ValueKey('subtitle-xunlei-enabled'));
     await reveal(tester, xunlei);
-    expect(tester.widget<SwitchListTile>(xunlei).value, isFalse);
+    expect(tester.widget<SwitchListTile>(xunlei).value, isTrue);
 
     final shooter = find.byKey(const ValueKey('subtitle-shooter-enabled'));
     await reveal(tester, shooter);
-    expect(tester.widget<SwitchListTile>(shooter).value, isFalse);
+    expect(tester.widget<SwitchListTile>(shooter).value, isTrue);
 
     await reveal(tester, find.byKey(const ValueKey('subtitle-status')));
-    expect(find.textContaining('未配置任何字幕源').hitTestable(), findsOneWidget);
-    expect(find.textContaining('已启用'), findsNothing);
+    expect(find.textContaining('已启用 5 个源').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('填入 ASSRT token 并打开迅雷即时生效，字段正确且统计为 2 个源', (tester) async {
+  testWidgets('填入 ASSRT token 并关闭迅雷即时生效，字段正确且统计为 5 个源', (tester) async {
     await pumpPage(tester);
     const token = 'assrt-token-7f3';
 
@@ -122,14 +121,19 @@ void main() {
     await reveal(tester, xunlei);
     await tester.tap(xunlei);
     await tester.pump();
-    expect(tester.widget<SwitchListTile>(xunlei).value, isTrue);
+    expect(tester.widget<SwitchListTile>(xunlei).value, isFalse);
 
-    await waitUntil(tester, () => state.subtitleSettings.assrtToken.isNotEmpty);
+    await waitUntil(
+      tester,
+      () =>
+          state.subtitleSettings.assrtToken.isNotEmpty &&
+          !state.subtitleSettings.xunleiEnabled,
+    );
     await tester.pumpAndSettle();
 
     expect(state.subtitleSettings.assrtToken, token, reason: '保存要 trim');
-    expect(state.subtitleSettings.xunleiEnabled, isTrue);
-    expect(state.subtitleSettings.shooterEnabled, isFalse);
+    expect(state.subtitleSettings.xunleiEnabled, isFalse);
+    expect(state.subtitleSettings.shooterEnabled, isTrue);
 
     final message = find.byKey(const ValueKey('subtitle-save-message'));
     await reveal(tester, message);
@@ -138,14 +142,21 @@ void main() {
     expect(text, isNot(contains(token)), reason: 'token 不得出现在提示文案里');
 
     await reveal(tester, find.byKey(const ValueKey('subtitle-status')));
-    expect(find.textContaining('已启用 2 个源').hitTestable(), findsOneWidget);
+    expect(find.textContaining('已启用 5 个源').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('清空 ASSRT token 并关掉迅雷后，回到未配置任何字幕源', (tester) async {
     await tester.runAsync(
       () => state.setSubtitleSettings(
-        SubtitleSettings(assrtToken: 'tok-seeded', xunleiEnabled: true),
+        SubtitleSettings(
+          assrtToken: 'tok-seeded',
+          xunleiEnabled: true,
+          shooterEnabled: false,
+          subtitleDbEnabled: false,
+          gestdownEnabled: false,
+          subtisEnabled: false,
+        ),
       ),
     );
     await pumpPage(tester);
@@ -208,7 +219,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('1280×720 下五个分区都可滚到且无溢出', (tester) async {
+  testWidgets('SubtitleDB 开关默认开启，关闭后即时持久化', (tester) async {
+    await pumpPage(tester);
+    final toggle = find.byKey(const ValueKey('subtitle-subtitledb-enabled'));
+    await reveal(tester, toggle);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+
+    await tester.tap(toggle);
+    await tester.pump();
+    await waitUntil(tester, () => !state.subtitleSettings.subtitleDbEnabled);
+
+    expect(state.subtitleSettings.hasSubtitleDb, isFalse);
+    expect(state.subtitleSettings.hasAnyProvider, isTrue);
+    await reveal(tester, find.byKey(const ValueKey('subtitle-status')));
+    expect(find.textContaining('已启用 4 个源').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SubDL 密钥默认隐藏，填写后启用且状态不泄漏密钥', (tester) async {
+    await pumpPage(tester);
+    const token = 'local-subdl-key';
+    final field = find.byKey(const ValueKey('subtitle-subdl-token'));
+    await reveal(tester, field);
+    expect(tester.widget<TextField>(field).obscureText, isTrue);
+    await tester.enterText(field, token);
+    await waitUntil(tester, () => state.subtitleSettings.subdlToken == token);
+
+    final toggle = find.byKey(const ValueKey('subtitle-subdl-enabled'));
+    await reveal(tester, toggle);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.tap(toggle);
+    await tester.pump();
+    await waitUntil(tester, () => state.subtitleSettings.subdlEnabled);
+
+    expect(state.subtitleSettings.hasSubdl, isTrue);
+    expect(state.subtitleSettings.subdlToken, token);
+    await tester.pumpAndSettle();
+    final status = tester.widget<Text>(
+      find.byKey(const ValueKey('subtitle-status')),
+    ).data!;
+    expect(status, isNot(contains(token)));
+    final message = find.byKey(const ValueKey('subtitle-save-message'));
+    if (message.evaluate().isNotEmpty) {
+      expect(tester.widget<Text>(message).data, isNot(contains(token)));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('OpenSubtitles 非 ASCII 密钥显示校验并禁用开关', (tester) async {
+    await pumpPage(tester);
+    final field = find.byKey(
+      const ValueKey('subtitle-opensubtitles-token'),
+    );
+    await reveal(tester, field);
+    await tester.enterText(field, '密钥');
+    await tester.pumpAndSettle();
+
+    final input = tester.widget<TextField>(field);
+    expect(input.decoration!.errorText, 'API Key 只能包含可打印 ASCII 字符');
+    final toggle = find.byKey(
+      const ValueKey('subtitle-opensubtitles-enabled'),
+    );
+    await reveal(tester, toggle);
+    expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+
+    await tester.enterText(field, 'valid-key');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).decoration!.errorText, isNull);
+    expect(
+      tester.widget<SwitchListTile>(toggle).onChanged,
+      isNotNull,
+    );
+  });
+
+  testWidgets('1280×720 下各字幕源都可滚到且无溢出', (tester) async {
     await pumpPage(tester, size: const Size(1280, 720));
     for (final title in const [
       '自动匹配',
@@ -217,6 +302,12 @@ void main() {
       '射手字幕',
       '本地目录',
       'HTTP 字幕源',
+      'SubtitleDB',
+      'Gestdown',
+      'Subtis',
+      'SubDL',
+      'OpenSubtitles',
+      'SubSource',
     ]) {
       await reveal(tester, find.text(title));
       expect(find.text(title).hitTestable(), findsOneWidget, reason: title);
@@ -226,6 +317,15 @@ void main() {
       'subtitle-assrt-token',
       'subtitle-xunlei-enabled',
       'subtitle-shooter-enabled',
+      'subtitle-subtitledb-enabled',
+      'subtitle-gestdown-enabled',
+      'subtitle-subtis-enabled',
+      'subtitle-subdl-token',
+      'subtitle-subdl-enabled',
+      'subtitle-opensubtitles-token',
+      'subtitle-opensubtitles-enabled',
+      'subtitle-subsource-token',
+      'subtitle-subsource-enabled',
       'subtitle-status',
     ]) {
       await reveal(tester, find.byKey(ValueKey(key)));
