@@ -117,6 +117,7 @@ import '../core/edited_hls_timeline.dart';
 import '../core/player_tracks.dart';
 import '../core/pan_check.dart';
 import '../core/protocol.dart';
+import '../core/resume_episode.dart';
 import '../core/proxy_policy.dart';
 import '../core/realtime_sync.dart';
 import '../core/spider_account.dart';
@@ -138,6 +139,8 @@ import '../services/tmdb_route_selector.dart';
 import '../core/viewing_metadata.dart';
 import '../core/tmdb_subscription.dart';
 import '../core/push_parser.dart';
+import '../core/source_meta_resolver.dart';
+import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_playback.dart';
 import '../core/tmdb_title.dart';
@@ -694,6 +697,7 @@ class AppState extends ChangeNotifier
           cache: _tmdbCache,
           routeSelector: _tmdbRoutes,
         );
+    _tmdbService.onSeasonCached = _refreshHistoryMetadata;
     _tmdbAccount =
         tmdbAccount ??
         TmdbAccountService(
@@ -3049,6 +3053,13 @@ class AppState extends ChangeNotifier
   ///
   /// 订阅方必须**重新查库**而不是缓存上一次的结果：写入与通知之间有微小窗口。
   final ValueNotifier<int> progressRevision = ValueNotifier<int>(0);
+
+  /// 重刮可能只更新匹配缓存中的片名或海报，不改变历史行的作品身份。
+  final ValueNotifier<int> historyMetadataRevision = ValueNotifier<int>(0);
+
+  void _refreshHistoryMetadata() {
+    if (!_disposed) historyMetadataRevision.value++;
+  }
 
   /// 已成功落库的进度身份，在 [progressRevision] 通知之前更新。
   ({
@@ -9414,6 +9425,7 @@ class AppState extends ChangeNotifier
         mediaType: identity.mediaType.wireName,
         sourceKey: sourceKey,
       );
+      _refreshHistoryMetadata();
       if (changed > 0) notifyListeners();
     } catch (error) {
       log.warning('回写历史 TMDB 身份失败：$error', scope: 'history');
@@ -10611,6 +10623,74 @@ class AppState extends ChangeNotifier
     } catch (_) {
       return const [];
     }
+  }
+
+  /// 只为可见卡片读取本地刮削结果；保留历史原名用于匹配、分组和续播。
+  ({String title, String? poster, String episodeLabel}) historyCardMetadata(
+    PlaybackHistory row,
+  ) {
+    final episode = ResumeEpisode(
+      row.episodeName,
+      workTitle: row.vodName,
+      movie: row.mediaType == 'movie',
+    );
+    var episodeLabel = episode.label;
+    ({String title, String? poster, String episodeLabel}) original() => (
+      title: row.vodName,
+      poster: row.vodPic,
+      episodeLabel: episodeLabel,
+    );
+    final database = _database;
+    if (database == null || isHistoryReadOnly(row)) return original();
+    final configId = row.sourceKey.isEmpty || row.sourceKey == activeSourceKey
+        ? tmdbConfigId
+        : database.configIdBySourceKey(row.sourceKey);
+    final match = configId == null
+        ? null
+        : DatabaseTmdbMatchStore(database: database, configId: configId).find(
+            siteKey: row.siteKey,
+            vodId: row.vodId,
+            sourceTitle: row.vodName,
+          );
+    final saved = TmdbIdentity.from(row.mediaType, row.tmdbId);
+    final item = match?.toItem();
+    final identity = saved ?? item?.identity;
+    if (identity == null) return original();
+    if (identity.mediaType == TmdbMediaType.movie) {
+      episodeLabel = episode.raw;
+    } else if (episode.hasSeason) {
+      final scraped = episode.scrapedLabel(
+        _tmdbService.cachedSeasonEpisodes(identity, episode.seasonNumber),
+      );
+      if (scraped.isNotEmpty) episodeLabel = scraped;
+    }
+    final detail = _tmdbService.cachedDetail(identity);
+    final matched = item?.identity == identity ? item : null;
+    if (detail == null && matched == null) return original();
+    final tmdb = detail == null
+        ? TmdbDetailData.fromItem(matched!)
+        : TmdbDetailData.fromDetail(
+            detail,
+            imageBase: tmdbConfig.imageBase,
+            backdropBase: tmdbConfig.backdropBase,
+            item: matched ?? TmdbItem(
+              tmdbId: identity.tmdbId,
+              mediaType: identity.mediaType,
+              title: '',
+            ),
+          );
+    final data = SourceMetaResolver.resolve(
+      pipeline: metaPipeline,
+      source: Vod(vodId: row.vodId, vodName: row.vodName, vodPic: row.vodPic),
+      tmdb: tmdb,
+    );
+    return (
+      episodeLabel: episodeLabel,
+      title: data.title.trim().isEmpty ? row.vodName : data.title,
+      poster: metaPipeline.orderOf(MetaField.poster).isEmpty
+          ? null
+          : data.posterUrl ?? row.vodPic,
+    );
   }
 
   /// 历史页的完整记录集，不使用首页/推荐用的 100 条采样上限。
@@ -13893,6 +13973,7 @@ class AppState extends ChangeNotifier
     webDavSyncState.removeListener(notifyListeners);
     webDavSyncState.dispose();
     progressRevision.dispose();
+    historyMetadataRevision.dispose();
     revokeProxySession();
     unawaited(_pythonEnvironment.close());
     _detailRunId++;

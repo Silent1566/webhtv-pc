@@ -8,13 +8,16 @@ import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/history_view.dart';
+import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
+import 'package:webhtv_pc/services/tmdb_stores.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/app.dart';
 import 'package:webhtv_pc/ui/shell_dock_insets.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/diagnostics_pages.dart';
 import 'package:webhtv_pc/ui/library_pages.dart';
+import 'package:webhtv_pc/ui/poster_image.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
@@ -125,6 +128,7 @@ void main() {
   void seedHistory({
     required int id,
     required String vodName,
+    String? vodPic,
     String episodeName = '第1集',
     String siteKey = 'site-a',
     String? vodId,
@@ -138,6 +142,7 @@ void main() {
       siteKey: siteKey,
       vodId: vodId ?? 'v$id',
       vodName: vodName,
+      vodPic: vodPic,
       flag: flag,
       episodeName: episodeName,
       episodeId: episodeId ?? 'http://x/e$id',
@@ -218,6 +223,74 @@ void main() {
   }
 
   group('历史页卡片网格（design/01 §2）', () {
+    testWidgets('已刮削的历史即使原来有文件夹图也显示匹配片名和海报，保留续播记录', (tester) async {
+      const sourceTitle = '我的奇妙男友2 [全集]';
+      const folder = 'https://example.invalid/folder.png';
+      const matched = TmdbItem(
+        tmdbId: 123,
+        mediaType: TmdbMediaType.tv,
+        title: '我的奇妙男友2之恋恋不忘',
+        posterUrl: 'https://example.invalid/scraped.jpg',
+      );
+      seedHistory(
+        id: 1,
+        vodName: sourceTitle,
+        vodPic: folder,
+        episodeName: 'S02E12(3.01 GB)',
+        positionMs: 15000,
+        updatedAt: 1000,
+      );
+      final original = state.historyLibrary().single;
+      await pumpHistory(tester);
+      expect(tester.widget<PosterImage>(find.byType(PosterImage)).url, folder);
+      expect(find.text(sourceTitle), findsOneWidget);
+      void applyMatch(TmdbItem item, int matchedAt) {
+        DatabaseTmdbMatchStore(
+          database: state.database!,
+          configId: state.tmdbConfigId,
+        ).putManual(
+          siteKey: original.siteKey,
+          vodId: original.vodId,
+          sourceTitles: [sourceTitle],
+          item: item,
+          matchedAt: matchedAt,
+        );
+        state.rememberHistoryIdentity(
+          siteKey: original.siteKey,
+          vodId: original.vodId,
+          item: item,
+          sourceKey: original.sourceKey,
+        );
+      }
+
+      applyMatch(matched, 2000);
+      await tester.pump();
+      expect(
+        tester.widget<PosterImage>(find.byType(PosterImage)).url,
+        matched.posterUrl,
+      );
+      expect(find.text(matched.title), findsOneWidget);
+      expect(find.text('第12集'), findsOneWidget);
+      expect(find.text(original.episodeName), findsNothing);
+      final saved = state.historyLibrary().single;
+      expect(saved.vodName, sourceTitle);
+      expect(saved.episodeName, original.episodeName);
+      expect(saved.episodeId, original.episodeId);
+      expect(saved.positionMs, original.positionMs);
+      expect(saved.updatedAt, original.updatedAt);
+
+      final refreshed = matched.copyWith(
+        posterUrl: 'https://example.invalid/refreshed.jpg',
+      );
+      applyMatch(refreshed, 3000);
+      await tester.pump();
+      expect(
+        tester.widget<PosterImage>(find.byType(PosterImage)).url,
+        refreshed.posterUrl,
+        reason: '重刮后作品身份不变，也要刷新海报',
+      );
+    });
+
     testWidgets('渲染为网格，卡片数 == 历史条数', (tester) async {
       seedHistory(id: 1, vodName: '剧集甲', updatedAt: 3000);
       seedHistory(id: 2, vodName: '剧集乙', updatedAt: 2000);

@@ -26,13 +26,14 @@ import '../core/home_feed.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
 import '../core/protocol.dart';
+import '../core/resume_episode.dart';
 import '../core/playback.dart' show parseVodPlayLines;
 import '../core/source_meta_resolver.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../core/tmdb_match_policy.dart';
 import '../core/tmdb_media.dart';
-import '../core/tmdb_title.dart';
+import '../core/tmdb_title.dart' show firstYear;
 import 'external_meta_service.dart';
 import 'tmdb_service.dart';
 import 'storage.dart';
@@ -472,28 +473,22 @@ class HomeMetaService {
         }
         if (stopped()) return;
         var episodeLabel = '';
-        if (row.resolveEpisodeTitle &&
-            matchedItem?.mediaType == TmdbMediaType.tv &&
-            identity != null) {
-          final seasonNumber = sourceSeasonNumber(row.episodeName);
-          final episodeNumber = sourceEpisodeNumber(row.episodeName);
-          if (seasonNumber >= 0 && episodeNumber > 0) {
+        if (matchedItem?.mediaType == TmdbMediaType.tv && identity != null &&
+            row.episodeName.isNotEmpty) {
+          final episode = ResumeEpisode(row.episodeName, workTitle: row.title);
+          if (episode.hasSeason) {
             try {
-              final episodes = await seasons.putIfAbsent((
-                identity,
-                seasonNumber,
-              ), () => _loadEpisodes(matchedItem!, seasonNumber));
+              final season = episode.seasonNumber;
+              final episodes = row.resolveEpisodeTitle
+                  ? await seasons.putIfAbsent(
+                      (identity, season),
+                      () => _loadEpisodes(matchedItem!, season),
+                    )
+                  : _tmdb.cachedSeasonEpisodes(identity, season);
               if (stopped()) return;
-              final episode = episodes
-                  .where((candidate) => candidate.number == episodeNumber)
-                  .firstOrNull;
-              final title = episode?.title.trim() ?? '';
-              if (title.isNotEmpty &&
-                  !_isEpisodePlaceholder(title, episodeNumber)) {
-                episodeLabel = '第$episodeNumber集 · $title';
-              }
+              episodeLabel = episode.scrapedLabel(episodes);
             } catch (_) {
-              // 集元数据失败只保留来源集名，不影响首页其余字段。
+              // 分季失败时保留续播条目已有的集号和作品资料。
             }
           }
         }
@@ -621,15 +616,6 @@ class HomeMetaService {
     );
     return Map.of(result);
   }
-
-  bool _isEpisodePlaceholder(String title, int episodeNumber) => RegExp(
-    r'^(?:(?:episode|ep|e)\s*0*' +
-        episodeNumber.toString() +
-        r'|第\s*0*' +
-        episodeNumber.toString() +
-        r'\s*集)$',
-    caseSensitive: false,
-  ).hasMatch(title);
 
   /// 拼地址口径与 `TmdbDetailData.fromDetail` 一致：背景走 `backdropBase`、
   /// 海报走 `imageBase`，各自取排序后的第一张。

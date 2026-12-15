@@ -13,6 +13,7 @@ import 'detail_recommendation.dart';
 import 'episode_aggregation.dart' show EpisodeFileSize;
 import 'following.dart';
 import 'recommendation_meta.dart';
+import 'resume_episode.dart';
 import 'skip_segments.dart';
 import 'source_key.dart';
 import 'tmdb_identity.dart';
@@ -489,19 +490,28 @@ bool _isResumable(PlaybackHistory row) {
   return ratio > 0 && ratio < _resumeCeiling;
 }
 
-HomeItem _resumeItem(PlaybackHistory row) => HomeItem(
-  kind: HomeItemKind.resume,
-  key: homeHistoryKey(row),
-  title: row.vodName.trim(),
-  poster: _imageOrNull(row.vodPic),
-  // 历史只有年份没有评分，但仍走同一个「年份 · 评分」口径，免得首页几条轨道
-  // 出现两种副信息写法（recommendation_meta.dart）。
-  subtitle: recommendationMeta(row.vodYear.trim()),
-  reason: homeResumeReason(row),
-  progress: _progressOf(row),
-  episodeLabel: row.episodeName.trim(),
-  history: row,
-);
+String _resumeLabel(PlaybackHistory row) => ResumeEpisode(
+  row.episodeName,
+  workTitle: row.vodName,
+  movie: row.mediaType == 'movie',
+).label;
+
+HomeItem _resumeItem(PlaybackHistory row) {
+  final label = _resumeLabel(row);
+  return HomeItem(
+    kind: HomeItemKind.resume,
+    key: homeHistoryKey(row),
+    title: row.vodName.trim(),
+    poster: _imageOrNull(row.vodPic),
+    // 历史只有年份没有评分，但仍走同一个「年份 · 评分」口径，免得首页几条轨道
+    // 出现两种副信息写法（recommendation_meta.dart）。
+    subtitle: recommendationMeta(row.vodYear.trim()),
+    reason: homeResumeReason(row, episodeLabel: label),
+    progress: _progressOf(row),
+    episodeLabel: label,
+    history: row,
+  );
+}
 
 /// 续播条目的 key：跨源唯一（02 §1 表）。空 sourceKey 是迁移前的行，
 /// 仍按同一格式拼，不特殊处理。
@@ -729,7 +739,7 @@ bool isLatestAiredHeroEpisode(
 /// 为「刚看完某一集、但全剧还没看完」的历史记录构造大推荐位续看条目。
 HomeItem buildUnfinishedHistoryHeroItem(PlaybackHistory row) {
   if (_isResumable(row)) return _resumeItem(row);
-  final episode = row.episodeName.trim();
+  final episode = _resumeLabel(row);
   final reason = episode.isNotEmpty ? '继续观看 · 上次看到 $episode' : '继续观看';
   return HomeItem(
     kind: HomeItemKind.resume,
@@ -824,7 +834,7 @@ String homeResumeReason(PlaybackHistory row, {String? episodeLabel}) {
   // 这条分支在 buildHomeFeed 里不可达（I3 已先把它挡在门外），留着是因为
   // 理由行是独立契约：别处复用同一份文案时不该突然算错。
   if (row.durationMs <= 0) return head;
-  final episode = (episodeLabel ?? row.episodeName).trim();
+  final episode = episodeLabel?.trim() ?? _resumeLabel(row);
   final remaining = _remainingText(row);
   final parts = <String>[head];
   if (episode.isNotEmpty) parts.add(episode);

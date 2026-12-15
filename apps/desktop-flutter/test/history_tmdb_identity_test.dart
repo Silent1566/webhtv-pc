@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -15,6 +16,7 @@ import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/storage.dart';
+import 'package:webhtv_pc/services/tmdb_cache.dart';
 import 'package:webhtv_pc/services/tmdb_enrichment_service.dart';
 import 'package:webhtv_pc/services/tmdb_identity_service.dart';
 import 'package:webhtv_pc/services/tmdb_season_service.dart';
@@ -22,6 +24,7 @@ import 'package:webhtv_pc/services/tmdb_service.dart';
 import 'package:webhtv_pc/services/tmdb_stores.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/tmdb_state.dart';
+import 'package:webhtv_pc/ui/library_pages.dart';
 
 const String siteKey = 'nodejs_guazi';
 const String vodId = '159108/24';
@@ -51,6 +54,26 @@ void main() {
     // 任何真实 HTTP 都记下来：本文件的断言核心是「零请求」。
     Future<http.Response> respond(http.Request request) async {
       calls.add(request.url);
+      if (request.url.path.endsWith('/tv/341707/season/2')) {
+        return http.Response(
+          jsonEncode({
+            'season_number': 2,
+            'episodes': [
+              {'episode_number': 12, 'name': '恋恋不忘'},
+              {'episode_number': 13, 'name': 'Episode 13'},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path.endsWith('/tv/341707')) {
+        return http.Response(
+          jsonEncode({'id': 341707, 'name': '详情片名', 'poster_path': '/detail.jpg'}),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
       if (failTmdbSearch && request.url.path.contains('/search/')) {
         throw http.ClientException('offline', request.url);
       }
@@ -75,6 +98,7 @@ void main() {
     // 身份匹配走 TmdbService，不是 AppState 的站点客户端：两处都必须注入。
     final metadata = TmdbService(
       config: () => state.tmdbConfig,
+      cache: TmdbCache(cacheDir: tempDir.path),
       client: MockClient(respond),
     );
     state = AppState(
@@ -222,6 +246,93 @@ void main() {
     });
   }
 
+  testWidgets('历史页保留在屏幕时分季刮削完成会补上集名', (tester) async {
+    await tester.runAsync(
+      () => state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture')),
+    );
+    state.database!.upsertHistory(
+      siteKey: siteKey,
+      vodId: vodId,
+      vodName: vodName,
+      vodPic: 'https://example.invalid/poster.png',
+      flag: '瓜子专线',
+      episodeName: 'S02E12(3.01 GB)',
+      episodeId: 'https://cdn/e1.m3u8',
+      positionMs: 250806,
+      durationMs: 722760,
+      sourceKey: state.activeSourceKey,
+      tmdbId: matchedItem.tmdbId,
+      mediaType: 'tv',
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: HistoryPage(state: state))),
+    );
+    expect(find.text('第12集'), findsOneWidget);
+    expect(calls, isEmpty);
+    await tester.runAsync(() => state.tmdbService.seasonEpisodes(matchedItem, 2));
+    await tester.pump();
+    expect(find.text('第12集 · 恋恋不忘'), findsOneWidget);
+    expect(calls, hasLength(1));
+  });
+
+  test('历史按作品和季度读取真实集名，保留电影和未知条目，不追加请求', () async {
+    await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+    await state.tmdbService.seasonEpisodes(matchedItem, 2);
+    String label(
+      String raw, {
+      String type = 'tv',
+      int tmdbId = 341707,
+      String title = vodName,
+    }) {
+      final history = PlaybackHistory(
+        id: 1,
+        siteKey: siteKey,
+        vodId: vodId,
+        vodName: title,
+        flag: '线路一',
+        episodeName: raw,
+        episodeId: 'original-entry',
+        positionMs: 60000,
+        durationMs: 600000,
+        updatedAt: 2000,
+        sourceKey: state.activeSourceKey,
+        tmdbId: tmdbId,
+        mediaType: type,
+      );
+      return state.historyCardMetadata(history).episodeLabel;
+    }
+
+    expect(label('S02E12(3.01 GB)'), '第12集 · 恋恋不忘');
+    expect(label('S01E12'), '第12集');
+    expect(label('S02E12', tmdbId: 1), '第12集');
+    expect(label('EP12'), '第12集');
+    expect(label('EP12', title: '剧名 第二季'), '第12集 · 恋恋不忘');
+    expect(label('S00E12', title: '剧名 第二季'), '第12集');
+    expect(label('2024 1080P'), '2024 1080P');
+    expect(label('花絮 S02E12'), '花絮 S02E12');
+    expect(label('[6.17G] 1'), '第1集');
+    expect(label('S02E13'), '第13集');
+    expect(label('HD中字'), 'HD中字');
+    expect(label('S02E12', type: 'movie'), 'S02E12');
+    expect(calls, hasLength(1));
+  });
+
+  test('历史匹配记录没有海报时复用已刮削的详情，不再发请求', () async {
+    await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+    await state.tmdbService.detail(matchedItem, includeRelated: false);
+    expect(calls, hasLength(1));
+    state.rememberHistoryIdentity(
+      siteKey: siteKey,
+      vodId: vodId,
+      item: matchedItem,
+      sourceKey: state.activeSourceKey,
+    );
+    final card = state.historyCardMetadata(row(vodName));
+    expect(card.title, '详情片名');
+    expect(card.poster, endsWith('/detail.jpg'));
+    expect(calls, hasLength(1));
+  });
+
   test('详情页匹配过的作品：首页读到身份零请求，并把身份回写历史行', () async {
     final before = row(vodName);
     expect(before.tmdbId, 0, reason: '前置：历史行确实没有身份');
@@ -315,12 +426,24 @@ void main() {
       sourceKey: foreignSource,
     );
     for (final entry in [(state.tmdbConfigId, matchedItem),
-      (foreignId, const TmdbItem(tmdbId: 999, mediaType: TmdbMediaType.tv, title: vodName))]) {
+      (foreignId, const TmdbItem(
+        tmdbId: 999,
+        mediaType: TmdbMediaType.tv,
+        title: vodName,
+        posterUrl: 'https://example.invalid/other.jpg',
+      ))]) {
       DatabaseTmdbMatchStore(database: state.database!, configId: entry.$1).putAuto(
         siteKey: siteKey, vodId: vodId, item: entry.$2, sourceTitle: vodName, matchedAt: 1,
       );
     }
     final before = state.database!.findHistory(siteKey: siteKey, vodId: vodId, sourceKey: foreignSource)!;
+    expect(state.historyCardMetadata(before).poster, endsWith('/other.jpg'));
+    final current = state.database!.findHistory(
+      siteKey: siteKey,
+      vodId: vodId,
+      sourceKey: currentSource,
+    )!;
+    expect(state.historyCardMetadata(current).poster, isNull);
     final result = await state.historyTmdbItem(before);
     expect(result?.tmdbId, 999);
     expect(state.database!.findHistory(siteKey: siteKey, vodId: vodId, sourceKey: foreignSource)!.tmdbId, 999);

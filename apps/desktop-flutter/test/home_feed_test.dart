@@ -704,6 +704,21 @@ void main() {
   });
 
   group('§2.3 理由行', () {
+    test('续播文件名中的集号规范化，原始记录保留用于起播', () {
+      final record = _history(
+        episode: 'S02E12(3.01 GB)',
+        positionMs: 300000,
+        durationMs: 600000,
+      );
+      final feed = buildHomeFeed(history: [record], followings: const []);
+      expect(feed.hero.single.episodeLabel, '第12集');
+      expect(feed.hero.single.reason, '继续观看 · 第12集 · 剩 5 分钟');
+      final resume = feed.rails.expand((rail) => rail.items).single;
+      expect(resume.episodeLabel, '第12集');
+      expect(resume.history, same(record));
+      expect(record.episodeName, 'S02E12(3.01 GB)');
+    });
+
     test('§2.3 · 续播：继续观看 · 集名 · 剩 M 分钟', () {
       final feed = buildHomeFeed(
         history: [
