@@ -13,6 +13,7 @@ part 'navigation_source_quality.dart';
 class NavigationPlaybackTarget {
   NavigationPlaybackTarget({
     required this.vod,
+    String? searchTitle,
     this.identity,
     this.seasonNumber,
     this.episodeNumber,
@@ -21,10 +22,14 @@ class NavigationPlaybackTarget {
     this.isMovie = false,
     Map<int, int> expectedEpisodeCounts = const {},
     Set<int> knownRegularSeasonNumbers = const {},
-  }) : expectedEpisodeCounts = Map.unmodifiable(expectedEpisodeCounts),
+  }) : searchTitle = searchTitle ?? vod.vodName,
+       expectedEpisodeCounts = Map.unmodifiable(expectedEpisodeCounts),
        knownRegularSeasonNumbers = Set.unmodifiable(knownRegularSeasonNumbers);
 
   final Vod vod;
+
+  /// 找源和候选校验共用。保留原始 [vod]，以便从站源名称识别季号。
+  final String searchTitle;
   final TmdbIdentity? identity;
   final int? seasonNumber;
   final int? episodeNumber;
@@ -266,7 +271,7 @@ String navigationTitleConfidence(NavigationPlaybackTarget target, Vod vod) {
 
   return rateCandidate(
     ResumeRequest(
-      vodName: target.vod.vodName,
+      vodName: target.searchTitle,
       vodYear: target.vod.vodYear ?? '',
       tmdbId: targetIdentity?.tmdbId ?? 0,
       mediaType: targetIdentity?.mediaType.name ?? '',
@@ -497,6 +502,7 @@ int? _positiveInt(Object? value) => value is int && value > 0 ? value : null;
 
 NavigationPlaybackTarget navigationTargetFor(
   Vod vod, {
+  String? searchTitle,
   TmdbIdentity? identity,
   int? seasonNumber,
   int? episodeNumber,
@@ -516,6 +522,7 @@ NavigationPlaybackTarget navigationTargetFor(
   final metadataSeason = vod.tmdb?.seasonNumber;
   return NavigationPlaybackTarget(
     vod: vod,
+    searchTitle: searchTitle,
     identity: resolved,
     seasonNumber:
         seasonNumber ??
