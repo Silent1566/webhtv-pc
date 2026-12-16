@@ -7573,7 +7573,9 @@ class _PlayerPageState extends State<PlayerPage>
                   ? _request.vodName
                   : _request.title,
               playLines: _request.playLines,
-              lineRoutes: _request.lineRoutes,
+              lineRoutes: _request.displayLineRoutes.isNotEmpty
+                  ? _request.displayLineRoutes
+                  : _request.lineRoutes,
               lineFlag: _request.flag,
               // **每条线路**的卡片都给它：线路 chip 只换预览，面板要能就地取到预览
               // 线路自己那份卡片（只给当前线路会串图：两条线路集数相等时连错位都

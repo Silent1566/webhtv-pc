@@ -44,6 +44,7 @@ class PlaybackRequest {
     this.startPosition,
     this.playLines = const [],
     this.lineRoutes = const {},
+    this.displayLineRoutes = const {},
     this.episodeCardsByFlag = const {},
     this.episodesReversed = false,
     this.episodeIndex = 0,
@@ -198,6 +199,9 @@ class PlaybackRequest {
   /// 但 `vodId` 也得跟着换，否则会拿原站点的 vod 去问外部站点。
   final Map<String, SwapLineRoute> lineRoutes;
 
+  /// 仅供播放器选集展示篇章分组（包含本站目录分享），不改变真实路由判定。
+  final Map<String, SwapLineRoute> displayLineRoutes;
+
   /// 详情页为**每一条线路**各算一次的剧集卡片（`tmdb_detail_model.dart`），
   /// 按线路展示标识（[flag]）分组。
   ///
@@ -310,6 +314,7 @@ class PlaybackRequest {
     // 补齐选集入口时一并换上「线路 → 来源站点/vod_id」的路由：只换线路不换路由，
     // 换集会拿原请求的 vodId 去问站点（目录条目会直接被判为业务错误）。
     Map<String, SwapLineRoute>? lineRoutes,
+    Map<String, SwapLineRoute>? displayLineRoutes,
     int? qualityIndex,
     int? episodeIndex,
     Duration? startPosition,
@@ -354,6 +359,7 @@ class PlaybackRequest {
       playLines: playLines ?? this.playLines,
       // 与 `playLines` / `siteKey` 一样原样带过：换集不能把外部线路的路由丢掉。
       lineRoutes: lineRoutes ?? this.lineRoutes,
+      displayLineRoutes: displayLineRoutes ?? this.displayLineRoutes,
       // 卡片同属「详情页一次性算好」的上下文：换集不带过来，选集面板就退回裸集名，
       // 而播放器自己再也算不回来（缺选中季度与季过滤后的渲染顺序）。按线路分组后
       // 切线路也能取到**那条线路自己**的卡片，不必等详情页重新算。

@@ -955,6 +955,31 @@ void main() {
     expect(state.searchSimilarity, 100);
   });
 
+  testWidgets('直接点搜索结果的编号目录也显示篇章和全部，按原始标识选集', (tester) async {
+    await tester.runAsync(() => bootstrapWithoutExternalMeta(state));
+    await prepare(tester);
+    await pumpPage(tester);
+    await submitSearch(tester, '测试');
+    await tester.tap(find.byKey(const ValueKey('search-site-ui-a')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('search-result-ui-a-demo-1')));
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -420),
+    );
+    await tester.pumpAndSettle();
+    expect(siteClient.folderRequests, isEmpty);
+    expect(find.text('全部（3 集）'), findsOneWidget);
+    final first = find.text('1.风起天南（1 集）');
+    final tenth = find.text('10.慕兰之战（2 集）');
+    expect(tester.getCenter(first).dx, lessThan(tester.getCenter(tenth).dx));
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    expect(find.text('选集 · 1.风起天南 · 1 集'), findsOneWidget);
+    expect(state.selectedSite?.key, 'ui-a');
+  });
+
   testWidgets('搜索结果网盘目录不受相似度过滤，打开目录并选择文件进入原站详情', (tester) async {
     await tester.runAsync(() => bootstrapWithoutExternalMeta(state));
     await prepare(tester);
@@ -1020,6 +1045,20 @@ void main() {
 
     expect(state.selectedSite?.key, 'ui-a');
     expect(siteClient.detailIds, contains('sub-share-1'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.drag(
+      find.byType(CustomScrollView).first,
+      const Offset(0, -420),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('篇章'), findsOneWidget);
+    expect(find.text('全部（3 集）'), findsOneWidget);
+    expect(find.text('1.风起天南（1 集）'), findsOneWidget);
+    expect(find.text('10.慕兰之战（2 集）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('detail-clear-external')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('share-chapter-all')));
+    await tester.pump();
+    expect(find.text('选集 · 全部 · 3 集'), findsOneWidget);
     await tester.tap(find.byTooltip('返回'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1134,8 +1173,10 @@ class _FakeSiteClient extends http.BaseClient {
         {
           'vod_id': query['ids'],
           'vod_name': '凡人修仙传',
-          'vod_play_from': '百度网盘',
-          'vod_play_url': '第1集\$https://fixture.invalid/video.m3u8',
+          'vod_play_from': r'10.慕兰之战$$$之前的/1.风起天南',
+          'vod_play_url':
+              r'第177集$https://fixture.invalid/177.m3u8#第178集$https://fixture.invalid/178.m3u8'
+              r'$$$第1集$https://fixture.invalid/1.m3u8',
         },
       ],
     };

@@ -1330,6 +1330,7 @@ class DetailPage extends StatefulWidget {
     this.entryTrace,
     this.navigationTarget,
     this.siteOverride,
+    this.fromFolder = false,
   });
 
   final AppState state;
@@ -1365,6 +1366,7 @@ class DetailPage extends StatefulWidget {
   final ResumeSeed? resumeSeed;
   final NavigationPlaybackTarget? navigationTarget;
   final Site? siteOverride;
+  final bool fromFolder;
 
   @override
   State<DetailPage> createState() => _DetailPageState();
@@ -1638,6 +1640,22 @@ class _DetailPageState extends State<DetailPage> {
           ..._externalLines,
         ]
       : _linesOf(vod);
+
+  Map<String, SwapLineRoute> _displayLineRoutes(
+    Vod vod,
+    List<VodPlayLine> lines,
+  ) {
+    final site = _pageSite;
+    return folderShareRoutes(
+      lines: lines,
+      fromFolder: widget.fromFolder,
+      siteKey: site?.key ?? '',
+      siteName: site?.name ?? '',
+      vodId: vod.vodId,
+      shareTitle: vod.vodName.trim().isEmpty ? widget.vod.vodName : vod.vodName,
+      externalRoutes: _externalRoutes,
+    );
+  }
 
   /// **渲染归属门**：保留的 TMDB 数据是否属于本页影片。
   ///
@@ -2148,7 +2166,7 @@ class _DetailPageState extends State<DetailPage> {
         : _activeLine(lines).flag;
     return TmdbLineSelector(
       lines: choices,
-      lineRoutes: _externalRoutes,
+      lineRoutes: _displayLineRoutes(_currentVod ?? widget.vod, lines),
       selectedFlag: selected,
       episodeCounts: {
         for (final line in lines) line.flag: line.episodes.length,
@@ -4852,6 +4870,7 @@ class _DetailPageState extends State<DetailPage> {
                   .toList(),
               // 播放器换集/切线路要重新解析，必须继续定向到同一条外部线路。
               lineRoutes: _externalRoutes,
+              displayLineRoutes: _displayLineRoutes(vod, _playableLines(vod)),
               episodeCardsByFlag: episodeCardsByFlag,
               // 面板的排列方向必须与详情页这一刻一致（用户看到的第 0 张 =
               // 播放器里的第 0 张），否则区间标签方向反着来。
@@ -5746,7 +5765,7 @@ class _DetailPageState extends State<DetailPage> {
           leadingContent.add(
             TmdbLineSelector(
               lines: lines,
-              lineRoutes: _externalRoutes,
+              lineRoutes: _displayLineRoutes(vod, lines),
               selectedFlag: _activeLine(lines).flag,
               recentFlag: _ownResumeTarget(lines).matched
                   ? _ownResumeTarget(lines).flag
@@ -6874,7 +6893,7 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     final tmdb = _ownedTmdb;
     final rawLine = _activeLine(lines);
-    final share = groupSwapLines(lines, _externalRoutes)
+    final share = groupSwapLines(lines, _displayLineRoutes(vod, lines))
         .where((group) => group.hasChapters && group.contains(rawLine.flag))
         .firstOrNull;
     final chapters = share == null

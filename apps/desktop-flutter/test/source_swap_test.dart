@@ -121,6 +121,55 @@ void main() {
   });
 
   group('目录分享线路分组', () {
+    test('直搜只合并有目录路径和不同篇号的本站线路，保留未编号文件与外部来源', () {
+      final lines = [
+        _line('10.慕兰之战'),
+        _line('之前的/1.风起天南'),
+        _line('花絮'),
+        _line('外部'),
+      ];
+      const external = SwapLineRoute(
+        siteKey: 'b',
+        siteName: 'B',
+        vodId: 'other',
+      );
+      final routes = folderShareRoutes(
+        lines: lines,
+        siteKey: 'a',
+        siteName: 'A',
+        vodId: 'v',
+        shareTitle: '凡人修仙传',
+        externalRoutes: const {'外部': external},
+      );
+      final groups = groupSwapLines(lines, routes);
+      expect(groups, hasLength(2));
+      expect(groups.first.displayChapters, [lines[1], lines[0], lines[2]]);
+      expect(groups.first.allEpisodes, hasLength(3));
+      expect(routes['外部'], same(external));
+    });
+
+    test('直搜普通画质、多源和同号目录不推断为篇章', () {
+      for (final names in [
+        ['标清', '高清'],
+        ['1.源', '2.源'],
+        ['电信/1.线路', '联通/1.线路'],
+        ['A/1080p', 'B/4K'],
+      ]) {
+        final lines = [for (final name in names) _line(name)];
+        expect(
+          folderShareRoutes(
+            lines: lines,
+            siteKey: 'a',
+            siteName: 'A',
+            vodId: 'v',
+            shareTitle: '正片',
+          ),
+          isEmpty,
+          reason: names.join(","),
+        );
+      }
+    });
+
     test('按站点和资源分组，保持普通线路和真实播放标识', () {
       final lines = [
         _line('原站'),

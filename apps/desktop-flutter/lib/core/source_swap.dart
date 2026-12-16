@@ -83,6 +83,47 @@ class SwapLineRoute {
       shareTitle == null ? null : (siteKey, vodId);
 }
 
+/// 构造供线路栏与选集面板分组的展示路由；不把本站目录条目冒充为外部换源路由。
+Map<String, SwapLineRoute> folderShareRoutes({
+  required List<VodPlayLine> lines,
+  required String siteKey,
+  required String siteName,
+  required String vodId,
+  required String shareTitle,
+  bool fromFolder = false,
+  Map<String, SwapLineRoute> externalRoutes = const {},
+}) {
+  final title = shareTitle.trim();
+  if (title.isEmpty || lines.length < 2) return externalRoutes;
+  final local = lines
+      .where((line) => !externalRoutes.containsKey(line.flag))
+      .toList();
+  if (local.length < 2) return externalRoutes;
+
+  // 直接点击搜索卡片时没有目录标记，只用不同的编号和明确的子目录作为证据。
+  if (!fromFolder) {
+    final numbers = <int>{};
+    var nested = false;
+    for (final line in local) {
+      final path = line.playbackFlag.trim();
+      final leaf = SwapLineGroup._leaf(path);
+      final number = SwapLineGroup._chapterNumber(leaf);
+      if (number == null) continue;
+      nested = nested || path != leaf;
+      numbers.add(number);
+    }
+    if (!nested || numbers.length < 2) return externalRoutes;
+  }
+
+  final route = SwapLineRoute(
+    siteKey: siteKey,
+    siteName: siteName,
+    vodId: vodId,
+    shareTitle: title,
+  );
+  return {for (final line in local) line.flag: route, ...externalRoutes};
+}
+
 /// 一条可见线路。篇章持有原始线路对象，不能跨篇章拼接或重排分集。
 class SwapLineGroup {
   SwapLineGroup._(this._shareName, VodPlayLine first) : lines = [first];

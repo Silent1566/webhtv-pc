@@ -540,7 +540,11 @@ class _SearchPageState extends State<SearchPage> {
     if (_outcome != null) unawaited(_submit());
   }
 
-  Future<void> _openResult(SiteSearchEntry entry, Vod vod) async {
+  Future<void> _openResult(
+    SiteSearchEntry entry,
+    Vod vod, {
+    bool fromFolder = false,
+  }) async {
     final site = _state.siteItems
         .where((item) => item.site.key == entry.siteKey)
         .map((item) => item.site)
@@ -567,6 +571,7 @@ class _SearchPageState extends State<SearchPage> {
           resumeSeed: target == null ? widget.resumeSeed : null,
           navigationTarget: matchingTarget,
           siteOverride: target == null ? null : site,
+          fromFolder: fromFolder,
         ),
       ),
     );
@@ -584,7 +589,8 @@ class _SearchPageState extends State<SearchPage> {
           folder: folder,
           site: site,
           service: service,
-          onSelectItem: (selected) => _openResult(entry, selected),
+          onSelectItem: (selected) =>
+              _openResult(entry, selected, fromFolder: true),
         ),
       ),
     );
