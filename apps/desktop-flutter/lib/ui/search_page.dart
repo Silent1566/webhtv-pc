@@ -551,7 +551,7 @@ class _SearchPageState extends State<SearchPage> {
         target != null &&
             navigationTitleConfidence(target, vod) !=
                 MatchConfidence.rejected &&
-            TmdbCacheKey.normalizeSourceTitle(target.vod.vodName) ==
+            TmdbCacheKey.normalizeSourceTitle(target.searchTitle) ==
                 TmdbCacheKey.normalizeSourceTitle(vod.vodName)
         ? target
         : null;

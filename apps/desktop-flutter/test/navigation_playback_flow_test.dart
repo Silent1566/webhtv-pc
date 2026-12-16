@@ -208,6 +208,7 @@ void main() {
 
   Future<void> mountDiscovery(
     WidgetTester tester, {
+    bool preload = true,
     bool narrow = false,
     String vodId = 'nav-film',
     Site? siteOverride,
@@ -221,18 +222,20 @@ void main() {
     addTearDown(tester.view.reset);
     final item = Vod(
       vodId: vodId,
-      vodName: '电影',
+      vodName: client.navTitle,
       vodYear: '2026',
       extra: {'media_type': 'tv', 'tmdb_id': 42},
     );
-    await tester.runAsync(
-      () => state.tmdb.loadForVod(
-        item,
-        siteKey: 'nav',
-        siteName: '导航',
-        navSource: true,
-      ),
-    );
+    if (preload) {
+      await tester.runAsync(
+        () => state.tmdb.loadForVod(
+          item,
+          siteKey: 'nav',
+          siteName: '导航',
+          navSource: true,
+        ),
+      );
+    }
     await tester.pumpWidget(
       MaterialApp(
         theme: buildAppTheme(narrow ? Brightness.light : Brightness.dark),
@@ -274,6 +277,51 @@ void main() {
     );
     strip.onTap!(index, strip.cards[index]);
   }
+
+  testWidgets('刮削剧名用于搜索、收集线路和自动选集', (tester) async {
+    client.navTitle = '站源别名 第一季';
+    await mountDiscovery(tester);
+    expect(state.tmdb.detailData?.title, '电影');
+    expect(
+      client.calls.map((uri) => uri.queryParameters['wd']).whereType<String>(),
+      ['电影', '电影'],
+    );
+    tapEpisode(tester);
+    await pump(tester);
+    expect(state.played, isNotEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('首次打开时关闭完整度优先也按刮削剧名找源', (tester) async {
+    client.navTitle = '站源别名 第一季';
+    await tester.runAsync(
+      () => state.setNavigationPlaybackSettings(
+        state.navigationPlaybackSettings.copyWith(preferCompleteSources: false),
+      ),
+    );
+    await mountDiscovery(tester, preload: false);
+    expect(state.tmdb.detailData?.title, '电影');
+    expect(
+      client.calls.map((uri) => uri.queryParameters['wd']).whereType<String>(),
+      ['电影', '电影'],
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('刮削剧名预填换源框，允许手动改词', (tester) async {
+    client.navTitle = '站源别名 第一季';
+    client.noMatch = true;
+    await mountDiscovery(tester);
+    await tester.tap(find.byKey(const ValueKey('navigation-manual-finder')));
+    await pump(tester);
+    final query = find.byKey(const ValueKey('source-swap-query'));
+    expect(tester.widget<TextField>(query).controller!.text, '电影');
+    await tester.enterText(query, '手动关键词');
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pump(tester);
+    expect(client.calls.last.queryParameters['wd'], '手动关键词');
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'completed discovery hides success notice and keeps line switching',
@@ -1273,6 +1321,7 @@ void main() {
 }
 
 class _FlowClient extends http.BaseClient {
+  String navTitle = '电影';
   bool noMatch = false;
   bool includeHome = false;
   Completer<void>? gate;
@@ -1306,7 +1355,7 @@ class _FlowClient extends http.BaseClient {
                 (q.containsKey('wd') || q.containsKey('ids'))))
           {
             'vod_id': isNav ? 'nav-film' : 'film',
-            'vod_name': '电影',
+            'vod_name': isNav ? navTitle : '电影',
             'vod_year': '2026',
             if (!isNav && q.containsKey('ids'))
               'vod_play_from': tv

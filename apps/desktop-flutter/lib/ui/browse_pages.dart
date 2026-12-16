@@ -1850,22 +1850,26 @@ class _DetailPageState extends State<DetailPage> {
           _navSourceFallback ||
           _pageSite?.changeable != false);
 
+  bool get _navigationMetadataReady {
+    final metadata = _ownedTmdb;
+    if (metadata?.phase == TmdbLoadPhase.disabled) return true;
+    if (metadata?.detail == null) return false;
+    final vod = _currentVod ?? widget.vod;
+    final identity =
+        metadata?.identity ??
+        vod.tmdb?.identity ??
+        TmdbIdentity.from(vod.extra['media_type'], vod.extra['tmdb_id']);
+    return !_navigationRoundSettings!.preferCompleteSources ||
+        identity?.isMovie == true ||
+        metadata!.seasonEpisodeCounts.isNotEmpty;
+  }
+
   void _queueNavigationDiscovery(Future<void> detailLoaded) {
     _navigationRoundSettings ??= widget.state.navigationPlaybackSettings;
     if (!_shouldDiscoverNavigationSources) return;
     _navigationService = widget.state.siteService;
     _navigationSourceKey = widget.state.activeSourceKey;
-    final vod = _currentVod ?? widget.vod;
-    final metadata = _ownedTmdb;
-    final identity =
-        metadata?.identity ??
-        vod.tmdb?.identity ??
-        TmdbIdentity.from(vod.extra['media_type'], vod.extra['tmdb_id']);
-    final settings = widget.state.navigationPlaybackSettings;
-    if (!settings.preferCompleteSources ||
-        identity?.isMovie == true ||
-        metadata?.seasonEpisodeCounts.isNotEmpty == true ||
-        metadata?.phase == TmdbLoadPhase.disabled) {
+    if (_navigationMetadataReady) {
       _startNavigationDiscovery();
       return;
     }
@@ -3455,6 +3459,9 @@ class _DetailPageState extends State<DetailPage> {
   void _onTmdbStateChanged() {
     _sourceOnlyNotificationInputs = null;
     _onStateChanged();
+    if (_navigationDiscoveryDelay != null && _navigationMetadataReady) {
+      _startNavigationDiscovery();
+    }
   }
 
   void _onStateChanged() {
@@ -5086,8 +5093,7 @@ class _DetailPageState extends State<DetailPage> {
     ];
     final rows = await showSourceSwapSheet(
       context,
-      // 用**当前详情**到的片名搜：列表页传入的条目可能没有片名/是别名。
-      keyword: vod.vodName,
+      keyword: playbackSourceKeyword(vod, _ownedTmdb),
       searchListenable: state,
       outcomeOf: () => swapSearch,
       siteOptions: searchSites,
@@ -7897,6 +7903,7 @@ class _DetailPageState extends State<DetailPage> {
     final seed = entry ?? historyTarget.resumeSeed;
     final target = navigationTargetFor(
       vod,
+      searchTitle: playbackSourceKeyword(vod, tmdb),
       identity: identity,
       seasonNumber:
           card?.seasonNumber ??
@@ -7922,7 +7929,7 @@ class _DetailPageState extends State<DetailPage> {
           builder: (_) => SearchRoutePage(
             child: SearchPage(
               state: widget.state,
-              initialKeyword: vod.vodName,
+              initialKeyword: target.searchTitle,
               navigationTarget: target,
             ),
           ),
