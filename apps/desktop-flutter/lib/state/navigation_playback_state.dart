@@ -25,6 +25,11 @@ class NavigationPlaybackSearchSnapshot {
   final Set<String> quickSiteKeys;
 }
 
+String playbackSourceKeyword(Vod vod, TmdbState? metadata) {
+  final title = metadata?.detailData?.title.trim();
+  return title != null && title.isNotEmpty ? title : vod.vodName.trim();
+}
+
 extension NavigationPlaybackState on AppState {
   NavigationPlaybackSettings get navigationPlaybackSettings =>
       _uiPreferences?.navigationPlayback ?? NavigationPlaybackSettings();
@@ -185,6 +190,7 @@ extension NavigationPlaybackState on AppState {
         resolved?.mediaType ?? TmdbMediaType.parse(vod.extra['media_type']);
     return NavigationPlaybackTarget(
       vod: vod,
+      searchTitle: playbackSourceKeyword(vod, metadata),
       identity: resolved,
       seasonNumber: season,
       episodeNumber:
@@ -324,7 +330,7 @@ extension NavigationPlaybackState on AppState {
   ) {
     if (!identical(session, _navigationPlaybackSession)) return null;
     return NavigationPlaybackSearchSnapshot._(
-      session.target.vod.vodName.trim(),
+      session.target.searchTitle.trim(),
       _siteService,
       _navigationSearchResults,
       {
@@ -503,7 +509,7 @@ extension NavigationPlaybackState on AppState {
     if (!current()) throw AppError(AppErrorKind.siteCancelled, '播放来源已变化');
     final search = await service.search(
       site,
-      keyword: target.vod.vodName,
+      keyword: target.searchTitle,
       quick: site.quickSearch,
       useCache: false,
       cache: false,
@@ -536,7 +542,7 @@ extension NavigationPlaybackState on AppState {
         continue;
       }
       if (targetIdentity == null || listedIdentity == null) {
-        if (TmdbCacheKey.normalizeSourceTitle(target.vod.vodName) !=
+        if (TmdbCacheKey.normalizeSourceTitle(target.searchTitle) !=
             TmdbCacheKey.normalizeSourceTitle(listed.vodName)) {
           continue;
         }
