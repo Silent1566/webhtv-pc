@@ -152,6 +152,8 @@ class TmdbService {
   /// 最近一次缓存来源（`cache` / `network` / `stale-cache`）。
   String? lastSource;
 
+  void Function()? onSeasonCached;
+
   /// 熔断键 = `md5(apiBase|apiKey|accessToken)` 的等价稳定串。
   ///
   /// 这里不做真实 md5（纯逻辑层不引 crypto），用长度受限的稳定拼接即可满足
@@ -187,7 +189,10 @@ class TmdbService {
   /// 手动清除熔断（测试用）。
   void clearAuthBlocks() => _authBlocks.clear();
 
-  void close() => _client.close();
+  void close() {
+    onSeasonCached = null;
+    _client.close();
+  }
 
   /// 图片线路探测（设置页「测试图片线路」）。
   ///
@@ -504,6 +509,19 @@ class TmdbService {
       requiredFields: const ['episodes'],
       extraHeaders: _languageHeaders(_requireConfig(), includeImages: true),
     );
+  }
+
+  /// 普通续播轨道和历史卡片只读已刮削的分季数据。
+  List<TmdbEpisode> cachedSeasonEpisodes(TmdbIdentity identity, int season) {
+    if (identity.mediaType != TmdbMediaType.tv || season <= 0) return const [];
+    final key = _imageLanguageCacheUri(
+      _config(),
+      TmdbEndpoint.season(identity.tmdbId, season),
+      TmdbAppend.season,
+    );
+    final hit = _cache?.readFresh(TmdbCacheType.season, key, TmdbTtl.season);
+    if (hit == null || hit.isStale) return const [];
+    return TmdbEpisode.listFromSeason(hit.payload, fallbackSeasonNumber: season);
   }
 
   Future<List<TmdbEpisode>> seasonEpisodes(
@@ -848,7 +866,7 @@ class TmdbService {
     final url = TmdbEndpoint.detail(identity.mediaType, identity.tmdbId);
     return [
       for (final related in [includeRelated, !includeRelated])
-        _detailCacheUri(
+        _imageLanguageCacheUri(
           config,
           url,
           TmdbAppend.detail(identity.mediaType, includeRelated: related),
@@ -856,8 +874,8 @@ class TmdbService {
     ];
   }
 
-  /// 详情缓存 URI：必须包含 `include_image_language`，与 `_request` 内部一致。
-  String _detailCacheUri(TmdbConfig config, String url, String append) =>
+  /// 详情与分季缓存键均含 `include_image_language`，与 `_request` 一致。
+  String _imageLanguageCacheUri(TmdbConfig config, String url, String append) =>
       _buildUri(config, url, {
         'append_to_response': append,
         'include_image_language': '${config.language},null',
@@ -1035,8 +1053,9 @@ class TmdbService {
 
     // 写缓存（取消时不写；写失败不影响返回）。
     cancel?.throwIfCancelled();
-    if (cache != null) {
-      cache.write(type, key, body);
+    final cached = cache?.write(type, key, body) ?? false;
+    if (cached && type == TmdbCacheType.season) {
+      onSeasonCached?.call();
     }
     lastSource = 'network';
     _routes?.success(TmdbRouteKind.api, apiRoute, watch.elapsed);

@@ -806,6 +806,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 最近一次字幕错误提示是否已展示，避免每次 setState 重复弹提示。
   String? _lastShownSubtitleError;
+  final Map<String, SubtitleResolvedAsset> _resolvedSubtitleCandidates = {};
 
   // ---------------------------------------------------------------- 弹幕
 
@@ -3167,7 +3168,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     final subtitles = request.subtitles;
     if (queueMedia) {
-      controller.setExternalSubtitles(subtitles);
+      controller.setExternalSubtitles(subtitles, sourceLabel: '播放源');
       await controller.selectSubtitle(SubtitleOption.off);
       if (!isCurrent()) return;
     }
@@ -3178,6 +3179,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (!isCurrent()) return;
     controller.setExternalSubtitles(
       subtitles,
+      sourceLabel: '播放源',
       onDiscard: (sub, reason) => widget.state.log.warning(
         '字幕条目已丢弃 name=${sub.name} reason=$reason',
         scope: 'subtitle',
@@ -3320,24 +3322,41 @@ class _PlayerPageState extends State<PlayerPage>
     final controller = _controller;
     var url = candidate.url;
     var format = candidate.format;
+    final candidateKey = candidate.assetId.trim().isEmpty
+        ? ''
+        : '${candidate.providerId.trim()}|${candidate.assetId.trim()}';
+    SubtitleResolvedAsset? resolvedAsset;
     if (candidate.requiresResolve) {
-      // ASSRT 是两跳 + 可能 ZIP，落成本地文件后播放器才认得。
-      final asset = await _subtitleService(timeout: const Duration(seconds: 15))
-          .resolve(
-            candidate,
-            query: _subtitleQuery(),
-            settings: widget.state.subtitleSettings,
-          );
-      if (!mounted || generation != _mediaGeneration) return false;
-      if (asset == null) {
-        _showSubtitleError(
-          '字幕下载失败（${subtitleProviderLabel(candidate.providerId)}）',
+      final cached = candidateKey.isEmpty
+          ? null
+          : _resolvedSubtitleCandidates[candidateKey];
+      if (cached != null && File(cached.path).existsSync()) {
+        resolvedAsset = cached;
+      } else {
+        if (cached != null) _resolvedSubtitleCandidates.remove(candidateKey);
+        // ASSRT 是两跳 + 可能 ZIP，落成本地文件后播放器才认得。
+        final asset = await _subtitleService(
+          timeout: const Duration(seconds: 15),
+        ).resolve(
+          candidate,
+          query: _subtitleQuery(),
+          settings: widget.state.subtitleSettings,
         );
-        return false;
+        if (!mounted || generation != _mediaGeneration) return false;
+        if (asset == null) {
+          _showSubtitleError(
+            '字幕下载失败（${subtitleProviderLabel(candidate.providerId)}）',
+          );
+          return false;
+        }
+        resolvedAsset = asset;
       }
-      url = asset.path;
-      format = asset.format;
+      url = resolvedAsset.path;
+      format = resolvedAsset.format;
     }
+    final sourceLabel = candidate.providerId == 'local'
+        ? '本地文件'
+        : subtitleProviderLabel(candidate.providerId);
     final info = SubtitleInfo(
       url: url,
       name: candidate.title,
@@ -3345,19 +3364,21 @@ class _PlayerPageState extends State<PlayerPage>
       format: format,
       flag: SubtitleInfo.selectionFlagDefault,
     );
-    controller.setExternalSubtitles(
+    final candidateOptions = externalSubtitleOptions(
       [info],
+      providerId: candidate.providerId,
+      sourceLabel: sourceLabel,
       onDiscard: (sub, reason) => widget.state.log.warning(
         '字幕候选被丢弃 name=${sub.name} reason=$reason',
         scope: 'subtitle',
       ),
     );
-    if (controller.externalOptions.isEmpty) {
+    if (candidateOptions.isEmpty) {
       _showSubtitleError('字幕候选格式不受支持');
       return false;
     }
     final ok = await controller.selectSubtitle(
-      controller.externalOptions.first,
+      candidateOptions.single,
       headers: _request.subtitleHeaders,
     );
     if (!mounted || generation != _mediaGeneration) return false;
@@ -3366,6 +3387,9 @@ class _PlayerPageState extends State<PlayerPage>
       widget.state.log.warning('字幕加载失败 $error', scope: 'subtitle');
       if (error != null) _showSubtitleError(error);
       return false;
+    }
+    if (resolvedAsset != null && candidateKey.isNotEmpty) {
+      _resolvedSubtitleCandidates[candidateKey] = resolvedAsset;
     }
     if (remember) {
       await widget.state.rememberSubtitleMatch(
@@ -4036,7 +4060,11 @@ class _PlayerPageState extends State<PlayerPage>
     // 点播分支不经过直播会话；不先停掉会继续推流并渲染到新弹幕上。
     await _teardownLiveSession('danmaku-switch');
     if (mounted) setState(() {});
-    final ok = await _loadDanmakuSource(source, origin: 'sheet:switch', selectionGeneration: selectionGeneration);
+    final ok = await _loadDanmakuSource(
+      source,
+      origin: 'sheet:switch',
+      selectionGeneration: selectionGeneration,
+    );
     return DanmakuSourceLoadOutcome(
       ok: ok,
       currentUrl: _danmakuSourceUrl,
@@ -4605,6 +4633,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 搜索把「上一集的源」标成当前。
     _danmakuSourceUrl = null;
     _danmakuSeek = null;
+    _resolvedSubtitleCandidates.clear();
     _recoveryTicker?.cancel();
     _recoveryTicker = null;
     final generation = ++_mediaGeneration;

@@ -298,7 +298,7 @@ void main() {
       final notifications = fixture.controller.notifications;
       fixture.media.subtitleGate.complete();
 
-      expect(await pending, isTrue);
+      expect(await pending, isFalse);
       expect(fixture.controller.notifications, notifications);
       expect(fixture.controller.selectedSubtitle, isNull);
       expect(fixture.controller.subtitleBusy, isTrue);

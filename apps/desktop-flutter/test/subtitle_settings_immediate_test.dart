@@ -143,13 +143,13 @@ void main() {
       final saved = (await reload(tester)).subtitleSettings;
       expect(saved.assrtToken, 'assrt-last');
       expect(saved.autoMatch, isTrue);
-      expect(saved.xunleiEnabled, isTrue);
-      expect(saved.shooterEnabled, isTrue);
+      expect(saved.xunleiEnabled, isFalse);
+      expect(saved.shooterEnabled, isFalse);
       expect(saved.localDirectories, ['/first', '/last']);
       expect(saved.httpEndpoint, 'https://example.test/search');
       expect(saved.httpToken, 'http-last');
       await reveal(tester, field('status'));
-      expect(find.textContaining('已启用 5 个源'), findsOneWidget);
+      expect(find.textContaining('已启用 6 个源'), findsOneWidget);
       expect(field('save'), findsNothing);
       expect(tester.takeException(), isNull);
     },
@@ -261,7 +261,7 @@ void main() {
       await settleWrites(tester);
       final saved = (await reload(tester)).subtitleSettings;
       expect(saved.assrtToken, 'last-after-switch');
-      expect(saved.xunleiEnabled, isTrue);
+      expect(saved.xunleiEnabled, isFalse);
       expect(saved.preferredLanguages, ['ja', 'zh']);
       expect(
         (jsonDecode(file.readAsStringSync()) as Map)['integrationSentinel'],

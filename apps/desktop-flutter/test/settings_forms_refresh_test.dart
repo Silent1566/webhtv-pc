@@ -223,7 +223,8 @@ void main() {
 
   testWidgets('字幕编辑即时保存，默认目录与令牌自动刷新当前状态', (tester) async {
     await pumpPage(tester, SubtitleSettingsPage(state: state));
-    expect(state.subtitleSettings.hasAnyProvider, isFalse);
+    expect(state.subtitleSettings.hasLocalProvider, isFalse);
+    expect(state.subtitleSettings.hasAnyProvider, isTrue);
     final directories = find.byKey(
       const ValueKey('subtitle-local-directories'),
     );
@@ -238,6 +239,7 @@ void main() {
       contains('subtitles'),
     );
     await tester.pumpAndSettle();
+    expect(state.subtitleSettings.hasLocalProvider, isTrue);
     expect(state.subtitleSettings.hasAnyProvider, isTrue);
     final token = find.byKey(const ValueKey('subtitle-http-token'));
     await reveal(tester, token);

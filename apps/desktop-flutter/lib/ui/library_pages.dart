@@ -333,7 +333,7 @@ class _HistoryPageState extends State<HistoryPage> {
       final hasPic = item.vodPic != null && item.vodPic!.trim().isNotEmpty;
       // 推送行即使有图也要补：推送源给的是网盘 logo，刮削海报才对（安卓同逻辑）。
       if (hasPic && item.siteKey != pushSiteKey) continue;
-      final key = '${item.siteKey}@@@${item.vodId}';
+      final key = '${item.sourceKey}@@@${item.siteKey}@@@${item.vodId}';
       if (seen.add(key)) candidates.add(item);
       if (candidates.length >= 12) break;
     }
@@ -348,6 +348,10 @@ class _HistoryPageState extends State<HistoryPage> {
     );
     var changed = false;
     for (final item in candidates) {
+      if (item.siteKey != pushSiteKey &&
+          (_state.historyCardMetadata(item).poster?.trim().isNotEmpty ?? false)) {
+        continue;
+      }
       // 推送行：先用 TMDB 匹配记录的海报（按标题域回退，旧记录换了 vod id 也能命中）。
       if (item.siteKey == pushSiteKey) {
         final scraped = _state
@@ -370,7 +374,12 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _state.historyMetadataRevision,
+    builder: (context, _) => _buildHistory(context),
+  );
+
+  Widget _buildHistory(BuildContext context) {
     final items = _items;
     final itemsById = {for (final item in items) item.id: item};
     final hasDeletable = items.any((item) => !_state.isHistoryReadOnly(item));
@@ -667,6 +676,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     final theme = Theme.of(context);
     final item = group.representative;
+    final metadata = record == null ? null : _state.historyCardMetadata(record);
     final readOnly = parseSourceKey(item.sourceKey).isWebDav;
     // 来源标注（用户 2026-10-27：「标注当前线路和非当前线路」）。
     // 组内成员可能来自多个源：只要**有一个非当前源**就标注，并给出总数。
@@ -706,7 +716,9 @@ class _HistoryPageState extends State<HistoryPage> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  PosterImage(url: item.vodPic),
+                  PosterImage(
+                    url: metadata == null ? item.vodPic : metadata.poster,
+                  ),
                   // 多选态：左上角复选框（§3.1）。
                   if (_view.mode == HistoryViewMode.multiSelect && !readOnly)
                     Positioned(
@@ -795,14 +807,14 @@ class _HistoryPageState extends State<HistoryPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  item.vodName,
+                  metadata?.title ?? item.vodName,
                   textAlign: TextAlign.center,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: posterCaptionTitleStyle(theme),
                 ),
                 Text(
-                  _historySubtitle(item),
+                  metadata?.episodeLabel ?? _historySubtitle(item),
                   textAlign: TextAlign.center,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,

@@ -7,6 +7,16 @@ library;
 import '../../core/subtitle_provider.dart';
 import '../../core/subtitle_settings.dart';
 
+class SubtitleProviderException implements Exception {
+  const SubtitleProviderException(this.reason);
+
+  /// A fixed, non-sensitive reason code; never include request data or credentials.
+  final String reason;
+
+  @override
+  String toString() => reason;
+}
+
 abstract class SubtitleProvider {
   /// 让子类保留 `const` 构造（`const LocalSubtitleProvider()` 在注册表里被复用）。
   const SubtitleProvider();

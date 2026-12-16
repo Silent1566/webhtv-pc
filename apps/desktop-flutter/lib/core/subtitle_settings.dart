@@ -1,6 +1,6 @@
 /// 字幕源设置（`docs/phase9/design/02` §3、`docs/superpowers/plans/2026-11-15-subtitle-online-search.md`）。
 ///
-/// 默认**全部关闭**：不配置就不发任何外部请求，行为与 Phase 3–8 一致。
+/// 免密钥字幕源（迅雷、射手、SubtitleDB、Gestdown、Subtis）默认开启；需密钥源与 `autoMatch` 默认关闭，启动时不自动发外部请求。
 library;
 
 import 'subtitle_provider.dart' show kDefaultSubtitleLanguages;
@@ -13,8 +13,17 @@ class SubtitleSettings {
     this.httpToken = '',
     List<String>? localDirectories,
     this.assrtToken = '',
-    this.xunleiEnabled = false,
-    this.shooterEnabled = false,
+    this.xunleiEnabled = true,
+    this.shooterEnabled = true,
+    this.subtitleDbEnabled = true,
+    this.gestdownEnabled = true,
+    this.subtisEnabled = true,
+    this.subdlEnabled = false,
+    this.subdlToken = '',
+    this.openSubtitlesEnabled = false,
+    this.openSubtitlesToken = '',
+    this.subSourceEnabled = false,
+    this.subSourceToken = '',
   }) : preferredLanguages = List.unmodifiable(
          preferredLanguages ?? kDefaultSubtitleLanguages,
        ),
@@ -50,9 +59,20 @@ class SubtitleSettings {
   /// UI 必须写明这一点，否则看起来像源坏了。
   final bool shooterEnabled;
 
+  final bool subtitleDbEnabled;
+  final bool gestdownEnabled;
+  final bool subtisEnabled;
+  final bool subdlEnabled;
+  final String subdlToken;
+  final bool openSubtitlesEnabled;
+  final String openSubtitlesToken;
+  final bool subSourceEnabled;
+  final String subSourceToken;
+
   bool get hasHttpProvider => httpEndpoint.trim().isNotEmpty;
 
-  bool get hasLocalProvider => localDirectories.any((dir) => dir.trim().isNotEmpty);
+  bool get hasLocalProvider =>
+      localDirectories.any((dir) => dir.trim().isNotEmpty);
 
   bool get hasAssrt => assrtToken.trim().isNotEmpty;
 
@@ -60,8 +80,33 @@ class SubtitleSettings {
 
   bool get hasShooter => shooterEnabled;
 
+  bool get hasSubtitleDb => subtitleDbEnabled;
+
+  bool get hasGestdown => gestdownEnabled;
+
+  bool get hasSubtis => subtisEnabled;
+
+  bool get hasSubdl => subdlEnabled && subdlToken.trim().isNotEmpty;
+
+  bool get hasOpenSubtitles =>
+      openSubtitlesEnabled &&
+      isPrintableAsciiSubtitleCredential(openSubtitlesToken);
+
+  bool get hasSubSource =>
+      subSourceEnabled && isPrintableAsciiSubtitleCredential(subSourceToken);
+
   bool get hasAnyProvider =>
-      hasHttpProvider || hasLocalProvider || hasAssrt || hasXunlei || hasShooter;
+      hasHttpProvider ||
+      hasLocalProvider ||
+      hasAssrt ||
+      hasXunlei ||
+      hasShooter ||
+      hasSubtitleDb ||
+      hasGestdown ||
+      hasSubtis ||
+      hasSubdl ||
+      hasOpenSubtitles ||
+      hasSubSource;
 
   bool get isEnabled => autoMatch && hasAnyProvider;
 
@@ -72,6 +117,12 @@ class SubtitleSettings {
     if (!hasAssrt) 'assrt',
     if (!hasXunlei) 'xunlei',
     if (!hasShooter) 'shooter',
+    if (!hasSubtitleDb) 'subtitledb',
+    if (!hasGestdown) 'gestdown',
+    if (!hasSubtis) 'subtis',
+    if (!hasSubdl) 'subdl',
+    if (!hasOpenSubtitles) 'opensubtitles',
+    if (!hasSubSource) 'subsource',
   ];
 
   SubtitleSettings copyWith({
@@ -83,6 +134,15 @@ class SubtitleSettings {
     String? assrtToken,
     bool? xunleiEnabled,
     bool? shooterEnabled,
+    bool? subtitleDbEnabled,
+    bool? gestdownEnabled,
+    bool? subtisEnabled,
+    bool? subdlEnabled,
+    String? subdlToken,
+    bool? openSubtitlesEnabled,
+    String? openSubtitlesToken,
+    bool? subSourceEnabled,
+    String? subSourceToken,
   }) => SubtitleSettings(
     autoMatch: autoMatch ?? this.autoMatch,
     preferredLanguages: preferredLanguages ?? this.preferredLanguages,
@@ -92,6 +152,15 @@ class SubtitleSettings {
     assrtToken: assrtToken ?? this.assrtToken,
     xunleiEnabled: xunleiEnabled ?? this.xunleiEnabled,
     shooterEnabled: shooterEnabled ?? this.shooterEnabled,
+    subtitleDbEnabled: subtitleDbEnabled ?? this.subtitleDbEnabled,
+    gestdownEnabled: gestdownEnabled ?? this.gestdownEnabled,
+    subtisEnabled: subtisEnabled ?? this.subtisEnabled,
+    subdlEnabled: subdlEnabled ?? this.subdlEnabled,
+    subdlToken: subdlToken ?? this.subdlToken,
+    openSubtitlesEnabled: openSubtitlesEnabled ?? this.openSubtitlesEnabled,
+    openSubtitlesToken: openSubtitlesToken ?? this.openSubtitlesToken,
+    subSourceEnabled: subSourceEnabled ?? this.subSourceEnabled,
+    subSourceToken: subSourceToken ?? this.subSourceToken,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -105,8 +174,19 @@ class SubtitleSettings {
           if (dir.trim().isNotEmpty) dir.trim(),
       ],
     if (assrtToken.trim().isNotEmpty) 'assrtToken': assrtToken.trim(),
-    if (xunleiEnabled) 'xunleiEnabled': true,
-    if (shooterEnabled) 'shooterEnabled': true,
+    if (!xunleiEnabled) 'xunleiEnabled': false,
+    if (!shooterEnabled) 'shooterEnabled': false,
+    if (!subtitleDbEnabled) 'subtitleDbEnabled': false,
+    if (!gestdownEnabled) 'gestdownEnabled': false,
+    if (!subtisEnabled) 'subtisEnabled': false,
+    if (subdlEnabled) 'subdlEnabled': true,
+    if (subdlToken.trim().isNotEmpty) 'subdlToken': subdlToken.trim(),
+    if (openSubtitlesEnabled) 'openSubtitlesEnabled': true,
+    if (openSubtitlesToken.trim().isNotEmpty)
+      'openSubtitlesToken': openSubtitlesToken.trim(),
+    if (subSourceEnabled) 'subSourceEnabled': true,
+    if (subSourceToken.trim().isNotEmpty)
+      'subSourceToken': subSourceToken.trim(),
   };
 
   factory SubtitleSettings.fromJson(Object? raw) {
@@ -151,8 +231,23 @@ class SubtitleSettings {
       assrtToken: map['assrtToken'] is String
           ? (map['assrtToken'] as String).trim()
           : '',
-      xunleiEnabled: boolOf('xunleiEnabled', false),
-      shooterEnabled: boolOf('shooterEnabled', false),
+      xunleiEnabled: boolOf('xunleiEnabled', true),
+      shooterEnabled: boolOf('shooterEnabled', true),
+      subtitleDbEnabled: boolOf('subtitleDbEnabled', true),
+      gestdownEnabled: boolOf('gestdownEnabled', true),
+      subtisEnabled: boolOf('subtisEnabled', true),
+      subdlEnabled: boolOf('subdlEnabled', false),
+      subdlToken: map['subdlToken'] is String
+          ? (map['subdlToken'] as String).trim()
+          : '',
+      openSubtitlesEnabled: boolOf('openSubtitlesEnabled', false),
+      openSubtitlesToken: map['openSubtitlesToken'] is String
+          ? (map['openSubtitlesToken'] as String).trim()
+          : '',
+      subSourceEnabled: boolOf('subSourceEnabled', false),
+      subSourceToken: map['subSourceToken'] is String
+          ? (map['subSourceToken'] as String).trim()
+          : '',
     );
   }
 
@@ -166,7 +261,16 @@ class SubtitleSettings {
       _listEquals(other.localDirectories, localDirectories) &&
       other.assrtToken == assrtToken &&
       other.xunleiEnabled == xunleiEnabled &&
-      other.shooterEnabled == shooterEnabled;
+      other.shooterEnabled == shooterEnabled &&
+      other.subtitleDbEnabled == subtitleDbEnabled &&
+      other.gestdownEnabled == gestdownEnabled &&
+      other.subtisEnabled == subtisEnabled &&
+      other.subdlEnabled == subdlEnabled &&
+      other.subdlToken == subdlToken &&
+      other.openSubtitlesEnabled == openSubtitlesEnabled &&
+      other.openSubtitlesToken == openSubtitlesToken &&
+      other.subSourceEnabled == subSourceEnabled &&
+      other.subSourceToken == subSourceToken;
 
   @override
   int get hashCode => Object.hash(
@@ -178,6 +282,15 @@ class SubtitleSettings {
     assrtToken,
     xunleiEnabled,
     shooterEnabled,
+    subtitleDbEnabled,
+    gestdownEnabled,
+    subtisEnabled,
+    subdlEnabled,
+    subdlToken,
+    openSubtitlesEnabled,
+    openSubtitlesToken,
+    subSourceEnabled,
+    subSourceToken,
   );
 
   static bool _listEquals(List<String> a, List<String> b) {
@@ -187,4 +300,10 @@ class SubtitleSettings {
     }
     return true;
   }
+}
+
+bool isPrintableAsciiSubtitleCredential(String value) {
+  final token = value.trim();
+  return token.isNotEmpty &&
+      token.codeUnits.every((codeUnit) => codeUnit >= 32 && codeUnit < 127);
 }

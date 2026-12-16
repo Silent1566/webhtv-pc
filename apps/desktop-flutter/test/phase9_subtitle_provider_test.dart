@@ -11,10 +11,10 @@ import 'package:webhtv_pc/services/subtitle_providers.dart';
 
 void main() {
   group('字幕源设置（design/02 §3）', () {
-    test('默认全关，未配置 provider', () {
+    test('默认开启免密钥源，但 autoMatch 关闭', () {
       final settings = SubtitleSettings();
       expect(settings.autoMatch, isFalse);
-      expect(settings.hasAnyProvider, isFalse);
+      expect(settings.hasAnyProvider, isTrue);
       expect(settings.isEnabled, isFalse);
       expect(settings.preferredLanguages, kDefaultSubtitleLanguages);
     });

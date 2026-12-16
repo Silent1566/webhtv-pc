@@ -87,7 +87,10 @@ void main() {
 
   group('输入门禁：没有本地文件就零请求', () {
     test('未启用返回 null', () {
-      expect(buildShooterProvider(settings: SubtitleSettings()), isNull);
+      expect(
+        buildShooterProvider(settings: SubtitleSettings(shooterEnabled: false)),
+        isNull,
+      );
       expect(requests, 0);
     });
 

@@ -9,9 +9,15 @@ import '../../core/subtitle_provider.dart';
 import '../../core/subtitle_settings.dart';
 import '../log_service.dart';
 import 'assrt_provider.dart';
+import 'gestdown_provider.dart';
 import 'http_provider.dart';
 import 'local_provider.dart';
+import 'opensubtitles_provider.dart';
 import 'provider.dart';
+import 'subdl_provider.dart';
+import 'subtitle_db_provider.dart';
+import 'subsource_provider.dart';
+import 'subtis_provider.dart';
 import 'shooter_provider.dart';
 import 'xunlei_provider.dart';
 
@@ -57,6 +63,42 @@ List<SubtitleProvider> buildSubtitleProviders(
     cacheDir: cacheDir,
   );
   if (shooter != null) providers.add(shooter);
+  if (settings.hasSubtitleDb) {
+    providers.add(SubtitleDbProvider(client: client, cacheDir: cacheDir));
+  }
+  if (settings.hasGestdown) {
+    providers.add(GestdownSubtitleProvider(client: client, cacheDir: cacheDir));
+  }
+  if (settings.hasSubtis) {
+    providers.add(SubtisSubtitleProvider(client: client, cacheDir: cacheDir));
+  }
+  if (settings.hasSubdl) {
+    providers.add(
+      SubdlSubtitleProvider(
+        apiKey: settings.subdlToken.trim(),
+        client: client,
+        cacheDir: cacheDir,
+      ),
+    );
+  }
+  if (settings.hasOpenSubtitles) {
+    providers.add(
+      OpenSubtitlesProvider(
+        apiKey: settings.openSubtitlesToken.trim(),
+        client: client,
+        cacheDir: cacheDir,
+      ),
+    );
+  }
+  if (settings.hasSubSource) {
+    providers.add(
+      SubSourceSubtitleProvider(
+        apiKey: settings.subSourceToken.trim(),
+        client: client,
+        cacheDir: cacheDir,
+      ),
+    );
+  }
   return providers;
 }
 
@@ -72,7 +114,8 @@ Future<SubtitleSearchOutcome> searchSubtitleProvidersReport({
   final failures = <String, String>{};
   final futures = <Future<List<SubtitleCandidate>>>[];
   for (final provider in providers) {
-    if (provider.needsLocalMediaPath && (query.mediaPath ?? '').trim().isEmpty) {
+    if (provider.needsLocalMediaPath &&
+        (query.mediaPath ?? '').trim().isEmpty) {
       // 不是错误，是没有输入：UI 要能把它和「网络失败」区分开。
       failures[provider.id] = '需要本地视频文件';
       continue;
@@ -80,14 +123,17 @@ Future<SubtitleSearchOutcome> searchSubtitleProvidersReport({
     futures.add(
       provider
           .search(query, settings)
-          .timeout(timeout, onTimeout: () {
-            failures[provider.id] = '超时';
-            log?.warning(
-              '字幕源搜索超时 provider=${provider.id}',
-              scope: 'subtitle',
-            );
-            return const <SubtitleCandidate>[];
-          })
+          .timeout(
+            timeout,
+            onTimeout: () {
+              failures[provider.id] = '超时';
+              log?.warning(
+                '字幕源搜索超时 provider=${provider.id}',
+                scope: 'subtitle',
+              );
+              return const <SubtitleCandidate>[];
+            },
+          )
           .catchError((Object error) {
             final reason = sanitizeSubtitleReason(error);
             failures[provider.id] = reason;
@@ -127,9 +173,12 @@ Future<List<SubtitleCandidate>> searchSubtitleProviders({
 /// 失败原因要进日志与 UI：ASSRT 把 token 放在 query 里，异常文本可能带上它。
 String sanitizeSubtitleReason(Object error) {
   var text = error.toString();
-  text = text.replaceAll(
-    RegExp(r'token=[^&\s]*', caseSensitive: false),
-    'token=***',
+  text = text.replaceAllMapped(
+    RegExp(
+      r'((?:x-)?api[_-]?key|token)(\s*[=:]\s*)[^&\s,;)}]+',
+      caseSensitive: false,
+    ),
+    (match) => '${match.group(1)}${match.group(2)}***',
   );
   if (text.length > 200) text = '${text.substring(0, 200)}…';
   return text;

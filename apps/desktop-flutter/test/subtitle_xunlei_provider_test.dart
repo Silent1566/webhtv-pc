@@ -52,7 +52,10 @@ void main() {
   );
 
   test('未启用返回 null；启用后 id/name/priority 符合契约', () {
-    expect(buildXunleiProvider(settings: SubtitleSettings()), isNull);
+    expect(
+      buildXunleiProvider(settings: SubtitleSettings(xunleiEnabled: false)),
+      isNull,
+    );
     final provider = buildXunleiProvider(settings: enabled());
     expect(provider, isNotNull);
     expect(provider!.id, 'xunlei');
