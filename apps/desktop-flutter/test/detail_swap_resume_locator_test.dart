@@ -100,7 +100,8 @@ void main() {
   /// 详情页自己的条目：[count] 集，目标都不可播（`type=1` 会如实报错）。
   Vod detailVod({required int count}) {
     final pairs = [
-      for (var i = 1; i <= count; i += 1) '原第$i集\$no-such-target-$i',
+      for (var i = 1; i <= count; i += 1)
+        '原第${siteClient.folderShare ? 176 + i : i}集\$no-such-target-$i',
     ];
     return Vod(
       vodId: 'main-1',
@@ -229,6 +230,61 @@ void main() {
   Finder toastText(String text) =>
       find.textContaining(text, skipOffstage: false);
 
+  testWidgets('目录分享续播按源集号选择篇章，不能把第177集播成前传第1集', (tester) async {
+    siteClient.folderShare = true;
+    siteClient.vodPlayUrl =
+        r'第1集$http://127.0.0.1:1/media/a1.mp4#第2集$http://127.0.0.1:1/media/a2.mp4#第3集$http://127.0.0.1:1/media/a3.mp4'
+        r'$$$第177集$http://127.0.0.1:1/media/b177.mp4#第178集$http://127.0.0.1:1/media/b178.mp4';
+    await prepare(tester);
+    await pumpDetail(tester, episodeCount: 1);
+    await tapEpisodeCard(tester, 0);
+    await openSwapSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('source-swap-row-ui-swap-pan')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('folder-entry-swap-1')));
+    await pumpFrames(tester);
+    final commit = find.byKey(const ValueKey('source-swap-commit'));
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    expect(find.text('并入 1 条线路'), findsOneWidget);
+    await clearToasts(tester);
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    final request = playedPage(tester).request;
+    expect(request.episodeName, '第177集');
+    expect(request.episodeTarget, 'http://127.0.0.1:1/media/b177.mp4');
+    expect(request.playbackFlag, '10.慕兰之战');
+    expect(request.vodId, 'swap-1');
+    expect(request.siteKey, 'ui-swap');
+  });
+
+  testWidgets('高集号原集换到无编号外部线路时，按原列表下标兜底不掉回第1集', (tester) async {
+    siteClient.folderShare = true;
+    siteClient.vodPlayUrl = r'上篇$http://127.0.0.1:1/media/u1.mp4#中篇$http://127.0.0.1:1/media/u2.mp4#下篇$http://127.0.0.1:1/media/u3.mp4';
+    await prepare(tester);
+    await pumpDetail(tester, episodeCount: 3);
+    // 原线路为 原第177集 / 原第178集 / 原第179集，点击下标 1（原第178集）。
+    await tapEpisodeCard(tester, 1);
+    await openSwapSheet(tester);
+    await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('source-swap-row-ui-swap-pan')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('folder-entry-swap-1')));
+    await pumpFrames(tester);
+    final commit = find.byKey(const ValueKey('source-swap-commit'));
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    await clearToasts(tester);
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    final request = playedPage(tester).request;
+    expect(request.episodeName, '中篇');
+    expect(request.episodeTarget, 'http://127.0.0.1:1/media/u2.mp4');
+  });
+
   testWidgets('换源目标比原线路短时，续播落在外部线路第 1 集并提示回退', (tester) async {
     // 外部线路只有 2 集，比原线路的 5 集短。旧实现里 `best` 会留在这条已经
     // 证明播不通的原线路上（原线路 5 集 >= 外部 2 集），续播等于白换。
@@ -288,6 +344,7 @@ void main() {
 class _LocatorSiteClient extends http.BaseClient {
   /// 换源站 `swap-1` 的 `vod_play_url`（由各用例设定形状）。
   String vodPlayUrl = '';
+  bool folderShare = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -301,11 +358,19 @@ class _LocatorSiteClient extends http.BaseClient {
         'total': 1,
         'list': [
           {
-            'vod_id': 'swap-1',
-            'vod_name': '换源目标影片',
+            'vod_id': folderShare ? 'pan' : 'swap-1',
+            'vod_name': folderShare ? '百度网盘' : '换源目标影片',
+            if (folderShare) 'vod_tag': 'folder',
             'vod_pic': '',
             'vod_remarks': '',
           },
+        ],
+      };
+    } else if (query['t'] == 'pan') {
+      payload = {
+        'pagecount': 1,
+        'list': [
+          {'vod_id': 'swap-1', 'vod_name': '全集', 'vod_tag': 'file'},
         ],
       };
     } else if (query['ac'] == 'detail') {
@@ -316,7 +381,9 @@ class _LocatorSiteClient extends http.BaseClient {
                 {
                   'vod_id': 'swap-1',
                   'vod_name': '换源目标影片',
-                  'vod_play_from': 'ext',
+                  'vod_play_from': folderShare
+                      ? r'之前的/1.风起天南$$$10.慕兰之战'
+                      : 'ext',
                   'vod_play_url': vodPlayUrl,
                 },
               ],

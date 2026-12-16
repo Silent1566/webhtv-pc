@@ -10,8 +10,10 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:webhtv_pc/core/history_view.dart';
@@ -21,9 +23,13 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/history_entry_detail.dart';
+import 'package:webhtv_pc/ui/player_page.dart';
+import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
 import 'support/detail_test_seams.dart';
+import 'support/player_page_harness.dart';
+import 'support/test_fonts.dart';
 
 /// 站点配置：`主站[盘]` 承载详情页自己的线路（不可搜），`换源站[盘]` 可搜。
 const String _configJson = '''
@@ -37,6 +43,19 @@ const String _configJson = '''
 ''';
 
 void main() {
+  const phase = String.fromEnvironment('SWAP_CHAPTER_CAPTURE');
+  if (phase.isNotEmpty) {
+    setUpAll(() async {
+      for (final family in [
+        'Roboto',
+        'Noto Sans CJK SC',
+        'Microsoft YaHei UI',
+      ]) {
+        await loadFixtureFonts(cjkFamily: family);
+      }
+    });
+  }
+
   late Directory tempDir;
   late AppState state;
   late _SwapSiteClient siteClient;
@@ -107,6 +126,7 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
+        theme: phase.isEmpty ? null : buildAppTheme(Brightness.dark),
         // 通知宿主按生产同一位置挂：`builder` 在 Navigator 之上，错误通知
         // （带「换源」动作）因此盖在所有路由与浮层之上（见 `lib/ui/app.dart`）。
         // 不挂宿主，详情错误与「换源」入口在测试里根本不存在。
@@ -114,7 +134,10 @@ void main() {
           fit: StackFit.expand,
           children: [child ?? const SizedBox.shrink(), const ToastHost()],
         ),
-        home: DetailPage(state: state, vod: detailVod(), resumeSeed: seed),
+        home: RepaintBoundary(
+          key: const ValueKey('chapter-test-capture'),
+          child: DetailPage(state: state, vod: detailVod(), resumeSeed: seed),
+        ),
       ),
     );
     await pumpFrames(tester);
@@ -125,8 +148,7 @@ void main() {
     await pumpFrames(tester, times: 4);
   }
 
-  /// 打开浮层 → 勾选 → 解析 → 并入，走完整的真实接线。
-  Future<void> swapInThroughSheet(WidgetTester tester) async {
+  Future<void> openSwapAndSearch(WidgetTester tester) async {
     await tester.tap(find.byKey(const ValueKey('detail-swap-source')));
     await pumpFrames(tester);
     expect(
@@ -137,6 +159,19 @@ void main() {
     expect(state.activeSearch, isNull);
     await tester.tap(find.byKey(const ValueKey('source-swap-search')));
     await pumpFrames(tester);
+  }
+
+  Future<void> resolveAndMerge(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
+    await pumpFrames(tester);
+    expect(find.textContaining('2 集'), findsWidgets, reason: '解析后该候选显示集数');
+    await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
+    await pumpFrames(tester);
+  }
+
+  /// 打开浮层 → 勾选 → 解析 → 并入，走完整的真实接线。
+  Future<void> swapInThroughSheet(WidgetTester tester) async {
+    await openSwapAndSearch(tester);
     expect(
       find.byKey(const ValueKey('source-swap-row-ui-swap-swap-1')),
       findsOneWidget,
@@ -146,11 +181,7 @@ void main() {
       find.byKey(const ValueKey('source-swap-check-ui-swap-swap-1')),
     );
     await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
-    await pumpFrames(tester);
-    expect(find.textContaining('2 集'), findsWidgets, reason: '解析后该候选显示集数');
-    await tester.tap(find.byKey(const ValueKey('source-swap-commit')));
-    await pumpFrames(tester);
+    await resolveAndMerge(tester);
   }
 
   testWidgets('最近观看重开导航源里的换源历史时保留可播放线路和续播入口', (tester) async {
@@ -446,6 +477,207 @@ void main() {
     expect(find.byKey(const ValueKey('detail-clear-external')), findsOneWidget);
   });
 
+  Future<void> chooseShare(WidgetTester tester) async {
+    final root = find.byKey(const ValueKey('source-swap-row-ui-swap-dir-root'));
+    await tester.tap(root);
+    await pumpFrames(tester);
+    for (final name in ['第一季', '高清版', '正片']) {
+      await tester.tap(find.text(name));
+      await pumpFrames(tester);
+    }
+  }
+
+  Future<void> pickFolderShare(WidgetTester tester) async {
+    final config = jsonDecode(_configJson) as Map<String, dynamic>;
+    (config['sites'] as List).last['api'] = 'http://127.0.0.1:1/api/folders/';
+    await prepare(tester, configJson: jsonEncode(config));
+    await pumpDetail(tester);
+    await openSwapAndSearch(tester);
+    await chooseShare(tester);
+  }
+
+  testWidgets('同一目录分享再次并入后不重复添加篇章', (tester) async {
+    siteClient.chapters = true;
+    await pickFolderShare(tester);
+    final commit = find.byKey(const ValueKey('source-swap-commit'));
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (attempt != 0) {
+        await tester.tap(find.byKey(const ValueKey('tmdb-line-swap')));
+        await pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('source-swap-search')));
+        await pumpFrames(tester);
+        await chooseShare(tester);
+      }
+      await tester.tap(commit);
+      await pumpFrames(tester);
+      await tester.tap(commit);
+      await pumpFrames(tester);
+      await scrollPastHero(tester);
+      expect(find.textContaining('正片（3 篇）'), findsOneWidget);
+      expect(find.text('1.风起天南（2 集）'), findsOneWidget);
+    }
+  });
+
+  testWidgets('全部选集保留不同篇章的重号、同集多版本和无编号原始文件，按原始路由起播', (tester) async {
+    installMediaKitMocks(tester);
+    installWindowManagerMocks(tester);
+    siteClient.chapters = true;
+    siteClient.rawFiles = true;
+    await pickFolderShare(tester);
+    final commit = find.byKey(const ValueKey('source-swap-commit'));
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    await scrollPastHero(tester);
+    await tester.tap(find.byKey(const ValueKey('share-chapter-all')));
+    await pumpFrames(tester);
+    expect(find.text('选集 · 全部 · 25 集'), findsOneWidget);
+    expect(find.text('幕后访谈'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('tmdb-episode-card-all-range-1')),
+    );
+    await pumpFrames(tester);
+    expect(find.text('第1集 4K'), findsOneWidget);
+    expect(find.text('第1集 1080p'), findsOneWidget);
+    expect(find.byType(PlayerPage), findsNothing);
+    // 第一篇占满第一页。第二页第 2 个文件在汇总列表下标 21，篇内下标为 1。
+    final file = find.byKey(const ValueKey('tmdb-episode-card-all-21'));
+    await tester.ensureVisible(file);
+    await pumpFrames(tester);
+    await tester.tap(file);
+    await pumpFrames(tester);
+    final request = tester.widget<PlayerPage>(find.byType(PlayerPage)).request;
+    expect(request.siteKey, 'ui-swap');
+    expect(request.vodId, 'nested-file');
+    expect(request.playbackFlag, '之前的/4.再别天南');
+    expect(request.episodeIndex, 1);
+    expect(request.episodeTarget, 'http://127.0.0.1:1/media/z1-1080.mp4');
+    expect(state.selectedSite?.key, 'ui-main');
+  });
+
+  testWidgets('目录分享的多条线路按篇章切换，清空后恢复原选集', (tester) async {
+    siteClient.chapters = true;
+    await pickFolderShare(tester);
+    final commit = find.byKey(const ValueKey('source-swap-commit'));
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    expect(
+      find.text(phase == 'before' ? '并入 3 条线路' : '并入 1 条线路'),
+      findsOneWidget,
+    );
+    await tester.tap(commit);
+    await pumpFrames(tester);
+    await scrollPastHero(tester);
+    expect(find.byKey(const ValueKey('detail-clear-external')), findsOneWidget);
+    Future<void> captureChapters(String name) async {
+      if (phase.isEmpty) return;
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(const ValueKey('chapter-test-capture')),
+      );
+      final anchor = tester.getTopLeft(
+        find.byKey(const ValueKey('tmdb-line-selector')),
+      );
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawImage(image, Offset(0, 15 - anchor.dy), Paint());
+        final picture = recorder.endRecording();
+        final region = await picture.toImage(1400, 530);
+        final bytes = await region.toByteData(format: ui.ImageByteFormat.png);
+        final file = File(
+          '../../.local/search-folder-evidence/chapters-$name.png',
+        );
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(bytes!.buffer.asUint8List());
+        region.dispose();
+        picture.dispose();
+        image.dispose();
+      });
+    }
+
+    await captureChapters(phase);
+    if (phase == 'before') {
+      expect(find.textContaining('换源站[盘] · 之前的/'), findsWidgets);
+      return;
+    }
+    expect(find.textContaining('正片（3 篇）'), findsOneWidget);
+    expect(find.textContaining('换源站[盘] · 之前的/'), findsNothing);
+    expect(find.text('10.慕兰之战（3 集）'), findsOneWidget);
+    double chapterX(String text) => tester.getCenter(find.text(text)).dx;
+    expect(chapterX('1.风起天南（2 集）'), lessThan(chapterX('4.再别天南（1 集）')));
+    expect(chapterX('4.再别天南（1 集）'), lessThan(chapterX('10.慕兰之战（3 集）')));
+    expect(find.text('全部（6 集）'), findsOneWidget);
+    expect(chapterX('全部（6 集）'), lessThan(chapterX('1.风起天南（2 集）')));
+    expect(find.textContaining('慕兰第177集'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('share-chapter-all')));
+    await pumpFrames(tester);
+    expect(find.text('选集 · 全部 · 6 集'), findsOneWidget);
+    await captureChapters('$phase-overview');
+    expect(find.textContaining('风起第1集'), findsWidgets);
+    expect(find.textContaining('再别第1集'), findsWidgets);
+    expect(find.textContaining('慕兰第177集'), findsWidgets);
+    // 从「全部」点回原先已选中的篇章（10.慕兰之战）也能正常退出「全部」模式。
+    await tester.tap(find.text('10.慕兰之战（3 集）'));
+    await pumpFrames(tester);
+    expect(find.textContaining('风起第1集'), findsNothing);
+    expect(find.textContaining('慕兰第177集'), findsWidgets);
+    await tester.tap(find.text('1.风起天南（2 集）'));
+    await pumpFrames(tester);
+    expect(find.textContaining('风起第1集'), findsWidgets);
+    expect(find.textContaining('慕兰第177集'), findsNothing);
+    await tester.tap(find.text('4.再别天南（1 集）'));
+    await pumpFrames(tester);
+    expect(find.textContaining('再别第1集'), findsWidgets);
+    expect(
+      siteClient.detailIds.where((id) => id == 'nested-file'),
+      hasLength(1),
+    );
+    expect(state.selectedSite?.key, 'ui-main');
+    await tester.tap(find.byKey(const ValueKey('detail-clear-external')));
+    await pumpFrames(tester);
+    expect(find.text('篇章'), findsNothing);
+    expect(find.textContaining('原第1集'), findsWidgets);
+  });
+
+  testWidgets('换源从多层目录选中文件后自动勾选，只解析并入子项且不切换站点', (tester) async {
+    final config = jsonDecode(_configJson) as Map<String, dynamic>;
+    (config['sites'] as List).last['api'] = 'http://127.0.0.1:1/api/folders/';
+    await prepare(tester, configJson: jsonEncode(config));
+    await pumpDetail(tester);
+    final selectedSites = {state.selectedSite?.key};
+    state.addListener(() => selectedSites.add(state.selectedSite?.key));
+    await openSwapAndSearch(tester);
+
+    final root = find.byKey(const ValueKey('source-swap-row-ui-swap-dir-root'));
+    expect(root, findsOneWidget);
+    await tester.tap(root);
+    await pumpFrames(tester);
+    for (final name in ['第一季', '高清版', '正片']) {
+      expect(find.text(name), findsOneWidget);
+      await tester.tap(find.text(name));
+      await pumpFrames(tester);
+    }
+
+    final sheet = find.byKey(const ValueKey('source-swap-sheet'));
+    expect(sheet, findsOneWidget);
+    final check = find.byKey(
+      const ValueKey('source-swap-check-ui-swap-nested-file'),
+    );
+    expect(tester.widget<Checkbox>(check).value, isTrue);
+    expect(siteClient.detailIds, isNot(contains('nested-file')));
+    await resolveAndMerge(tester);
+    await scrollPastHero(tester);
+
+    expect(sheet, findsNothing);
+    expect(siteClient.detailIds, contains('nested-file'));
+    expect(siteClient.detailIds, isNot(anyElement(contains('dir-'))));
+    expect(find.textContaining('换源站[盘] · ext'), findsWidgets);
+    expect(find.textContaining('换源第1集'), findsWidgets);
+    expect(selectedSites, {'ui-main'});
+  });
+
   testWidgets('清空外部线路：外部线路消失并回到默认线路', (tester) async {
     await prepare(tester);
     await pumpDetail(tester);
@@ -483,11 +715,16 @@ class _SwapSiteClient extends http.BaseClient {
   final List<String> searchKeywords = [];
   Completer<void>? searchResponse;
   bool includeNavigationIndex = false;
+  bool chapters = false;
+  bool rawFiles = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final query = request.url.queryParameters;
     final keyword = query['wd'];
+    final folderSite = request.url.path == '/api/folders/';
+    final id = query['ids'];
+    if (id != null) detailIds.add(id);
     Map<String, Object?> payload;
     if (keyword != null) {
       searchKeywords.add(keyword);
@@ -499,21 +736,51 @@ class _SwapSiteClient extends http.BaseClient {
         'total': 1,
         'list': [
           {
-            'vod_id': 'swap-1',
-            'vod_name': '换源目标影片',
+            'vod_id': folderSite ? 'dir-root' : 'swap-1',
+            if (folderSite) 'vod_tag': 'folder',
+            'vod_name': folderSite ? '百度网盘' : '换源目标影片',
             'vod_pic': '',
-            'vod_remarks': '',
+            'vod_remarks': folderSite ? '126条结果' : '',
+          },
+        ],
+      };
+    } else if (folderSite && query['t'] != null) {
+      final (childId, name, tag) = switch (query['t']) {
+        'dir-root' => ('dir-season', '第一季', 'folder'),
+        'dir-season' => ('dir-quality', '高清版', 'folder'),
+        'dir-quality' => ('nested-file', '正片', 'file'),
+        _ => throw StateError('未知目录: ${query['t']}'),
+      };
+      payload = {
+        'page': 1,
+        'pagecount': 1,
+        'list': [
+          {'vod_id': childId, 'vod_name': name, 'vod_tag': tag},
+        ],
+      };
+    } else if (chapters && folderSite && id == 'nested-file') {
+      payload = {
+        'list': [
+          {
+            'vod_id': id,
+            'vod_name': '正片',
+            'vod_play_from': r'10.慕兰之战$$$之前的/1.风起天南$$$之前的/4.再别天南',
+            'vod_play_url': rawFiles
+                ? r'慕兰第177集$m177#慕兰第178集$m178#慕兰第179集$m179'
+                      r'$$$第1集$f1#幕后访谈$extra'
+                      '${List.generate(18, (i) => '#第${i + 2}集\$file$i').join()}'
+                      r'$$$第1集 4K$http://127.0.0.1:1/media/z1-4k.mp4#第1集 1080p$http://127.0.0.1:1/media/z1-1080.mp4'
+                : r'慕兰第177集$m177#慕兰第178集$m178#慕兰第179集$m179'
+                      r'$$$风起第1集$f1#风起第2集$f2$$$再别第1集$z1',
           },
         ],
       };
     } else if (query['ac'] == 'detail') {
-      final id = query['ids'] ?? '';
-      detailIds.add(id);
-      payload = id == 'swap-1'
+      payload = id == (folderSite ? 'nested-file' : 'swap-1')
           ? {
               'list': [
                 {
-                  'vod_id': 'swap-1',
+                  'vod_id': id,
                   'vod_name': '换源目标影片',
                   'vod_play_from': includeNavigationIndex
                       ? '导航索引\$\$\$ext'

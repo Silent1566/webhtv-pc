@@ -91,6 +91,7 @@ import 'tmdb_episode_detail.dart';
 import 'common.dart';
 import 'meta_match_dialog.dart';
 import 'scroll_behavior.dart';
+import 'share_chapter_strip.dart';
 import 'source_field.dart';
 import 'search_site_selector.dart';
 import 'source_swap_sheet.dart';
@@ -1509,6 +1510,7 @@ class _DetailPageState extends State<DetailPage> {
   /// 手动选过之后切集不再重置区间（对齐上游 `manualEpisodeRange`）：
   /// 用户的显式意图优先于自动跟随。
   bool _manualRange = false;
+  int? _allShareRange;
 
   /// 上一次渲染时的季度序号，用于检测切季（`design/03` §5.1）。
   int _lastSeasonEpoch = -1;
@@ -1839,6 +1841,7 @@ class _DetailPageState extends State<DetailPage> {
     _externalRoutes.clear();
     _externalStatus.clear();
     _selectedLineFlag = '';
+    _allShareRange = null;
   }
 
   bool get _shouldDiscoverNavigationSources =>
@@ -2141,6 +2144,7 @@ class _DetailPageState extends State<DetailPage> {
         : _activeLine(lines).flag;
     return TmdbLineSelector(
       lines: choices,
+      lineRoutes: _externalRoutes,
       selectedFlag: selected,
       episodeCounts: {
         for (final line in lines) line.flag: line.episodes.length,
@@ -2150,6 +2154,7 @@ class _DetailPageState extends State<DetailPage> {
         if (line.flag == _automaticLineFlag) {
           setState(() {
             _selectedLineFlag = _automaticLineFlag;
+            _allShareRange = null;
             _episodeSelectionEpoch++;
             _manualRange = false;
           });
@@ -4928,7 +4933,10 @@ class _DetailPageState extends State<DetailPage> {
       // [_locateResumeEpisode]），下标只是最后的兜底，不能单独用。
       setState(() {
         _pendingResumeEpisode = episodeIndex;
-        _pendingResumeOrdinal = episodeIndex + 1;
+        final sourceNumber = sourceEpisodeNumber(episode.name);
+        _pendingResumeOrdinal = sourceNumber > 0
+            ? sourceNumber
+            : episodeIndex + 1;
         _pendingResumeEpisodeNumber = _tmdbEpisodeNumberOf(episode);
       });
       await _openSourceSwap();
@@ -5039,6 +5047,7 @@ class _DetailPageState extends State<DetailPage> {
       _externalLines.clear();
       _externalRoutes.clear();
       _externalStatus.clear();
+      _allShareRange = null;
       // 选中态归零 = 回到默认（第一条 / 历史命中的那条），而不是停在一条
       // 已经不存在的 flag 上（那会让 `_activeLine` 落到 `lines.first` 之外的猜测）。
       _selectedLineFlag = '';
@@ -5096,6 +5105,22 @@ class _DetailPageState extends State<DetailPage> {
         vodName: candidate.vodName,
         listing: candidate.listing,
       ),
+      onBrowseFolder: (siteKey, folder) async {
+        final site = state.siteByKey(siteKey);
+        final service = state.siteService;
+        if (site == null || service == null || !context.mounted) return null;
+        return Navigator.of(context).push<Vod>(
+          MaterialPageRoute<Vod>(
+            builder: (_) => FolderBrowserPage(
+              state: state,
+              folder: folder,
+              site: site,
+              service: service,
+              selectionOnly: true,
+            ),
+          ),
+        );
+      },
       initialSimilarity: state.searchSimilarity,
       onSimilarityChanged: state.setSearchSimilarity,
       statusOf: (siteKey) => statuses[siteKey] ?? SourceStatus.unknown,
@@ -5111,9 +5136,18 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     // 只取**原线路 + 已并入**的 flag 做占用集：外部 flag 必须页面内唯一。
+    // 重新并入同一分享时整组替换，避免目录刷新后留下重复或已删除的篇章。
+    final refreshedShares = {
+      for (final row in rows)
+        for (final route in row.routes.values) ?route.shareKey,
+    };
+    final replacedFlags = {
+      for (final entry in _externalRoutes.entries)
+        if (refreshedShares.contains(entry.value.shareKey)) entry.key,
+    };
     final taken = <String>{
       for (final line in state.playLinesOf(vod)) line.flag,
-      ..._takenFlags,
+      ..._takenFlags.difference(replacedFlags),
     };
     final mergedLines = <VodPlayLine>[];
     final mergedRoutes = <String, SwapLineRoute>{};
@@ -5147,6 +5181,9 @@ class _DetailPageState extends State<DetailPage> {
       return;
     }
     setState(() {
+      _externalLines.removeWhere((line) => replacedFlags.contains(line.flag));
+      _externalRoutes.removeWhere((flag, _) => replacedFlags.contains(flag));
+      _externalStatus.removeWhere((flag, _) => replacedFlags.contains(flag));
       _externalLines.addAll(mergedLines);
       _externalRoutes.addAll(mergedRoutes);
       _externalStatus.addAll(mergedStatus);
@@ -5163,7 +5200,7 @@ class _DetailPageState extends State<DetailPage> {
       // 有续播意图时，选中的线路与播的集必须是**同一条**，且必须是外部线路：
       // 原线路刚刚被证明播不通，落回去等于换源没换（且续播那一趟抑制了确认框，
       // 用户只会看到一条 SnackBar）。
-      best = _widestExternalLine();
+      best = _resumeExternalLine(mergedLines);
     } else {
       // 没有待续播意图：语义与改造前逐字一致——并入后选「集数最多」的那条。
       var widest = _activeLine(lines);
@@ -5189,12 +5226,35 @@ class _DetailPageState extends State<DetailPage> {
     return widest;
   }
 
+  VodPlayLine _resumeExternalLine(List<VodPlayLine> mergedLines) {
+    final candidates = mergedLines.isNotEmpty ? mergedLines : _externalLines;
+    final episodeNumber = _pendingResumeEpisodeNumber;
+    final ordinal = _pendingResumeOrdinal;
+    if (episodeNumber >= 0) {
+      for (final line in candidates) {
+        if (line.episodes.any(
+          (e) => _tmdbEpisodeNumberOf(e) == episodeNumber,
+        )) {
+          return line;
+        }
+      }
+    }
+    if (ordinal >= 1) {
+      for (final line in candidates) {
+        if (line.episodes.any((e) => _episodeNameNumber(e.name) == ordinal)) {
+          return line;
+        }
+      }
+    }
+    return _widestExternalLine();
+  }
+
   /// 在 [episodes] 里按**集号**定位待续播的那一集。
   ///
   /// 固定优先级，逐级回落（每一步都是「证据更强的身份优先」）：
   /// 1. tmdb 集号相等——语义身份，最可靠；
   /// 2. 集名里**最后一个**数字段等于 ordinal——`第06集`/`EP06`/`S01E06` 都命中 6；
-  /// 3. 原下标（`ordinal - 1`），仅当下标仍落在范围内时可用；
+  /// 3. 原下标（[fallbackIndex]），仅当下标仍落在范围内且不与明确集号冲突时可用；
   /// 4. 全落空 → 第 0 集，并把「发生了回退」带回去（调用方要提示用户）。
   ///
   /// 返回值是 (下标, 是否回退)。用私有结果类而不是 record：本仓库既有代码里
@@ -5203,6 +5263,7 @@ class _DetailPageState extends State<DetailPage> {
     List<VodEpisode> episodes,
     int episodeNumber,
     int ordinal,
+    int fallbackIndex,
   ) {
     if (episodes.isEmpty) return const _ResumeLocatorHit(0, true);
     if (episodeNumber >= 0) {
@@ -5218,15 +5279,15 @@ class _DetailPageState extends State<DetailPage> {
           return _ResumeLocatorHit(i, false);
         }
       }
-      final byIndex = ordinal - 1;
-      if (byIndex < episodes.length) return _ResumeLocatorHit(byIndex, false);
+    }
+    if (fallbackIndex >= 0 && fallbackIndex < episodes.length) {
+      final targetNumber = _episodeNameNumber(episodes[fallbackIndex].name);
+      if (targetNumber <= 0 || ordinal <= 0 || ordinal == fallbackIndex + 1) {
+        return _ResumeLocatorHit(fallbackIndex, false);
+      }
     }
     return const _ResumeLocatorHit(0, true);
   }
-
-  /// 集名里的**最后一个** 1~4 位数字段；整条名字里没有数字时返回 -1。
-  ///
-  /// 为什么取最后一个：`S01E06` 的最后一个数字才是集号，`第2季第6集` 同理；
 
   /// 集名里的**最后一个** 1~4 位数字段；整条名字里没有数字时返回 -1。
   ///
@@ -5261,7 +5322,12 @@ class _DetailPageState extends State<DetailPage> {
     _pendingResumeOrdinal = -1;
     _pendingResumeEpisodeNumber = -1;
     if (line.episodes.isEmpty) return;
-    final hit = _locateResumeEpisode(line.episodes, episodeNumber, ordinal);
+    final hit = _locateResumeEpisode(
+      line.episodes,
+      episodeNumber,
+      ordinal,
+      resumeIndex,
+    );
     if (hit.fellBack) {
       showToast('「${line.flag}」只有 ${line.episodes.length} 集，已从第 1 集开始播放');
     }
@@ -5674,6 +5740,7 @@ class _DetailPageState extends State<DetailPage> {
           leadingContent.add(
             TmdbLineSelector(
               lines: lines,
+              lineRoutes: _externalRoutes,
               selectedFlag: _activeLine(lines).flag,
               recentFlag: _ownResumeTarget(lines).matched
                   ? _ownResumeTarget(lines).flag
@@ -6392,6 +6459,12 @@ class _DetailPageState extends State<DetailPage> {
     if (!_navSourceMode &&
         line.flag == _activeLine(lines).flag &&
         (!widget.state.detailLinesLoading || _selectedLineFlag == line.flag)) {
+      if (_allShareRange != null) {
+        setState(() {
+          _allShareRange = null;
+          _episodeSelectionEpoch++;
+        });
+      }
       return;
     }
     // 归属门：不属于本页影片的 TMDB 数据不参与切线路（否则会把上一部剧的季号
@@ -6404,6 +6477,7 @@ class _DetailPageState extends State<DetailPage> {
         : _seasonSourceScopeForLine(line, vod);
     setState(() {
       _selectedLineFlag = line.flag;
+      _allShareRange = null;
       _episodeSelectionEpoch++;
       _manualRange = false;
     });
@@ -6794,6 +6868,31 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     final tmdb = _ownedTmdb;
     final rawLine = _activeLine(lines);
+    final share = groupSwapLines(lines, _externalRoutes)
+        .where((group) => group.hasChapters && group.contains(rawLine.flag))
+        .firstOrNull;
+    final chapters = share == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.only(bottom: AppSpace.sm),
+            child: ShareChapterStrip(
+              group: share,
+              selectedFlag: rawLine.flag,
+              episodeCounts: projection.counts,
+              allSelected: _allShareRange != null,
+              onSelectAll: () {
+                if (_allShareRange != null) return;
+                setState(() {
+                  _allShareRange = 0;
+                  _episodeSelectionEpoch++;
+                });
+              },
+              onChanged: (line) => _selectLine(line, lines),
+            ),
+          );
+    if (share != null && chapters != null && _allShareRange != null) {
+      return _allShareSlivers(context, vod, share, chapters);
+    }
     final sourceIndices =
         projection.lines[lines.indexOf(rawLine)].sourceIndices;
     final groups = projection.groups;
@@ -6897,6 +6996,7 @@ class _DetailPageState extends State<DetailPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            ?chapters,
             // 这里只放 **AI** 的季节 chips：手动匹配也能让 hasEpisodeBindings 为真，
             // 但那种情况下 aiMappingsFor 可能为 null。
             if (projection.aiSeasons.isNotEmpty)
@@ -6929,7 +7029,7 @@ class _DetailPageState extends State<DetailPage> {
               episodeCount: groups.length,
               reversed: _episodesReversed,
               gridMode: _episodeGridMode,
-              lineName: rawLine.displayName,
+              lineName: share?.chapterName(rawLine) ?? rawLine.displayName,
               showScrapedName: _episodeShowScrapedName,
               onToggleNameMode: _toggleEpisodeNameMode,
               aggregateVersions: _episodeAggregateVersions,
@@ -6995,6 +7095,79 @@ class _DetailPageState extends State<DetailPage> {
           () => showDetails(index, card),
         ),
         onLongPress: showDetails,
+      ),
+    ];
+  }
+
+  // 单篇按原有季度和版本规则展示，全部始终使用未过滤的文件及原始下标。
+  List<Widget> _allShareSlivers(
+    BuildContext context,
+    Vod vod,
+    SwapLineGroup share,
+    Widget chapters,
+  ) {
+    final all = share.allEpisodes;
+    final entries = _episodesReversed ? all.reversed.toList() : all;
+    final cards = [
+      for (final entry in entries)
+        TmdbEpisodeCard(
+          number: sourceEpisodeNumber(entry.episode.name),
+          title: entry.episode.name.isEmpty
+              ? '第${entry.episodeIndex + 1}集'
+              : entry.episode.name,
+          chapterName: entry.chapterName,
+        ),
+    ];
+    final ranges = EpisodeRangePolicy.build(
+      entries.length,
+      0,
+      _episodesReversed,
+    );
+
+    void play(int index) {
+      final entry = entries[index];
+      unawaited(
+        _play(vod, entry.line, entry.episodeIndex, versionConfirmed: true),
+      );
+    }
+
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            chapters,
+            TmdbEpisodeHeader(
+              lineName: '全部',
+              episodeCount: entries.length,
+              reversed: _episodesReversed,
+              gridMode: _episodeGridMode,
+              onToggleReversed: () => setState(() {
+                _episodesReversed = !_episodesReversed;
+                _allShareRange = 0;
+              }),
+              onToggleGridMode: _toggleEpisodeGridMode,
+            ),
+          ],
+        ),
+      ),
+      TmdbEpisodeStrip(
+        key: const ValueKey('tmdb-episode-strip-all'),
+        keyPrefix: 'tmdb-episode-card-all',
+        sliverMode: true,
+        cards: cards,
+        cardWidth: _episodeCardWidth(context, entries.length),
+        gridMode: _episodeGridMode,
+        posterUrl: _dataOf(_ownedTmdb)?.posterUrl ?? vod.vodPic,
+        ranges: ranges,
+        rangeIndex: _allShareRange ?? 0,
+        onRangeChanged: (index) => setState(() => _allShareRange = index),
+        onTap: (index, _) => play(index),
+        onLongPress: (index, card) => _showEpisodeDetails(
+          card,
+          sourceName: '${card.chapterName} · ${card.title}',
+          onAction: () => play(index),
+        ),
       ),
     ];
   }

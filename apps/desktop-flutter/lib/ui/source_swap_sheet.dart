@@ -46,6 +46,7 @@ class SwapCandidate {
     this.vodYear = '',
     this.vodPic = '',
     this.listing,
+    this.fromFolder = false,
   });
 
   /// 站点在站点表里的键，用来取来源健康状态（见 [SourceStatus]）。
@@ -61,6 +62,7 @@ class SwapCandidate {
   final String vodYear;
   final String vodPic;
   final Vod? listing;
+  final bool fromFolder;
 }
 
 /// 单条候选的解析阶段。
@@ -102,6 +104,8 @@ class SwapRow {
   final bool retryable;
 
   final bool selected;
+
+  int get lineCount => groupSwapLines(lines, routes).length;
 
   SwapRow copyWith({
     SwapStage? stage,
@@ -156,6 +160,12 @@ typedef SourceSwapProbe = Future<PlaybackLines> Function(
   SwapCandidate candidate,
 );
 
+/// 目录浏览回调：在独立目录路由里选择一条可换源的子条目。
+typedef SourceSwapBrowseFolder = Future<Vod?> Function(
+  String siteKey,
+  Vod folder,
+);
+
 /// 打开换源浮层。
 ///
 /// 返回 null = 用户取消（关闭 / Esc / 点遮罩 / 取消按钮）；
@@ -168,6 +178,7 @@ Future<List<SwapRow>?> showSourceSwapSheet(
   required SourceSwapOutcomeOf outcomeOf,
   required SourceSwapSearch onSearch,
   required SourceSwapProbe onProbe,
+  SourceSwapBrowseFolder? onBrowseFolder,
   List<SearchSiteOption>? siteOptions,
   List<String>? initialSiteKeys,
   Future<void> Function(List<String> siteKeys)? onSiteSelectionConfirmed,
@@ -191,6 +202,7 @@ Future<List<SwapRow>?> showSourceSwapSheet(
       outcomeOf: outcomeOf,
       onSearch: onSearch,
       onProbe: onProbe,
+      onBrowseFolder: onBrowseFolder,
       siteOptions: siteOptions,
       initialSiteKeys: initialSiteKeys,
       onSiteSelectionConfirmed: onSiteSelectionConfirmed,
@@ -212,6 +224,7 @@ class SourceSwapSheet extends StatefulWidget {
     required this.outcomeOf,
     required this.onSearch,
     required this.onProbe,
+    this.onBrowseFolder,
     this.siteOptions,
     this.initialSiteKeys,
     this.onSiteSelectionConfirmed,
@@ -230,6 +243,7 @@ class SourceSwapSheet extends StatefulWidget {
 
   final SourceSwapSearch onSearch;
   final SourceSwapProbe onProbe;
+  final SourceSwapBrowseFolder? onBrowseFolder;
   final List<SearchSiteOption>? siteOptions;
   final List<String>? initialSiteKeys;
   final Future<void> Function(List<String> siteKeys)? onSiteSelectionConfirmed;
@@ -311,6 +325,10 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   /// 列表走，用户已经勾选、已经解析好的行就会被下一批结果冲掉——这是流式
   /// 刷新最容易踩的坑，所以「行状态」与「展示行」在这里彻底分开。
   final Map<String, SwapRow> _states = <String, SwapRow>{};
+
+  /// 目录里挑出的子条目按站点保活，跨流式快照刷新不丢失。
+  final Map<String, Map<String, Vod>> _folderItems =
+      <String, Map<String, Vod>>{};
 
   /// 当前展示的行：由「快照 × 分组筛选」派生，不含任何请求。
   List<SwapRow> _rows = const <SwapRow>[];
@@ -394,12 +412,20 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
   /// 3. 分组筛选**先过滤 entry 再展开**，只影响展示，不影响保活。
   void _syncRows() {
     final outcome = _outcome;
-    final alive = <String>{};
-    for (final entry in _entriesOf(outcome)) {
-      for (final vod in entry.result?.list ?? const <Vod>[]) {
-        alive.add(_stateKeyOf(entry.siteKey, vod.vodId));
-      }
-    }
+    final entries = _entriesOf(outcome).toList();
+    final liveSites = {for (final entry in entries) entry.siteKey};
+    _folderItems.removeWhere((siteKey, _) => !liveSites.contains(siteKey));
+    final entryKeys = {
+      for (final entry in entries)
+        for (final vod in entry.result?.list ?? const <Vod>[])
+          _stateKeyOf(entry.siteKey, vod.vodId),
+    };
+    final alive = {
+      ...entryKeys,
+      for (final siteEntry in _folderItems.entries)
+        for (final vodId in siteEntry.value.keys)
+          _stateKeyOf(siteEntry.key, vodId),
+    };
     _states.removeWhere((key, _) => !alive.contains(key));
 
     final pending = <String>{};
@@ -407,7 +433,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     final group = _group;
     for (final entry in _entriesOf(outcome)) {
       if (group != null && !entry.groups.contains(group)) continue;
-      for (final vod in entry.result?.list ?? const <Vod>[]) {
+      for (final vod in _itemsOf(entry)) {
         final candidate = _candidateOf(entry, vod);
         final key = _stateKey(candidate);
         // 同一站点可能把同一条目投递两次（分页重叠），按 key 去重。
@@ -431,6 +457,37 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     _rows = rows;
   }
 
+  Iterable<Vod> _itemsOf(SiteSearchEntry entry) sync* {
+    final seen = <String>{};
+    for (final vod in [
+      ...?entry.result?.list,
+      ...?_folderItems[entry.siteKey]?.values,
+    ]) {
+      if (seen.add(vod.vodId)) yield vod;
+    }
+  }
+
+  List<Vod> _folderItemsOf(String siteKey) =>
+      List.unmodifiable(_folderItems[siteKey]?.values ?? const <Vod>[]);
+
+  Future<void> _browseFolder(String siteKey, Vod folder) async {
+    final browse = widget.onBrowseFolder;
+    if (_busy || browse == null) return;
+    final selected = await browse(siteKey, folder);
+    if (selected == null || !mounted) return;
+    setState(() {
+      _folderItems.putIfAbsent(siteKey, () => <String, Vod>{})[selected.vodId] =
+          selected;
+      _syncRows();
+      final key = _stateKeyOf(siteKey, selected.vodId);
+      final row = _states[key];
+      if (row != null && !row.selected) {
+        _states[key] = row.copyWith(selected: true);
+        _syncRows();
+      }
+    });
+  }
+
   /// 结果里真正有候选的站点条目（succeeded 且 itemCount > 0）。
   ///
   /// 保留原始候选；相似度筛选只影响共享视图，不删除已选状态。
@@ -450,6 +507,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     vodYear: vod.vodYear?.trim() ?? '',
     vodPic: vod.vodPic?.trim() ?? '',
     listing: vod,
+    fromFolder: _folderItems[entry.siteKey]?.containsKey(vod.vodId) ?? false,
   );
 
   /// 行身份键：站点 + 站点内 id。
@@ -555,8 +613,8 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
           lines: lines,
           routes: {
             for (final line in lines)
-              if (parsed.routes[line.flag] != null)
-                line.flag: parsed.routes[line.flag]!,
+              if (row.candidate.fromFolder || parsed.routes[line.flag] != null)
+                line.flag: _routeFor(row.candidate, parsed.routes[line.flag]),
           },
           warnings: parsed.warnings,
           clearError: true,
@@ -593,6 +651,16 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
         setState(() => _probingDone += 1);
       }
     }
+  }
+
+  SwapLineRoute _routeFor(SwapCandidate candidate, SwapLineRoute? route) {
+    if (!candidate.fromFolder) return route!;
+    return SwapLineRoute(
+      siteKey: route?.siteKey ?? candidate.siteKey,
+      siteName: route?.siteName ?? candidate.siteName,
+      vodId: route?.vodId ?? candidate.vodId,
+      shareTitle: candidate.vodName,
+    );
   }
 
   /// 按 candidate 定位行状态并替换，然后重建展示行。
@@ -654,6 +722,7 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
       _searchPending = true;
       _searchFailed = false;
       _states.clear();
+      _folderItems.clear();
       _keyword = text;
       // 新关键词 = 新一批结果，旧的本地筛选没有意义。清掉分组后必须重建
       // 展示行，否则被筛掉的行要等下一站通知才回来。
@@ -663,11 +732,8 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
     unawaited(_startSearch(text, scope, submission));
   }
 
-  int _lineCount(List<SwapRow> rows) => rows.fold(
-    0,
-    (count, row) =>
-        count + row.lines.where((line) => line.episodes.isNotEmpty).length,
-  );
+  int _lineCount(List<SwapRow> rows) =>
+      rows.fold(0, (count, row) => count + row.lineCount);
 
   Future<void> _changeSimilarity(int value) async {
     if (_similarity == value) return;
@@ -1047,6 +1113,8 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
               final row = rowOf(siteKey, vod.vodId);
               if (row != null) _toggle(row);
             },
+            extraItemsOf: _folderItemsOf,
+            onOpenFolder: widget.onBrowseFolder == null ? null : _browseFolder,
             isSelected: (siteKey, vod) =>
                 rowOf(siteKey, vod.vodId)?.selected ?? false,
             showBulkSelection: true,
@@ -1176,6 +1244,18 @@ class _SourceSwapSheetState extends State<SourceSwapSheet> {
           outcome.keyword,
           _similarity,
           titleOf: (row) => row.candidate.vodName,
+          bypass: (row) {
+            final listing = row.candidate.listing;
+            final browsableFolder =
+                listing != null &&
+                listing.isFolder &&
+                !isBridgeFolderVodId(listing.vodId);
+            return browsableFolder ||
+                (_folderItems[row.candidate.siteKey]?.containsKey(
+                      row.candidate.vodId,
+                    ) ??
+                    false);
+          },
         ).isEmpty) {
       return const EmptyState(
         key: ValueKey('source-swap-empty'),

@@ -26,12 +26,13 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:webhtv_pc/core/hot_rank_layout.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
-import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/services/ui_preferences_store.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/glass_dialog.dart';
 import 'package:webhtv_pc/ui/search_page.dart';
+
+import 'support/detail_test_seams.dart';
 
 /// 站点配置：`甲站[盘]` / `丁站[盘]` 同属「盘」，`乙站[采]` 属「采」，`丙站` 无分组。
 const String _configJson = '''
@@ -45,6 +46,15 @@ const String _configJson = '''
   ]
 }
 ''';
+
+class _SearchPageAppState extends AppState with ExternalMetaOff {
+  _SearchPageAppState({
+    required super.paths,
+    required super.log,
+    required super.httpClient,
+    required super.searchSuggestService,
+  });
+}
 
 void main() {
   late Directory tempDir;
@@ -70,7 +80,7 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('webhtv-search-ui');
     siteClient = _FakeSiteClient();
     fakeSuggest = _FakeSuggestService();
-    state = AppState(
+    state = _SearchPageAppState(
       paths: AppPaths.resolve(
         overrides: {
           'config': '${tempDir.path}/webhtv-pc',
@@ -79,7 +89,7 @@ void main() {
           'state': '${tempDir.path}/webhtv-pc/logs',
         },
       ),
-      log: LogService(),
+      log: MemoryOnlyLogService(),
       httpClient: siteClient,
       searchSuggestService: fakeSuggest,
     );
@@ -944,6 +954,95 @@ void main() {
     // `phase2_search_test.dart` 的普通 test() 覆盖（那里没有 fake-async 区）。
     expect(state.searchSimilarity, 100);
   });
+
+  testWidgets('搜索结果网盘目录不受相似度过滤，打开目录并选择文件进入原站详情', (tester) async {
+    await tester.runAsync(() => bootstrapWithoutExternalMeta(state));
+    await prepare(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              key: const ValueKey('open-pushed-search'),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      SearchRoutePage(child: SearchPage(state: state)),
+                ),
+              ),
+              child: const Text('打开搜索'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('open-pushed-search')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await submitSearch(tester, '凡人修仙传');
+
+    expect(
+      find.byKey(const ValueKey('search-result-ui-a-baidu-dir')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('search-result-ui-a-share-1')),
+      findsNothing,
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('search-result-ui-a-baidu-dir')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+
+    expect(siteClient.folderRequests, ['baidu-dir']);
+    expect(find.text('百度网盘'), findsWidgets);
+    expect(find.text('年番子目录'), findsOneWidget);
+    expect(find.text('凡人修仙传'), findsWidgets);
+
+    // 二级子目录可继续展开，不发 ids= 详情请求。
+    await tester.tap(find.byKey(const ValueKey('folder-entry-sub-dir')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(siteClient.folderRequests, ['baidu-dir', 'sub-dir']);
+    expect(siteClient.detailIds, isEmpty);
+    expect(find.text('凡人修仙传 年番4'), findsOneWidget);
+
+    // 选文件进入详情后，按返回仍能回到目录列表再退回搜索页，不误关搜索页。
+    await tester.tap(find.byKey(const ValueKey('folder-entry-sub-share-1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+
+    expect(state.selectedSite?.key, 'ui-a');
+    expect(siteClient.detailIds, contains('sub-share-1'));
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('tmdb-detail-title')), findsNothing);
+    expect(find.byKey(const ValueKey('folder-list')), findsOneWidget);
+    expect(find.text('凡人修仙传 年番4'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('年番子目录'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.byKey(const ValueKey('search-result-ui-a-baidu-dir')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }
 
 /// 假站点客户端：`wd` 请求按 `pg` 返回分页搜索结果，其余返回空首页。
@@ -955,6 +1054,8 @@ class _FakeSiteClient extends http.BaseClient {
 
   /// 已请求过的 `pg` 值（升序去重），供断言「自动续翻是否只该翻一次」。
   final List<int> requestedPages = [];
+  final folderRequests = <String>[];
+  final detailIds = <String>[];
 
   /// 非 null 时挂住响应，用来构造「搜索**在途**」状态。
   ///
@@ -970,6 +1071,10 @@ class _FakeSiteClient extends http.BaseClient {
     final query = request.url.queryParameters;
     final payload = query.containsKey('wd')
         ? _searchPayload(query)
+        : query['t'] != null
+        ? _folderPayload(query)
+        : query['ids'] != null
+        ? _detailPayload(query)
         : {'class': [], 'list': []};
     return http.StreamedResponse(
       Stream<List<int>>.value(utf8.encode(jsonEncode(payload))),
@@ -977,19 +1082,90 @@ class _FakeSiteClient extends http.BaseClient {
     );
   }
 
+  Map<String, Object?> _folderPayload(Map<String, String> query) {
+    final id = query['t']!;
+    folderRequests.add(id);
+    if (id == 'sub-dir') {
+      return {
+        'page': 1,
+        'pagecount': 1,
+        'limit': 20,
+        'total': 1,
+        'list': [
+          {
+            'vod_id': 'sub-share-1',
+            'vod_name': '凡人修仙传 年番4',
+            'vod_tag': 'file',
+            'vod_remarks': '百度',
+          },
+        ],
+      };
+    }
+    return {
+      'page': 1,
+      'pagecount': 1,
+      'limit': 20,
+      'total': 2,
+      'list': [
+        {
+          'vod_id': 'sub-dir',
+          'vod_name': '年番子目录',
+          'vod_tag': 'folder',
+          'vod_remarks': '12条结果',
+        },
+        {
+          'vod_id': 'share-1',
+          'vod_name': '凡人修仙传',
+          'vod_tag': 'file',
+          'vod_remarks': '百度网盘',
+        },
+      ],
+    };
+  }
+
+  Map<String, Object?> _detailPayload(Map<String, String> query) {
+    detailIds.add(query['ids']!);
+    return {
+      'page': 1,
+      'pagecount': 1,
+      'limit': 20,
+      'total': 1,
+      'list': [
+        {
+          'vod_id': query['ids'],
+          'vod_name': '凡人修仙传',
+          'vod_play_from': '百度网盘',
+          'vod_play_url': '第1集\$https://fixture.invalid/video.m3u8',
+        },
+      ],
+    };
+  }
+
   Map<String, Object?> _searchPayload(Map<String, String> query) {
     searchRequests++;
     final page = int.tryParse(query['pg'] ?? '1') ?? 1;
     if (!requestedPages.contains(page)) requestedPages.add(page);
+    final directory = query['wd'] == '凡人修仙传';
     return {
       'page': page,
       'pagecount': 3,
       'limit': 20,
-      'total': 3,
+      'total': directory ? 2 : 3,
       'list': [
+        if (directory)
+          {
+            'vod_id': 'baidu-dir',
+            'vod_name': '百度网盘',
+            'vod_tag': 'folder',
+            'vod_remarks': '126条结果',
+          },
         {
-          'vod_id': 'demo-$page',
-          'vod_name': page == 1 ? '测试视频' : '测试视频$page',
+          'vod_id': directory ? 'share-1' : 'demo-$page',
+          'vod_name': directory
+              ? '完全不同的网盘目录片名'
+              : page == 1
+              ? '测试视频'
+              : '测试视频$page',
           'vod_pic': '',
           'vod_remarks': '第 $page 集',
         },

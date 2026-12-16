@@ -38,6 +38,7 @@ import '../core/person_work_filters.dart';
 import '../core/tmdb_detail_model.dart';
 import '../core/tmdb_identity.dart';
 import '../core/protocol.dart';
+import '../core/source_swap.dart';
 import '../core/tmdb_media.dart';
 import '../services/tmdb_service.dart';
 import 'glass_dialog.dart';
@@ -660,6 +661,7 @@ class TmdbLineSelector extends StatelessWidget {
     this.recentFlag = '',
     this.externalOrigins = const <String, String>{},
     this.externalStatus = const <String, SourceStatus>{},
+    this.lineRoutes = const {},
     this.onSwapSource,
   });
 
@@ -692,6 +694,7 @@ class TmdbLineSelector extends StatelessWidget {
   /// 缺记录时按 [SourceStatus.unknown] 上色——**未知不等于好**，
   /// 与源场「没有采样记录就不假装它可用」同一套口径。
   final Map<String, SourceStatus> externalStatus;
+  final Map<String, SwapLineRoute> lineRoutes;
 
   /// 换源入口的回调；为 `null` 时不渲染行尾按钮。
   ///
@@ -704,6 +707,7 @@ class TmdbLineSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     if (lines.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
+    final groups = groupSwapLines(lines, lineRoutes);
     final selector = Padding(
       key: const ValueKey('tmdb-line-selector'),
       // 线路与选集**不是**一组：线路是一行，选集是下一区块，所以两者的缝
@@ -729,76 +733,81 @@ class TmdbLineSelector extends StatelessWidget {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        for (final line in lines) ...[
-                          Tooltip(
-                            // `message` 是字符串，**不**产生 `Text` widget，
-                            // 因此不会干扰按文本断言的既有门禁。
-                            //
-                            // 优先级：最近播放 > 外部来源 > 线路名。「最近播放」优先
-                            // 是因为它回答的是"我上次看到哪"这个更急的问题；来源
-                            // 已经在色点旁边，不必再抢一次 Tooltip。
-                            message: line.flag == recentFlag
-                                ? '最近播放'
-                                : externalOrigins.containsKey(line.flag)
-                                ? '来自 ${externalOrigins[line.flag]}'
-                                : line.displayName,
-                            child: ChoiceChip(
-                              key: ValueKey('tmdb-line-${line.flag}'),
-                              label: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  // 「最近播放」标记（`design/02` §5）：在标签**前**加
-                                  // 14px 图标。标记**不抢**选中态——用户手动切走后
-                                  // 标记仍在，能切回来。key 挂在 `Icon` 上（不是
-                                  // `ChoiceChip` 上），既有的 `tmdb-line-*` 门禁
-                                  // 按「chip 本身是 ChoiceChip」计数，不受影响。
-                                  if (line.flag == recentFlag) ...[
-                                    Icon(
-                                      Icons.history,
-                                      key: ValueKey(
-                                        'tmdb-line-recent-${line.flag}',
-                                      ),
-                                      size: 14,
-                                    ),
-                                    const SizedBox(width: AppSpace.xs),
-                                  ],
-                                  // 外部来源色点：6px 方点，颜色是站点实测健康态。
-                                  // key 挂在 `Container` 上（不是 `ChoiceChip` 上），
-                                  // 与上面 `tmdb-line-recent-*` 同一套做法——既有
-                                  // `tmdb-line-*` 门禁按「chip 本身是 ChoiceChip」计数。
-                                  if (externalOrigins.containsKey(
-                                    line.flag,
-                                  )) ...[
-                                    Container(
-                                      key: ValueKey(
-                                        'tmdb-line-external-${line.flag}',
-                                      ),
-                                      width: 6,
-                                      height: 6,
-                                      decoration: BoxDecoration(
-                                        color: sourceStatusColor(
-                                          context,
-                                          externalStatus[line.flag] ??
-                                              SourceStatus.unknown,
+                        for (final group in groups) ...[
+                          if (group.lineFor(selectedFlag) case final line)
+                            Tooltip(
+                              // `message` 是字符串，**不**产生 `Text` widget，
+                              // 因此不会干扰按文本断言的既有门禁。
+                              //
+                              // 优先级：最近播放 > 外部来源 > 线路名。「最近播放」优先
+                              // 是因为它回答的是"我上次看到哪"这个更急的问题；来源
+                              // 已经在色点旁边，不必再抢一次 Tooltip。
+                              message: group.contains(recentFlag)
+                                  ? '最近播放'
+                                  : externalOrigins.containsKey(line.flag)
+                                  ? '来自 ${externalOrigins[line.flag]}'
+                                  : line.displayName,
+                              child: ChoiceChip(
+                                key: ValueKey('tmdb-line-${line.flag}'),
+                                label: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    // 「最近播放」标记（`design/02` §5）：在标签**前**加
+                                    // 14px 图标。标记**不抢**选中态——用户手动切走后
+                                    // 标记仍在，能切回来。key 挂在 `Icon` 上（不是
+                                    // `ChoiceChip` 上），既有的 `tmdb-line-*` 门禁
+                                    // 按「chip 本身是 ChoiceChip」计数，不受影响。
+                                    if (group.contains(recentFlag)) ...[
+                                      Icon(
+                                        Icons.history,
+                                        key: ValueKey(
+                                          'tmdb-line-recent-${line.flag}',
                                         ),
-                                        borderRadius: BorderRadius.circular(2),
+                                        size: 14,
                                       ),
+                                      const SizedBox(width: AppSpace.xs),
+                                    ],
+                                    // 外部来源色点：6px 方点，颜色是站点实测健康态。
+                                    // key 挂在 `Container` 上（不是 `ChoiceChip` 上），
+                                    // 与上面 `tmdb-line-recent-*` 同一套做法——既有
+                                    // `tmdb-line-*` 门禁按「chip 本身是 ChoiceChip」计数。
+                                    if (externalOrigins.containsKey(
+                                      line.flag,
+                                    )) ...[
+                                      Container(
+                                        key: ValueKey(
+                                          'tmdb-line-external-${line.flag}',
+                                        ),
+                                        width: 6,
+                                        height: 6,
+                                        decoration: BoxDecoration(
+                                          color: sourceStatusColor(
+                                            context,
+                                            externalStatus[line.flag] ??
+                                                SourceStatus.unknown,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            2,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: AppSpace.xs),
+                                    ],
+                                    Text(
+                                      group.hasChapters
+                                          ? group.title
+                                          : episodeCounts.containsKey(line.flag)
+                                          ? '${line.displayName}（${episodeCounts[line.flag]} 集）'
+                                          : line.displayName,
                                     ),
-                                    const SizedBox(width: AppSpace.xs),
                                   ],
-                                  Text(
-                                    episodeCounts.containsKey(line.flag)
-                                        ? '${line.displayName}（${episodeCounts[line.flag]} 集）'
-                                        : line.displayName,
-                                  ),
-                                ],
+                                ),
+                                selected: line.flag == selectedFlag,
+                                onSelected: onChanged == null
+                                    ? null
+                                    : (_) => onChanged!.call(line),
                               ),
-                              selected: line.flag == selectedFlag,
-                              onSelected: onChanged == null
-                                  ? null
-                                  : (_) => onChanged!.call(line),
                             ),
-                          ),
                           const SizedBox(width: 8),
                         ],
                       ],
@@ -2529,6 +2538,7 @@ class TmdbEpisodeCardTile extends StatelessWidget {
                   ),
                   Text(
                     [
+                      if (card.chapterName.isNotEmpty) card.chapterName,
                       if (card.fileSizeLabel.isNotEmpty) card.fileSizeLabel,
                       if (card.date.isNotEmpty) card.date,
                       if (card.runtime > 0) '${card.runtime} 分钟',

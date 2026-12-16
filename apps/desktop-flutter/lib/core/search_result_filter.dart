@@ -34,6 +34,7 @@ List<T> filterSearchResults<T>(
   String keyword,
   int similarityPercent, {
   required String Function(T item) titleOf,
+  bool Function(T item)? bypass,
 }) {
   if (items.isEmpty || similarityPercent <= 0) return List.of(items);
   final threshold = _clamp(similarityPercent);
@@ -42,7 +43,9 @@ List<T> filterSearchResults<T>(
   if (query.compact.isEmpty) return List.of(items);
   return [
     for (final item in items)
-      if (_score(query, _normalize(titleOf(item))) >= threshold) item,
+      if ((bypass?.call(item) ?? false) ||
+          _score(query, _normalize(titleOf(item))) >= threshold)
+        item,
   ];
 }
 
@@ -54,13 +57,12 @@ int _score(_Normalized query, _Normalized candidate) {
   if (query.compact.isEmpty || candidate.compact.isEmpty) return 0;
   if (candidate.compact == query.compact) return 100;
   if (_canContain(query) && _contains(candidate, query)) {
-    final coverage =
-        (query.compact.length * 100 / candidate.compact.length).round();
+    final coverage = (query.compact.length * 100 / candidate.compact.length)
+        .round();
     return coverage > 99 ? 99 : coverage;
   }
   if (!_numbersCompatible(candidate.digits, query.digits)) return 0;
-  final maxLength =
-      candidate.compact.length > query.compact.length
+  final maxLength = candidate.compact.length > query.compact.length
       ? candidate.compact.length
       : query.compact.length;
   if (maxLength < 4) return 0;
@@ -107,8 +109,7 @@ bool _cutsNumericToken(_Normalized candidate, _Normalized query, int start) {
   return cutsLeading || cutsTrailing;
 }
 
-bool _isDigit(int codeUnit) =>
-    codeUnit >= 0x30 && codeUnit <= 0x39;
+bool _isDigit(int codeUnit) => codeUnit >= 0x30 && codeUnit <= 0x39;
 
 bool _sameToken(String tokens, int leftCompactIndex, int rightCompactIndex) {
   final leftToken = _tokenIndex(tokens, leftCompactIndex);
@@ -145,8 +146,7 @@ int _editDistance(String left, String right) {
   for (var i = 1; i <= left.length; i++) {
     current[0] = i;
     for (var j = 1; j <= right.length; j++) {
-      final replace =
-          previous[j - 1] + (left[i - 1] == right[j - 1] ? 0 : 1);
+      final replace = previous[j - 1] + (left[i - 1] == right[j - 1] ? 0 : 1);
       final insert = current[j - 1] + 1;
       final delete = previous[j] + 1;
       var best = replace;
@@ -240,7 +240,8 @@ String _digits(String value) {
   return buffer.toString();
 }
 
-bool _hasHan(String value) => value.runes.any((r) => r >= 0x4E00 && r <= 0x9FFF);
+bool _hasHan(String value) =>
+    value.runes.any((r) => r >= 0x4E00 && r <= 0x9FFF);
 
 final class _Normalized {
   const _Normalized(this.tokens, this.compact, this.digits);

@@ -39,10 +39,12 @@ import 'package:flutter/material.dart';
 
 import '../core/episode_range.dart';
 import '../core/protocol.dart';
+import '../core/source_swap.dart';
 import '../core/tmdb_detail_model.dart';
 import 'layout_scale.dart';
 import 'poster_image.dart';
 import 'scroll_behavior.dart';
+import 'share_chapter_strip.dart';
 import 'glass_widgets.dart';
 import 'tokens.dart';
 
@@ -102,6 +104,7 @@ class PlayerEpisodePanel extends StatefulWidget {
     super.key,
     required this.title,
     required this.playLines,
+    this.lineRoutes = const {},
     required this.lineFlag,
     required this.episodeIndex,
     required this.episodeCardsByFlag,
@@ -118,6 +121,7 @@ class PlayerEpisodePanel extends StatefulWidget {
   /// 线路行点一下就**只换预览**：面板从这份列表里取那条线路自己的剧集，
   /// 不再回调调用方起播。分集必须在这里带全——面板不另问调用方要第二条线路的集。
   final List<VodPlayLine> playLines;
+  final Map<String, SwapLineRoute> lineRoutes;
 
   /// **正在播放**的线路在 [playLines] 里的展示标识。
   ///
@@ -183,14 +187,10 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
 
   String get _query => _searchController.text.trim().toLowerCase();
 
-  /// 正在**预览**的线路（初值 = 正在播放的线路）。
-  ///
-  /// 面板的一切展示（集列表、区间、卡片、标题区）都跟着它走；点 chip 只改它，
-  /// 真正起播发生在点卡片时。
+  /// 预览线路在“全部”模式下仍用来定位当前分享。
   late String _previewFlag;
-
-  /// 正在预览线路的剧集（[PlayerEpisodePanel.episodesOf]）。
-  late List<VodEpisode> _episodes;
+  bool _allSelected = false;
+  late List<ShareEpisode> _episodes;
 
   late List<EpisodeRange> _ranges;
   late int _rangeIndex;
@@ -209,10 +209,17 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   void initState() {
     super.initState();
     _previewFlag = widget.lineFlag;
-    _episodes = widget.episodesOf(_previewFlag);
+    _episodes = _lineEntries(
+      widget.playLines.where((line) => line.flag == _previewFlag).firstOrNull,
+    );
     _focusIndex = _clampEpisodeIndex(widget.episodeIndex);
     _resetRanges();
   }
+
+  List<ShareEpisode> _lineEntries(VodPlayLine? line) => [
+    if (line != null)
+      for (var i = 0; i < line.episodes.length; i++) ShareEpisode(line, i, ''),
+  ];
 
   int _clampEpisodeIndex(int index) =>
       _episodes.isEmpty ? 0 : index.clamp(0, _episodes.length - 1);
@@ -231,8 +238,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
 
   /// 某集在**展示顺序**里的下标。
   ///
-  /// 倒序时集列表被整体翻过来，原始下标 `i` 对应展示下标 `length - 1 - i`；
-  /// 区间、滚动定位与卡片取用都必须用展示下标。
+  /// 区间与滚动定位随整个预览列表倒序，卡片另按所属线路取。
   int _displayIndex(int index) {
     final count = _episodes.length;
     if (count <= 0) return 0;
@@ -240,9 +246,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     return mapped.clamp(0, count - 1);
   }
 
-  /// 展示下标 → 原始下标（[_episodes] 里的绝对下标）。
-  ///
-  /// 卡片 key 与切集回调都必须用原始下标，否则倒序下点第一张卡会播成第 1 集。
+  /// 展示下标 → 预览列表原始下标；起播还要取条目对应的线路内下标。
   int _originalIndex(int displayIndex) =>
       widget.reversed ? _episodes.length - 1 - displayIndex : displayIndex;
 
@@ -256,37 +260,33 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   int get _safeRangeIndex =>
       _ranges.isEmpty ? 0 : _rangeIndex.clamp(0, _ranges.length - 1);
 
-  /// 当前区间要渲染的 `(展示下标, 剧集)`。
-  ///
-  /// 为什么把展示下标一路带走：卡片元数据是按展示顺序下发的，只有展示下标能取对
-  /// 卡片；而切集回调必须收到**原始下标**（[_originalIndex]），否则倒序下点第一张
-  /// 卡会播成第 1 集。两者在正序时恰好相等，所以正序路径的行为一字未变。
-  List<(int, VodEpisode)> get _visibleEntries {
+  /// 搜索与区间只改变展示范围，保留预览列表原始下标作为卡片 key。
+  List<int> get _visibleEntries {
     if (_episodes.isEmpty || _ranges.isEmpty) return const [];
     final query = _query;
-    if (query.isNotEmpty) {
-      return [
-        for (var i = 0; i < _episodes.length; i++)
-          if (_matchesQuery(i, query)) (i, _episodes[_originalIndex(i)]),
-      ];
-    }
     final range = _ranges[_safeRangeIndex];
-    // 与 `EpisodeRangePolicy.slice` 同一套夹取规则，保证下标与切片一一对应。
-    final start = range.start.clamp(0, _episodes.length);
-    final end = range.end.clamp(start, _episodes.length);
-    return [
-      for (var i = start; i < end; i++) (i, _episodes[_originalIndex(i)]),
-    ];
+    final start = query.isEmpty ? range.start.clamp(0, _episodes.length) : 0;
+    final end = query.isEmpty
+        ? range.end.clamp(start, _episodes.length)
+        : _episodes.length;
+    final indices = <int>[];
+    for (var i = start; i < end; i++) {
+      final index = _originalIndex(i);
+      if (query.isEmpty || _matchesQuery(_episodes[index], query)) {
+        indices.add(index);
+      }
+    }
+    return indices;
   }
 
-  bool _matchesQuery(int displayIndex, String query) {
-    final index = _originalIndex(displayIndex);
-    final episode = _episodes[index];
-    final card = _cardAt(displayIndex);
+  bool _matchesQuery(ShareEpisode entry, String query) {
+    final episode = entry.episode;
+    final card = _cardAt(entry);
     return episode.name.toLowerCase().contains(query) ||
+        entry.chapterName.toLowerCase().contains(query) ||
         (card?.title.toLowerCase().contains(query) ?? false) ||
         (card != null && card.number > 0 && '${card.number}'.contains(query)) ||
-        (episode.name.isEmpty && '第${index + 1}集'.contains(query));
+        (episode.name.isEmpty && '第${entry.episodeIndex + 1}集'.contains(query));
   }
 
   void _updateQuery() {
@@ -302,7 +302,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     return episodes[index].name;
   }
 
-  /// 取**展示顺序**第 [displayIndex] 张卡片；没有可信卡片时返回 `null`（退化为文字卡）。
+  /// 按所属线路的展示顺序取卡片；没有可信卡片时返回 `null`（退化为文字卡）。
   ///
   /// 为什么按展示顺序取：详情页下发的卡片与它自己的渲染顺序一一对应（倒序时卡片
   /// 也是倒序的），按原始下标取会把第 1 张卡的剧照贴到最后一集上。
@@ -311,11 +311,14 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   /// 详情页按线路算好的一次性快照，播放器自己算不回来（缺选中季度与季过滤后的
   /// 渲染顺序）。线路集数不同还按下标对齐，会把第 3 集的剧照贴到第 5 集上——
   /// 宁可全部退回集名文字卡，也不给错的信息。
-  TmdbEpisodeCard? _cardAt(int displayIndex) {
-    final cards =
-        widget.episodeCardsByFlag[_previewFlag] ?? const <TmdbEpisodeCard>[];
-    if (cards.length != _episodes.length) return null;
-    if (displayIndex < 0 || displayIndex >= cards.length) return null;
+  TmdbEpisodeCard? _cardAt(ShareEpisode entry) {
+    final cards = widget.episodeCardsByFlag[entry.line.flag];
+    if (cards == null || cards.length != entry.line.episodes.length) {
+      return null;
+    }
+    final displayIndex = widget.reversed
+        ? cards.length - 1 - entry.episodeIndex
+        : entry.episodeIndex;
     return cards[displayIndex];
   }
 
@@ -328,10 +331,9 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   ///
   /// 顺序不能反：切集会立刻重建播放器请求（新剧集、新地址），面板留着
   /// 就会显示上一集的高亮；先关掉，切集失败也不会留下一个假装在播的面板。
-  void _selectEpisode(int index) {
-    final flag = _previewFlag;
+  void _selectEpisode(ShareEpisode entry) {
     _close();
-    widget.onSelectEpisode(flag, index);
+    widget.onSelectEpisode(entry.line.flag, entry.episodeIndex);
   }
 
   /// 点线路：只换预览，**不关面板、不起播**。
@@ -341,20 +343,41 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   /// [PlayerEpisodePanel.playLines] / [episodeCardsByFlag] 本来就是全线路的，
   /// 原地换一份数据即可，不必重开面板。
   void _selectLine(VodPlayLine line) {
-    if (line.flag == _previewFlag) return;
-    final episodes = widget.episodesOf(line.flag);
+    if (!_allSelected && line.flag == _previewFlag) return;
+    final focus = line.flag == widget.lineFlag
+        ? widget.episodeIndex
+        : locateEpisodeInLine(
+            episodes: line.episodes,
+            currentName: _playingEpisodeName,
+          );
+    _preview(line.flag, _lineEntries(line), focus, all: false);
+  }
+
+  void _selectAll(SwapLineGroup share) {
+    if (_allSelected) return;
+    final episodes = share.allEpisodes;
+    final focus = episodes.indexWhere(_isPlaying);
+    _preview(_previewFlag, episodes, focus, all: true);
+  }
+
+  bool _isPlaying(ShareEpisode entry) =>
+      entry.line.flag == widget.lineFlag &&
+      entry.episodeIndex == widget.episodeIndex;
+
+  void _preview(
+    String flag,
+    List<ShareEpisode> episodes,
+    int focus, {
+    required bool all,
+  }) {
     setState(() {
-      _previewFlag = line.flag;
+      _previewFlag = flag;
+      _allSelected = all;
       _episodes = episodes;
-      // 落在「正在播放那一集」在新线路里的对应位置（沿用切线路续播的同一套
-      // 定位：集名 → 集号 → 第 1 集），换线路不会凭空回到第一集。
-      _focusIndex = locateEpisodeInLine(
-        episodes: episodes,
-        currentName: _playingEpisodeName,
-      );
+      _focusIndex = _clampEpisodeIndex(focus);
       _resetRanges();
-      // 新区间是另一批集：让下一帧重新把对应集滚进视口。
-      _didAutoScroll = _query.isNotEmpty;
+      // “全部”从当前区间顶部展开，单篇预览才滚到对应集。
+      _didAutoScroll = all || _query.isNotEmpty;
     });
     if (_gridScroll.hasClients) _gridScroll.jumpTo(0);
   }
@@ -401,7 +424,10 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     final size = MediaQuery.sizeOf(context);
     final width = math.min(980.0, size.width * 0.86);
     final height = math.min(640.0, size.height * 0.82);
-    final showLines = widget.playLines.length > 1;
+    final groups = groupSwapLines(widget.playLines, widget.lineRoutes);
+    final share = groups
+        .where((g) => g.hasChapters && g.contains(_previewFlag))
+        .firstOrNull;
     final showRanges = _ranges.length > 1 && _query.isEmpty;
 
     return Dialog(
@@ -419,8 +445,21 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildHeader(theme),
-                if (showLines) _buildLineRow(theme),
+                _buildHeader(theme, share),
+                if (groups.length > 1) _buildLineRow(theme, groups),
+                if (share != null)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpace.lg,
+                    ),
+                    child: ShareChapterStrip(
+                      group: share,
+                      selectedFlag: _previewFlag,
+                      allSelected: _allSelected,
+                      onSelectAll: () => _selectAll(share),
+                      onChanged: _selectLine,
+                    ),
+                  ),
                 _buildSearch(theme),
                 if (showRanges) _buildRangeRow(theme),
                 Expanded(
@@ -442,13 +481,20 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
     );
   }
 
-  Widget _buildHeader(ThemeData theme) {
+  Widget _buildHeader(ThemeData theme, SwapLineGroup? share) {
     final scheme = theme.colorScheme;
-    final lineName = widget.displayNameOf(_previewFlag);
+    final lineName = _allSelected
+        ? '全部'
+        : share == null
+        ? widget.displayNameOf(_previewFlag)
+        : share.chapterName(share.lineFor(_previewFlag));
     final linePart = lineName.isEmpty ? '' : '$lineName · ';
     // 预览的不是正在播放的线路时补一句提示：用户点 chip 后画面不会变，
     // 不说明一句会以为「没切过去」。真正的切换发生在点集数卡片那一下。
-    final hint = _previewFlag == widget.lineFlag ? '' : ' · 点集数卡片起播';
+    final includesPlaying = _allSelected
+        ? share!.contains(widget.lineFlag)
+        : _previewFlag == widget.lineFlag;
+    final hint = includesPlaying ? '' : ' · 点集数卡片起播';
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpace.lg,
@@ -539,7 +585,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   );
 
   /// 线路行。
-  Widget _buildLineRow(ThemeData theme) => SizedBox(
+  Widget _buildLineRow(ThemeData theme, List<SwapLineGroup> groups) => SizedBox(
     height: 40,
     child: HorizontalMouseDrag(
       // 线路多到溢出时要能用鼠标左右拖（与详情页 chip 条同一处理）。
@@ -547,14 +593,15 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
         key: const ValueKey('player-episode-line-strip'),
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
-        itemCount: widget.playLines.length,
+        itemCount: groups.length,
         separatorBuilder: (_, _) => const SizedBox(width: AppSpace.sm),
         itemBuilder: (context, index) {
-          final line = widget.playLines[index];
+          final group = groups[index];
+          final line = group.lineFor(_previewFlag);
           return _chip(
             theme: theme,
             key: ValueKey('player-episode-line-$index'),
-            label: line.displayName,
+            label: group.title,
             // 选中态跟着**预览**走：点哪条线路，那一屏就显示哪条线路的集。
             selected: line.flag == _previewFlag,
             onSelected: () => _selectLine(line),
@@ -653,13 +700,11 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
           ),
           itemCount: entries.length,
           itemBuilder: (context, index) {
-            final (displayIndex, episode) = entries[index];
+            final originalIndex = entries[index];
             return _tile(
               theme: theme,
-              // 卡片 key、高亮判定与切集回调都用**原始下标**，卡片元数据用展示下标。
-              index: _originalIndex(displayIndex),
-              episode: episode,
-              card: _cardAt(displayIndex),
+              index: originalIndex,
+              entry: _episodes[originalIndex],
             );
           },
         );
@@ -673,18 +718,19 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
   Widget _tile({
     required ThemeData theme,
     required int index,
-    required VodEpisode episode,
-    required TmdbEpisodeCard? card,
+    required ShareEpisode entry,
   }) {
     final scheme = theme.colorScheme;
-    // 只有「预览的是正在播放的那条线路」时才有当前集：预览别的线路时那一集
-    // 并没有在播，强高亮会谎报播放状态。
-    final current =
-        _previewFlag == widget.lineFlag && index == widget.episodeIndex;
+    final episode = entry.episode;
+    final card = _cardAt(entry);
+    final current = _isPlaying(entry);
     final title = card != null && card.title.isNotEmpty
         ? card.title
-        : (episode.name.isNotEmpty ? episode.name : '第${index + 1}集');
+        : (episode.name.isNotEmpty
+              ? episode.name
+              : '第${entry.episodeIndex + 1}集');
     final meta = <String>[
+      if (entry.chapterName.isNotEmpty) entry.chapterName,
       if (card != null && card.runtime > 0) '${card.runtime}m',
       if (card != null && card.date.isNotEmpty) card.date,
     ].join(' · ');
@@ -700,7 +746,7 @@ class _PlayerEpisodePanelState extends State<PlayerEpisodePanel> {
       child: Material(
         type: MaterialType.transparency,
         child: InkWell(
-          onTap: () => _selectEpisode(index),
+          onTap: () => _selectEpisode(entry),
           child: card == null
               // 没有卡片元数据（未匹配 TMDB / 历史续播）：集名文字卡。
               // 不补剧照、不编简介——宁可少给信息，也不给假信息。

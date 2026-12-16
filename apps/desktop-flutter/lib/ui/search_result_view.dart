@@ -56,6 +56,7 @@ class PosterCard extends StatelessWidget {
     this.posterKey,
     this.highlighted = false,
     this.overlay,
+    this.folder = false,
     this.posterHeight = HotRankMetrics.posterIdealHeight,
     this.titleMaxLines = 2,
   });
@@ -106,6 +107,8 @@ class PosterCard extends StatelessWidget {
   /// 叠在海报上的角标层（需要 `Positioned` 的子节点，父级是一个 `Stack`）。
   final Widget? overlay;
 
+  final bool folder;
+
   /// 海报高度；默认 190（搜索结果墙与换源浮层都用默认值）。
   ///
   /// 热门网格会传 `HotRankLayout.posterHeight`：格子高度随窗口摊开时，
@@ -149,15 +152,43 @@ class PosterCard extends StatelessWidget {
               borderRadius: AppRadius.mdAll,
               child: Stack(
                 children: [
-                  PosterImage(
-                    url: url,
-                    width: _width,
-                    height: posterHeight,
-                    // 限解码尺寸：榜单封面的原始分辨率从 150×200 到 770×1080
-                    // 都有（最大那张 PNG 1.6MB）。按 2 倍屏解码已经够清晰，
-                    // 再大只是白吃内存与解码时间。
-                    cacheWidth: (_width * 2).round(),
-                  ),
+                  if (folder && url == null)
+                    SizedBox(
+                      width: _width,
+                      height: posterHeight,
+                      child: ColoredBox(
+                        color: scheme.surfaceContainerHighest,
+                        child: Center(
+                          child: Icon(
+                            Icons.folder_rounded,
+                            size: 52,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    PosterImage(
+                      url: url,
+                      width: _width,
+                      height: posterHeight,
+                      // 限解码尺寸：榜单封面的原始分辨率从 150×200 到 770×1080
+                      // 都有（最大那张 PNG 1.6MB）。按 2 倍屏解码已经够清晰，
+                      // 再大只是白吃内存与解码时间。
+                      cacheWidth: (_width * 2).round(),
+                      placeholder: folder
+                          ? ColoredBox(
+                              color: scheme.surfaceContainerHighest,
+                              child: Center(
+                                child: Icon(
+                                  Icons.folder_rounded,
+                                  size: 52,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
                   if (highlighted)
                     Positioned.fill(
                       child: IgnorePointer(
@@ -168,6 +199,12 @@ class PosterCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                    ),
+                  if (folder)
+                    const Positioned(
+                      left: 6,
+                      top: 6,
+                      child: _CornerBadge(text: '目录'),
                     ),
                   if (rank != null)
                     Positioned(
@@ -286,6 +323,8 @@ class SearchResultView extends StatefulWidget {
     this.subtitleOf,
     this.overlayOf,
     this.isSelected,
+    this.extraItemsOf,
+    this.onOpenFolder,
     this.showBulkSelection = false,
     this.onToggleVisibleSelection,
     this.onLoadMore,
@@ -329,6 +368,14 @@ class SearchResultView extends StatefulWidget {
 
   /// 换源浮层：选中态（海报描边）。
   final bool Function(String siteKey, Vod vod)? isSelected;
+
+  /// Items discovered by opening a directory. Hosts retain these alongside
+  /// their regular search entries so selection survives live result updates.
+  final List<Vod> Function(String siteKey)? extraItemsOf;
+
+  /// Opens a real server-side directory; bridge share folders keep their
+  /// existing playback/detail route instead.
+  final Future<void> Function(String siteKey, Vod folder)? onOpenFolder;
 
   /// Opt-in flag to show the select/clear toggle for visible results.
   final bool showBulkSelection;
@@ -394,12 +441,25 @@ class _SearchResultViewState extends State<SearchResultView> {
     ];
   }
 
-  List<Vod> _visibleOf(SiteSearchEntry entry) => filterSearchResults(
-    entry.result?.list ?? const [],
-    _outcome.keyword,
-    _similarity,
-    titleOf: (vod) => vod.vodName,
-  );
+  bool _isBrowsableFolder(Vod vod) =>
+      vod.isFolder && !isBridgeFolderVodId(vod.vodId);
+
+  List<Vod> _visibleOf(SiteSearchEntry entry) {
+    final extras = widget.extraItemsOf?.call(entry.siteKey) ?? const <Vod>[];
+    final extraIds = {for (final vod in extras) vod.vodId};
+    final seen = <String>{};
+    final items = <Vod>[
+      for (final vod in [...?entry.result?.list, ...extras])
+        if (seen.add(vod.vodId)) vod,
+    ];
+    return filterSearchResults(
+      items,
+      _outcome.keyword,
+      _similarity,
+      titleOf: (vod) => vod.vodName,
+      bypass: (vod) => _isBrowsableFolder(vod) || extraIds.contains(vod.vodId),
+    );
+  }
 
   /// 有结果的站点（保留被相似度滤成空的站点，否则用户无法选中它继续翻页
   /// 去找命中项）。
@@ -433,12 +493,18 @@ class _SearchResultViewState extends State<SearchResultView> {
     for (final entry in _rawEntries) ..._visibleOf(entry),
   ];
 
+  List<(String, Vod)> get _allViewItems => [
+    for (final entry in _rawEntries)
+      for (final vod in _visibleOf(entry)) (entry.siteKey, vod),
+  ];
+
   List<(String, Vod)> get _visibleCandidates {
     final active = _activeEntry;
     final entries = active == null ? _rawEntries : [active];
     return [
       for (final entry in entries)
-        for (final vod in _visibleOf(entry)) (entry.siteKey, vod),
+        for (final vod in _visibleOf(entry))
+          if (!_isBrowsableFolder(vod)) (entry.siteKey, vod),
     ];
   }
 
@@ -832,15 +898,15 @@ class _SearchResultViewState extends State<SearchResultView> {
   Widget _buildActiveResults() {
     final active = _activeEntry;
     if (active == null) {
-      final vods = _allViewVods;
-      if (vods.isEmpty) return _buildNoVisibleResults();
-      return _buildResultPane(vods, footer: _buildAllViewPagingHint());
+      final items = _allViewItems;
+      if (items.isEmpty) return _buildNoVisibleResults();
+      return _buildResultPane(items, footer: _buildAllViewPagingHint());
     }
     final visible = _visibleOf(active);
     final footer = _buildPagingFooter(active);
     if (visible.isEmpty) {
       return _buildResultPane(
-        const [],
+        const <(String, Vod)>[],
         footer: footer,
         placeholder: EmptyState(
           icon: Icons.filter_alt_off_outlined,
@@ -849,17 +915,18 @@ class _SearchResultViewState extends State<SearchResultView> {
         ),
       );
     }
-    return _buildResultPane(visible, footer: footer);
+    return _buildResultPane([
+      for (final vod in visible) (active.siteKey, vod),
+    ], footer: footer);
   }
 
   /// 独立面板保留固定页脚；壳层的页脚随海报墙滚动，末尾再留 Dock 空间。
   /// 页脚与海报墙放进同一个 Column，保证离屏时也已构建、可定位。
   Widget _buildResultPane(
-    List<Vod> vods, {
+    List<(String, Vod)> items, {
     required Widget footer,
     Widget? placeholder,
   }) {
-    final active = _activeEntry;
     if (shellDockBottomInsetOf(context) > 0) {
       return ShellScrollUnderlap(
         viewportBottom: widget.underlapViewportBottom,
@@ -871,18 +938,15 @@ class _SearchResultViewState extends State<SearchResultView> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (vods.isEmpty)
+                if (items.isEmpty)
                   placeholder ?? const SizedBox.shrink()
                 else
                   Wrap(
                     spacing: AppSpace.md,
                     runSpacing: AppSpace.md,
                     children: [
-                      for (final vod in vods)
-                        _buildResultCard(
-                          vod,
-                          active?.siteKey ?? _ownerSiteKeyOf(vod),
-                        ),
+                      for (final (siteKey, vod) in items)
+                        _buildResultCard(vod, siteKey),
                     ],
                   ),
                 Center(child: footer),
@@ -892,7 +956,7 @@ class _SearchResultViewState extends State<SearchResultView> {
         ),
       );
     }
-    if (vods.isEmpty) {
+    if (items.isEmpty) {
       return Column(
         children: [
           Expanded(child: placeholder ?? const SizedBox.shrink()),
@@ -914,11 +978,8 @@ class _SearchResultViewState extends State<SearchResultView> {
                   spacing: AppSpace.md,
                   runSpacing: AppSpace.md,
                   children: [
-                    for (final vod in vods)
-                      _buildResultCard(
-                        vod,
-                        active?.siteKey ?? _ownerSiteKeyOf(vod),
-                      ),
+                    for (final (siteKey, vod) in items)
+                      _buildResultCard(vod, siteKey),
                   ],
                 ),
               ],
@@ -944,28 +1005,38 @@ class _SearchResultViewState extends State<SearchResultView> {
     );
   }
 
-  /// 合并视图里这条结果属于哪个站点（`Wrap` 抹掉了站点边界）。
-  String _ownerSiteKeyOf(Vod vod) {
-    for (final entry in _rawEntries) {
-      if (entry.result?.list.any((item) => identical(item, vod)) ?? false) {
-        return entry.siteKey;
-      }
-    }
-    return '';
-  }
-
   Widget _buildResultCard(Vod vod, String siteKey) {
     final subtitleOf = widget.subtitleOf;
     final overlayOf = widget.overlayOf;
+    final isFolder = _isBrowsableFolder(vod);
     return PosterCard(
       key: ValueKey(widget.itemKeyOf(siteKey, vod.vodId)),
       posterKey: ValueKey('${widget.keyPrefix}-poster-$siteKey-${vod.vodId}'),
       title: vod.vodName,
       imageUrl: vod.vodPic,
-      subtitle: subtitleOf != null ? subtitleOf(siteKey, vod) : vod.vodRemarks,
+      subtitle: isFolder
+          ? [if (subtitleOf != null) subtitleOf(siteKey, vod), vod.vodRemarks]
+                .whereType<String>()
+                .map((text) => text.trim())
+                .where((text) => text.isNotEmpty)
+                .toSet()
+                .join(' · ')
+          : subtitleOf != null
+          ? subtitleOf(siteKey, vod)
+          : vod.vodRemarks,
+      folder: isFolder,
       highlighted: widget.isSelected?.call(siteKey, vod) ?? false,
-      overlay: overlayOf?.call(siteKey, vod),
-      onTap: () => widget.onTapItem(siteKey, vod),
+      overlay: isFolder ? null : overlayOf?.call(siteKey, vod),
+      onTap: () {
+        if (isFolder) {
+          final onOpenFolder = widget.onOpenFolder;
+          if (onOpenFolder != null) {
+            unawaited(onOpenFolder(siteKey, vod));
+            return;
+          }
+        }
+        widget.onTapItem(siteKey, vod);
+      },
     );
   }
 
