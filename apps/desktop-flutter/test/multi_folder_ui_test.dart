@@ -13,8 +13,11 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/playback_source_context.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
+import 'package:webhtv_pc/ui/folder_browser_page.dart';
+import 'package:webhtv_pc/ui/glass_widgets.dart';
 import 'package:webhtv_pc/ui/player_page.dart';
 import 'package:webhtv_pc/ui/theme.dart';
+import 'package:webhtv_pc/ui/wallpaper_backdrop.dart';
 
 import 'support/detail_test_seams.dart';
 import 'support/player_page_harness.dart';
@@ -142,12 +145,15 @@ Future<void> openFolder(
   FolderFixture fixture, {
   GlobalKey? capture,
   PlaybackSourceContext? source,
+  Brightness brightness = Brightness.dark,
+  Size size = const Size(1280, 900),
+  bool withBackdrop = false,
 }) async {
-  tester.view.physicalSize = const Size(1280, 900);
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-  final theme = buildAppTheme(Brightness.dark);
+  final theme = buildAppTheme(brightness);
   await tester.pumpWidget(
     MaterialApp(
       theme: theme.copyWith(
@@ -191,7 +197,15 @@ Future<void> openFolder(
           ),
         ),
       ),
-      builder: (context, child) => RepaintBoundary(key: capture, child: child!),
+      builder: (context, child) => RepaintBoundary(
+        key: capture,
+        child: withBackdrop
+            ? Stack(
+                fit: StackFit.expand,
+                children: [const DefaultGlassBackdrop(), child!],
+              )
+            : child!,
+      ),
       home: DetailPage(
         state: fixture.state,
         vod: root,
@@ -604,4 +618,114 @@ void main() {
       expect(restored.controller!.offset, 32);
     },
   );
+
+  for (final brightness in Brightness.values) {
+    testWidgets('folder content stays unframed in ${brightness.name} mode', (
+      tester,
+    ) async {
+      final capture = GlobalKey();
+      await openFolder(
+        tester,
+        fixture,
+        capture: capture,
+        brightness: brightness,
+        size: const Size(1280, 800),
+        withBackdrop: true,
+      );
+      expect(find.byKey(const ValueKey('folder-list')), findsOneWidget);
+      expect(find.text('影片 1'), findsOneWidget);
+      expect(find.byType(GlassPane), findsNothing);
+      expect(
+        tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
+        Colors.transparent,
+      );
+      const phase = String.fromEnvironment('FOLDER_CAPTURE_PHASE');
+      if (phase.isNotEmpty) {
+        await captureTo(
+          tester,
+          capture,
+          'folder-list-${brightness.name}-$phase',
+        );
+      }
+
+      await tester.tap(find.text('剧集模式'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('folder-episodes')), findsOneWidget);
+      expect(find.byType(GlassPane), findsNothing);
+      if (phase.isNotEmpty) {
+        await captureTo(
+          tester,
+          capture,
+          'folder-episodes-${brightness.name}-$phase',
+        );
+      }
+
+      await tester.tap(find.text('空目录'));
+      await tester.pumpAndSettle();
+      expect(find.text('此目录暂无内容'), findsOneWidget);
+      expect(find.byType(GlassPane), findsNothing);
+    });
+  }
+
+  testWidgets(
+    'folder picker keeps long titles readable at desktop text scale',
+    (tester) async {
+      tester.view.physicalSize = const Size(720, 580);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const name = '凡人修仙传 年番4（2026）【更204集】【4K 高码率】【内嵌简中】【动画/奇幻】【国漫】';
+      fixture.delayed['pan'] = Completer<http.Response>()
+        ..complete(
+          fixture.response({
+            'pagecount': 3,
+            'list': [
+              {...entry('share', name), 'vod_remarks': '百度'},
+            ],
+          }),
+        );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: FolderBrowserPage(
+            state: fixture.state,
+            folder: Vod(vodId: 'pan', vodName: '百度网盘', vodTag: 'folder'),
+            site: fixture.state.siteByKey('fixture'),
+            service: fixture.state.siteService,
+            selectionOnly: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(GlassPane), findsNothing);
+      expect(find.byTooltip(name), findsOneWidget);
+      expect(tester.widget<Text>(find.text(name)).maxLines, 2);
+      expect(find.text('已加载 1 项'), findsOneWidget);
+      expect(find.text('百度'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('an unavailable folder keeps the page background', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: FolderBrowserPage(
+          state: fixture.state,
+          folder: root,
+          site: null,
+          service: null,
+        ),
+      ),
+    );
+    expect(find.text('来源站点不可用，请返回列表重新选择。'), findsOneWidget);
+    expect(find.byType(GlassPane), findsNothing);
+  });
 }

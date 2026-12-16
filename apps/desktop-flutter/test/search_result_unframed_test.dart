@@ -180,6 +180,45 @@ Future<void> _capture(WidgetTester tester, String name) async {
 
 void main() {
   setUpAll(() => loadFixtureFonts(cjkFamily: _font));
+  testWidgets('capture folder search result scenario', (tester) async {
+    final outcome = MultiSiteSearchOutcome(
+      runId: 71,
+      keyword: '凡人修仙传',
+      totalSites: 1,
+      results: [
+        SiteSearchEntry(
+          siteKey: 'pan',
+          siteName: '盘搜·分组[盘]',
+          groups: const ['盘'],
+          result: SiteResult(
+            list: [
+              Vod(
+                vodId: 'baidu',
+                vodName: '百度网盘',
+                vodTag: 'folder',
+                vodRemarks: '126条结果',
+              ),
+              Vod(vodId: 'tv', vodName: '凡人修仙传', vodRemarks: '1080p'),
+            ],
+          ),
+        ),
+      ],
+    )..finished = true;
+    await _mount(
+      tester,
+      outcome: outcome,
+      size: const Size(1400, 820),
+      similarity: 100,
+    );
+    expect(find.byType(PosterCard), findsNWidgets(2));
+    expect(find.text('凡人修仙传'), findsOneWidget);
+    expect(find.text('百度网盘'), findsOneWidget);
+    expect(find.text('126条结果'), findsOneWidget);
+    expect(find.byIcon(Icons.folder_rounded), findsOneWidget);
+    _expectUnframed();
+    expect(tester.takeException(), isNull);
+    await _capture(tester, 'search-folder-result-1400x820');
+  });
   for (final scale in [1.0, 1.5, 2.0]) {
     testWidgets('long result title and subtitle scale $scale', (tester) async {
       final outcome = MultiSiteSearchOutcome(

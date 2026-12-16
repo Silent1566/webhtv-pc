@@ -127,6 +127,7 @@ Future<Future<List<SwapRow>?>> _openSheet(
   ValueNotifier<MultiSiteSearchOutcome?>? snapshot,
   required Future<List<VodPlayLine>> Function(SwapCandidate candidate) onProbe,
   SourceSwapProbe? onProbeResult,
+  SourceSwapBrowseFolder? onBrowseFolder,
   SourceSwapSearch? onSearch,
   List<String>? calls,
   List<SearchSiteOption>? siteOptions,
@@ -170,6 +171,7 @@ Future<Future<List<SwapRow>?>> _openSheet(
                   onProbe: (candidate) async => onProbeResult == null
                       ? PlaybackLines(lines: await onProbe(candidate))
                       : await onProbeResult(candidate),
+                  onBrowseFolder: onBrowseFolder,
                   statusOf: statusOf,
                   siteOptions: siteOptions,
                   initialSiteKeys: initialSiteKeys,
@@ -241,6 +243,78 @@ void main() {
             );
             final file = File(
               '../../.local/swap-bulk-evidence/after-${brightness.name}.png',
+            );
+            await file.parent.create(recursive: true);
+            await file.writeAsBytes(bytes!.buffer.asUint8List());
+          } finally {
+            image.dispose();
+          }
+        });
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+  if (Platform.environment['SWAP_FOLDER_CAPTURE'] == '1') {
+    setUpAll(() async {
+      expectFontsAvailableOrSkip();
+      expect(firstExisting(iconFontCandidates()), isNotNull);
+      for (final family in [
+        'Roboto',
+        'Noto Sans CJK SC',
+        'Microsoft YaHei UI',
+      ]) {
+        await loadFixtureFonts(cjkFamily: family);
+      }
+    });
+    for (final brightness in Brightness.values) {
+      testWidgets('capture folder swap $brightness', (tester) async {
+        _useTallViewport(tester);
+        final folder = Vod(
+          vodId: 'baidu-dir',
+          vodName: '百度网盘',
+          vodTag: 'folder',
+          vodRemarks: '126条结果',
+        );
+        final child = Vod(
+          vodId: 'baidu-item-1',
+          vodName: '凡人修仙传全系列合集',
+          vodRemarks: '百度',
+        );
+        final snapshot = ValueNotifier<MultiSiteSearchOutcome?>(
+          _outcome(
+            keyword: '凡人修仙传',
+            entries: [
+              _entry('pan', groups: const ['盘'], vods: [folder]),
+              _entry(
+                'site-b',
+                groups: const ['影视'],
+                vods: [_vod('200', name: '凡人修仙传')],
+              ),
+            ],
+            finished: true,
+          ),
+        );
+        await _openSheet(
+          tester,
+          keyword: '凡人修仙传',
+          snapshot: snapshot,
+          brightness: brightness,
+          onProbe: (_) async => [_line('网盘线路', episodes: 4)],
+          onBrowseFolder: (_, _) async => child,
+        );
+        await _tapKey(tester, 'source-swap-row-pan-baidu-dir');
+        await tester.pumpAndSettle();
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(const ValueKey('source-swap-sheet-boundary')),
+        );
+        await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          try {
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            final file = File(
+              '../../.local/search-folder-evidence/swap-folder-${brightness.name}.png',
             );
             await file.parent.create(recursive: true);
             await file.writeAsBytes(bytes!.buffer.asUint8List());
@@ -1633,6 +1707,96 @@ void main() {
       );
       // 浮层已关闭，且没有留下未解析的行。
       expect(find.byKey(const ValueKey('source-swap-sheet')), findsNothing);
+    });
+
+    testWidgets('文件夹结果在默认相似度下可见、不被全选误勾，浏览选中的子项跨刷新保活并可并线', (tester) async {
+      _useTallViewport(tester);
+      final folder = Vod(
+        vodId: 'baidu-dir',
+        vodName: '百度网盘',
+        vodTag: 'folder',
+        vodRemarks: '126条结果',
+      );
+      final child = Vod(
+        vodId: 'baidu-item-1',
+        vodName: '凡人修仙传全系列合集',
+        vodRemarks: '百度',
+      );
+      final snapshot = ValueNotifier<MultiSiteSearchOutcome?>(
+        _outcome(
+          keyword: '凡人修仙传',
+          entries: [
+            _entry('pan', vods: [folder]),
+          ],
+          finished: false,
+        ),
+      );
+      final browsed = <(String, String)>[];
+      final popped = await _openSheet(
+        tester,
+        keyword: '凡人修仙传',
+        snapshot: snapshot,
+        onProbe: (candidate) async => [_line('网盘线路', episodes: 4)],
+        settle: false,
+        onBrowseFolder: (siteKey, target) async {
+          browsed.add((siteKey, target.vodId));
+          return child;
+        },
+      );
+      // 名称与查询词无关的目录项在默认相似度(30%)下仍可见，且无勾选框。
+      expect(find.text('百度网盘'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('source-swap-check-pan-baidu-dir')),
+        findsNothing,
+      );
+      // 只有目录项时不显示全选动作。
+      expect(
+        find.byKey(const ValueKey('source-swap-select-visible')),
+        findsNothing,
+      );
+      // 点击目录触发浏览，返回的子条目自动登记并勾选。
+      await _tapKey(tester, 'source-swap-row-pan-baidu-dir');
+      await tester.pump();
+      expect(browsed, [('pan', 'baidu-dir')]);
+      expect(find.text('凡人修仙传全系列合集'), findsOneWidget);
+      expect(_checked(tester, 'source-swap-check-pan-baidu-item-1'), isTrue);
+      // 即使切到精确(100%)，目录里主动挑出的子项也保持可见；普通匹配项仍受约束。
+      await _tapKey(tester, 'source-swap-similarity-100');
+      await tester.pump();
+      expect(find.text('凡人修仙传全系列合集'), findsOneWidget);
+      expect(find.text('百度网盘'), findsOneWidget);
+      // 流式搜索继续投递其它站点后，目录里选出的子条目仍然保留且保持勾选。
+      snapshot.value = _outcome(
+        keyword: '凡人修仙传',
+        entries: [
+          _entry('pan', vods: [folder]),
+          _entry('site-b', vods: [_vod('200', name: '凡人修仙传')]),
+        ],
+        finished: true,
+      );
+      await tester.pump();
+      expect(_checked(tester, 'source-swap-check-pan-baidu-item-1'), isTrue);
+      // 全选当前结果只勾选可选影片，不会给目录项加选状态。
+      await _tapKey(tester, 'source-swap-select-visible');
+      await tester.pump();
+      expect(_checked(tester, 'source-swap-check-pan-baidu-item-1'), isTrue);
+      expect(_checked(tester, 'source-swap-check-site-b-200'), isTrue);
+      expect(
+        find.byKey(const ValueKey('source-swap-check-pan-baidu-dir')),
+        findsNothing,
+      );
+      // 取消 site-b，只提交目录子项。
+      await _tapKey(tester, 'source-swap-check-site-b-200');
+      await tester.pump();
+      // 解析并并入。
+      await _tapKey(tester, 'source-swap-commit');
+      await tester.pumpAndSettle();
+      await _tapKey(tester, 'source-swap-commit');
+      await tester.pumpAndSettle();
+      final committed = await popped;
+      expect(committed, isNotNull);
+      expect(committed!.single.candidate.siteKey, 'pan');
+      expect(committed.single.candidate.vodId, 'baidu-item-1');
     });
 
     testWidgets('同款相似度筛选可放宽并切换为完全一致，不重新搜索', (tester) async {

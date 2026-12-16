@@ -9,6 +9,7 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/search_result_filter.dart';
 
 void main() {
@@ -62,6 +63,22 @@ void main() {
   });
 
   group('filterSearchResults 列表过滤', () {
+    test('相似度筛选保留名称不匹配查询词的文件夹', () {
+      final directory = Vod(
+        vodId: 'baidu-share',
+        vodName: '百度网盘',
+        vodTag: 'folder',
+      );
+      final unrelated = Vod(vodId: 'other', vodName: '斗罗大陆');
+      final result = filterSearchResults(
+        [directory, unrelated],
+        '凡人修仙传',
+        100,
+        titleOf: (item) => item.vodName,
+        bypass: (item) => item.isFolder && !isBridgeFolderVodId(item.vodId),
+      );
+      expect(result, [same(directory)]);
+    });
     test('按阈值过滤列表且保持顺序', () {
       final items = ['庆余年', '庆余年第二季', '斗罗大陆', '庆余年 特别版'];
       final result = filterSearchResults(

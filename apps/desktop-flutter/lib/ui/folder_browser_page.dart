@@ -9,12 +9,13 @@ import '../state/app_state.dart';
 import '../state/folder_browser_state.dart';
 import '../state/folder_playback_queue.dart';
 import '../state/playback_source_context.dart';
-import 'glass_widgets.dart';
+import 'common.dart';
 import 'tokens.dart';
 import 'browse_pages.dart';
 import 'async_action_feedback.dart';
 import 'folder_episode_view.dart';
 import 'player_page.dart';
+import 'poster_image.dart';
 
 /// 独立目录路由：进入子层或影片时隐藏本层，不重建父层列表。
 class FolderBrowserPage extends StatefulWidget {
@@ -27,6 +28,8 @@ class FolderBrowserPage extends StatefulWidget {
     this.filters = const {},
     this.sourceContext,
     this.ancestors = const [],
+    this.selectionOnly = false,
+    this.onSelectItem,
   });
 
   final AppState state;
@@ -36,6 +39,8 @@ class FolderBrowserPage extends StatefulWidget {
   final Map<String, String> filters;
   final PlaybackSourceContext? sourceContext;
   final List<String> ancestors;
+  final bool selectionOnly;
+  final Future<void> Function(Vod item)? onSelectItem;
 
   @override
   State<FolderBrowserPage> createState() => _FolderBrowserPageState();
@@ -106,9 +111,13 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
   Future<void> _open(Vod item) async {
     if (_openingKey != null) return;
     final browser = _browser!;
-    if (item.isFolder || isBridgeFolderVodId(item.vodId)) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
+    final isSelection = widget.selectionOnly || widget.onSelectItem != null;
+    final browsableFolder =
+        (item.isFolder || isBridgeFolderVodId(item.vodId)) &&
+        !(isSelection && isBridgeFolderVodId(item.vodId));
+    if (browsableFolder) {
+      final selected = await Navigator.of(context).push<Vod>(
+        MaterialPageRoute<Vod>(
           builder: (_) => !isBridgeFolderVodId(item.vodId)
               ? FolderBrowserPage(
                   state: widget.state,
@@ -118,6 +127,8 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
                   filters: browser.filters,
                   sourceContext: widget.sourceContext,
                   ancestors: [...widget.ancestors, widget.folder.vodName],
+                  selectionOnly: widget.selectionOnly,
+                  onSelectItem: widget.onSelectItem,
                 )
               : DetailPage(
                   state: widget.state,
@@ -127,6 +138,25 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
                 ),
         ),
       );
+      if (selected != null && widget.selectionOnly && mounted) {
+        Navigator.of(context).pop<Vod>(selected);
+      }
+      return;
+    }
+    final onSelectItem = widget.onSelectItem;
+    if (onSelectItem != null) {
+      if (item.vodTag == 'action' || item.extra['action'] != null) return;
+      setState(() => _openingKey = item.vodId);
+      try {
+        await onSelectItem(item);
+      } finally {
+        if (mounted) setState(() => _openingKey = null);
+      }
+      return;
+    }
+    if (widget.selectionOnly) {
+      if (item.vodTag == 'action' || item.extra['action'] != null) return;
+      Navigator.of(context).pop<Vod>(item);
       return;
     }
     if (!isVideoCandidate(item)) return;
@@ -171,39 +201,41 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
   @override
   Widget build(BuildContext context) {
     final browser = _browser;
-    final theme = Theme.of(context);
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
-        flexibleSpace: const IgnorePointer(
-          child: GlassPane(
-            borderRadius: BorderRadius.zero,
-            child: SizedBox.expand(),
-          ),
-        ),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
         leading: BackButton(onPressed: () => Navigator.of(context).maybePop()),
-        title: Text(widget.folder.vodName),
+        title: Text(
+          widget.folder.vodName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
           if (browser != null) ...[
-            SegmentedButton<bool>(
-              key: const ValueKey('folder-mode-switch'),
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(
-                  value: false,
-                  icon: Icon(Icons.view_list_outlined, size: 18),
-                  label: Text('文件列表'),
-                ),
-                ButtonSegment(
-                  value: true,
-                  icon: Icon(Icons.grid_view_outlined, size: 18),
-                  label: Text('剧集模式'),
-                ),
-              ],
-              selected: {_episodeMode},
-              onSelectionChanged: (values) =>
-                  setState(() => _episodeMode = values.single),
-            ),
+            if (!widget.selectionOnly && widget.onSelectItem == null)
+              SegmentedButton<bool>(
+                key: const ValueKey('folder-mode-switch'),
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: false,
+                    icon: Icon(Icons.view_list_outlined, size: 18),
+                    label: Text('文件列表'),
+                  ),
+                  ButtonSegment(
+                    value: true,
+                    icon: Icon(Icons.grid_view_outlined, size: 18),
+                    label: Text('剧集模式'),
+                  ),
+                ],
+                selected: {_episodeMode},
+                onSelectionChanged: (values) =>
+                    setState(() => _episodeMode = values.single),
+              ),
             const SizedBox(width: 12),
             IconButton(
               tooltip: '刷新目录',
@@ -215,60 +247,107 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
         ],
       ),
       body: browser == null
-          ? const GlassPane(child: Center(child: Text('来源站点不可用，请返回列表重新选择。')))
+          ? const EmptyState(
+              icon: Icons.folder_off_outlined,
+              title: '来源站点不可用，请返回列表重新选择。',
+            )
           : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
-                  child: GlassPane(
-                    padding: const EdgeInsets.all(AppSpace.md),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          [
-                            browser.site.name,
-                            ...widget.ancestors,
-                            widget.folder.vodName,
-                          ].join(' / '),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                        if (browser.filters.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final filter in browser.filters.entries)
-                                Chip(
-                                  label: Text('${filter.key}：${filter.value}'),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                if (browser.loading)
-                  const LinearProgressIndicator(minHeight: 2),
-                const SizedBox(height: 1),
+                _directoryHeader(browser),
                 Expanded(
-                  child: GlassPane(
-                    blurBackdrop: false,
-                    child: Material(
-                      type: MaterialType.transparency,
-                      child: _content(browser),
-                    ),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: _content(browser),
                   ),
                 ),
               ],
             ),
+    );
+  }
+
+  TextStyle? get _noteStyle {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    // 浅色壁纸的较暗区域需要比实底更深的副文字。
+    final ink = MediaQuery.highContrastOf(context)
+        ? scheme.onSurface
+        : Color.lerp(
+            scheme.onSurfaceVariant,
+            scheme.onSurface,
+            theme.brightness == Brightness.light ? .5 : .25,
+          );
+    return theme.textTheme.bodySmall?.copyWith(color: ink);
+  }
+
+  Widget _directoryHeader(FolderBrowserState browser) {
+    final note = _noteStyle;
+    final path = [
+      browser.site.name,
+      ...widget.ancestors,
+      widget.folder.vodName,
+    ].join(' / ');
+    final count = browser.items.length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.xl,
+        AppSpace.xs,
+        AppSpace.xl,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.folder_open_rounded, size: 16, color: note?.color),
+              const SizedBox(width: AppSpace.sm),
+              Expanded(
+                child: Tooltip(
+                  message: path,
+                  excludeFromSemantics: true,
+                  child: Text(
+                    path,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: note,
+                  ),
+                ),
+              ),
+              if (count > 0) ...[
+                const SizedBox(width: AppSpace.md),
+                Text(
+                  browser.hasMore ? '已加载 $count 项' : '$count 项',
+                  style: note,
+                ),
+              ],
+            ],
+          ),
+          if (browser.filters.isNotEmpty) ...[
+            const SizedBox(height: AppSpace.sm),
+            Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.sm,
+              children: [
+                for (final filter in browser.filters.entries)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text('${filter.key}：${filter.value}'),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: AppSpace.md),
+          if (browser.loading)
+            const LinearProgressIndicator(minHeight: 2)
+          else
+            Divider(
+              height: 2,
+              color: Theme.of(context).colorScheme.onSurface
+                  .withValues(alpha: .08),
+            ),
+        ],
+      ),
     );
   }
 
@@ -285,77 +364,89 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
       );
     }
     if (browser.items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                browser.error != null
-                    ? Icons.folder_off_outlined
-                    : Icons.folder_open_outlined,
-                size: 40,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+      final error = browser.error;
+      return EmptyState(
+        icon: error == null
+            ? Icons.folder_open_outlined
+            : Icons.folder_off_outlined,
+        title: error != null
+            ? '目录加载失败'
+            : browser.loading
+            ? '正在加载目录…'
+            : '此目录暂无内容',
+        message: error?.userMessage,
+        action: error == null
+            ? null
+            : FilledButton.icon(
+                onPressed: browser.retry,
+                icon: const Icon(Icons.refresh),
+                label: const Text('重试'),
               ),
-              const SizedBox(height: 16),
-              Text(
-                browser.error != null
-                    ? '目录加载失败'
-                    : browser.loading
-                    ? '正在加载目录…'
-                    : '此目录暂无内容',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              if (browser.error != null) ...[
-                const SizedBox(height: 8),
-                Text(browser.error!.userMessage, textAlign: TextAlign.center),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: browser.retry,
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('重试'),
-                ),
-              ],
-            ],
-          ),
-        ),
       );
     }
+    final scheme = Theme.of(context).colorScheme;
+    final note = _noteStyle;
+    final picking = widget.selectionOnly || widget.onSelectItem != null;
     return Scrollbar(
       controller: _scroll,
-      child: ListView.builder(
+      child: ListView.separated(
         key: const ValueKey('folder-list'),
         controller: _scroll,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.md,
+          AppSpace.sm,
+          AppSpace.md,
+          AppSpace.xl,
+        ),
         itemCount: browser.items.length + 1,
+        separatorBuilder: (context, index) => index == browser.items.length - 1
+            ? const SizedBox.shrink()
+            : Divider(
+                indent: AppSpace.md + _thumbnailSize + AppSpace.md,
+                endIndent: AppSpace.md,
+                height: 1,
+                color: scheme.onSurface.withValues(alpha: .06),
+              ),
         itemBuilder: (context, index) {
           if (index == browser.items.length) return _footer(browser);
           final item = browser.items[index];
+          final remark = item.vodRemarks?.trim() ?? '';
           return ListTile(
             key: ValueKey('folder-entry-${item.vodId}'),
-            leading: Icon(
-              item.isFolder ? Icons.folder_outlined : Icons.movie_outlined,
-              color: item.isFolder
-                  ? Theme.of(context).colorScheme.primary
-                  : Theme.of(context).colorScheme.onSurfaceVariant,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: AppSpace.md,
+              vertical: AppSpace.xs,
             ),
-            title: Text(
-              item.vodName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            horizontalTitleGap: AppSpace.md,
+            leading: _thumbnail(item, scheme),
+            title: Tooltip(
+              message: item.vodName,
+              excludeFromSemantics: true,
+              child: Text(
+                item.vodName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: item.isFolder
+                    ? Theme.of(context).textTheme.titleMedium
+                    : null,
+              ),
             ),
-            subtitle: item.vodRemarks == null
+            subtitle: remark.isEmpty
                 ? null
                 : Text(
-                    item.vodRemarks!,
+                    remark,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: note,
                   ),
-            trailing: Icon(
-              item.isFolder ? Icons.chevron_right : Icons.arrow_outward,
-              size: 18,
-            ),
+            trailing: _openingKey == item.vodId
+                ? const LoadingBlock(size: 16, center: false)
+                : Icon(
+                    item.isFolder || picking
+                        ? Icons.chevron_right_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 20,
+                  ),
             onTap: () => _open(item),
           );
         },
@@ -363,29 +454,57 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
     );
   }
 
-  Widget _footer(FolderBrowserState browser) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 20),
-    child: Center(
-      child: browser.loading
-          ? const Text('正在加载目录…')
-          : browser.error != null
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  browser.failedAppend ? '下一页加载失败' : '刷新目录失败',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                TextButton.icon(
-                  onPressed: browser.retry,
-                  icon: const Icon(Icons.refresh),
-                  label: Text(browser.failedAppend ? '重试下一页' : '重试刷新'),
-                ),
-              ],
-            )
-          : browser.hasMore
-          ? TextButton(onPressed: _loadEpisodePage, child: const Text('加载更多'))
-          : const Text('没有更多了'),
-    ),
-  );
+  static const _thumbnailSize = 40.0;
+
+  Widget _thumbnail(Vod item, ColorScheme scheme) {
+    final color = item.isFolder ? scheme.primary : scheme.onSurfaceVariant;
+    return ClipRRect(
+      borderRadius: AppRadius.smAll,
+      child: PosterImage(
+        url: item.vodPic?.trim(),
+        width: _thumbnailSize,
+        height: _thumbnailSize,
+        cacheWidth: (_thumbnailSize * 2).round(),
+        background: false,
+        placeholder: ColoredBox(
+          color: color.withValues(alpha: item.isFolder ? .14 : .10),
+          child: Icon(
+            item.isFolder ? Icons.folder_rounded : Icons.movie_outlined,
+            size: 20,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _footer(FolderBrowserState browser) {
+    final Widget content;
+    if (browser.loading) {
+      content = Text('正在加载目录…', style: _noteStyle);
+    } else if (browser.error != null) {
+      content = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(browser.failedAppend ? '下一页加载失败' : '刷新目录失败'),
+          TextButton.icon(
+            onPressed: browser.retry,
+            icon: const Icon(Icons.refresh),
+            label: Text(browser.failedAppend ? '重试下一页' : '重试刷新'),
+          ),
+        ],
+      );
+    } else if (browser.hasMore) {
+      content = TextButton(
+        onPressed: _loadEpisodePage,
+        child: const Text('加载更多'),
+      );
+    } else {
+      content = Text('没有更多了', style: _noteStyle);
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpace.xl),
+      child: Center(child: content),
+    );
+  }
 }

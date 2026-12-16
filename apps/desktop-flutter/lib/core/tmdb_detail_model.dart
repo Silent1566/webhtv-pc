@@ -720,6 +720,7 @@ class TmdbEpisodeCard {
   const TmdbEpisodeCard({
     required this.number,
     required this.title,
+    this.chapterName = '',
     this.sourceName = '',
     this.variantCount = 1,
     this.fileSizeLabel = '',
@@ -736,6 +737,7 @@ class TmdbEpisodeCard {
   final int number;
   final String title;
   final String sourceName;
+  final String chapterName;
   final int variantCount;
   final String fileSizeLabel;
   final String groupLabel;

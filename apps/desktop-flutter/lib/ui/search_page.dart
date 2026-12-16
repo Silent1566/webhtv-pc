@@ -41,6 +41,7 @@ import '../state/app_state.dart';
 import '../state/search_state.dart';
 import 'browse_pages.dart';
 import 'common.dart';
+import 'folder_browser_page.dart';
 import 'glass_chrome.dart';
 import 'search_result_view.dart';
 import 'shell_dock_insets.dart';
@@ -539,7 +540,11 @@ class _SearchPageState extends State<SearchPage> {
     if (_outcome != null) unawaited(_submit());
   }
 
-  Future<void> _openResult(SiteSearchEntry entry, Vod vod) async {
+  Future<void> _openResult(
+    SiteSearchEntry entry,
+    Vod vod, {
+    bool fromFolder = false,
+  }) async {
     final site = _state.siteItems
         .where((item) => item.site.key == entry.siteKey)
         .map((item) => item.site)
@@ -566,6 +571,26 @@ class _SearchPageState extends State<SearchPage> {
           resumeSeed: target == null ? widget.resumeSeed : null,
           navigationTarget: matchingTarget,
           siteOverride: target == null ? null : site,
+          fromFolder: fromFolder,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _browseSearchFolder(String siteKey, Vod folder) async {
+    final site = _state.siteByKey(siteKey);
+    final service = _state.siteService;
+    final entry = _outcome?.entryOf(siteKey);
+    if (site == null || service == null || entry == null || !mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => FolderBrowserPage(
+          state: _state,
+          folder: folder,
+          site: site,
+          service: service,
+          onSelectItem: (selected) =>
+              _openResult(entry, selected, fromFolder: true),
         ),
       ),
     );
@@ -1195,6 +1220,7 @@ class _SearchPageState extends State<SearchPage> {
       onSimilarityChanged: _persistSimilarity,
       initialSimilarity: _similarity,
       onTapItem: _openItem,
+      onOpenFolder: _browseSearchFolder,
     );
   }
 
@@ -1208,7 +1234,7 @@ class _SearchPageState extends State<SearchPage> {
 
   /// 结果卡片点开：先按站点 key 取出条目，再走既有的「切站点 + 进详情」。
   Future<void> _openItem(String siteKey, Vod vod) async {
-    final entry = _state.activeSearch?.entryOf(siteKey);
+    final entry = _outcome?.entryOf(siteKey);
     if (entry == null) return;
     await _openResult(entry, vod);
   }

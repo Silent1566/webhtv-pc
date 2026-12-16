@@ -15,6 +15,7 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/protocol.dart';
+import 'package:webhtv_pc/core/source_swap.dart';
 import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/ui/player_episode_panel.dart';
 import 'package:webhtv_pc/ui/poster_image.dart';
@@ -35,6 +36,7 @@ List<VodPlayLine> _lines(List<int> counts) => [
 
 PlayerEpisodePanel _panel({
   List<VodPlayLine>? lines,
+  Map<String, SwapLineRoute> lineRoutes = const {},
   Map<String, List<TmdbEpisodeCard>> cardsByFlag = const {},
   int episodeIndex = 0,
   bool reversed = false,
@@ -46,6 +48,7 @@ PlayerEpisodePanel _panel({
   return PlayerEpisodePanel(
     title: title,
     playLines: lines ?? _lines([6]),
+    lineRoutes: lineRoutes,
     lineFlag: lineFlag,
     episodeIndex: episodeIndex,
     episodeCardsByFlag: cardsByFlag,
@@ -84,6 +87,171 @@ int _gridItemCount(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets('同一分享只显示一条线路，切换篇章仅预览且播放按篇章和集下标定向', (tester) async {
+    const route = SwapLineRoute(
+      siteKey: 'pan',
+      siteName: '盘搜',
+      vodId: 'share',
+      shareTitle: '年番',
+    );
+    final lines = [
+      VodPlayLine(flag: '原线路', episodes: _episodes(6)),
+      VodPlayLine(flag: '分享 B', sourceFlag: '10.慕兰之战', episodes: _episodes(4)),
+      VodPlayLine(
+        flag: '分享 A',
+        sourceFlag: '之前的/1.风起天南',
+        episodes: _episodes(2),
+      ),
+    ];
+    final played = <(String, int)>[];
+    await _open(
+      tester,
+      _panel(
+        lines: lines,
+        lineFlag: '分享 B',
+        lineRoutes: const {'分享 A': route, '分享 B': route},
+        onSelectEpisode: (flag, index) => played.add((flag, index)),
+      ),
+    );
+    expect(find.text('盘搜 · 年番（2 篇）'), findsOneWidget);
+    expect(find.byKey(const ValueKey('player-episode-line-2')), findsNothing);
+    expect(_gridItemCount(tester), 4);
+    final first = find.text('1.风起天南（2 集）');
+    final tenth = find.text('10.慕兰之战（4 集）');
+    expect(tester.getCenter(first).dx, lessThan(tester.getCenter(tenth).dx));
+    final all = find.byKey(const ValueKey('share-chapter-all'));
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 6);
+    await tester.tap(tenth);
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 4);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('player-episode-line-0')));
+    await tester.pumpAndSettle();
+    expect(all, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('player-episode-line-1')));
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 4);
+    await tester.tap(first);
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 2);
+    expect(played, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('player-episode-card-0')));
+    await tester.pumpAndSettle();
+    expect(played, [('分享 A', 0)]);
+  });
+
+  testWidgets('播放器选集点「全部」汇总全部分集，并按原篇章 flag 与下标起播', (tester) async {
+    const route = SwapLineRoute(
+      siteKey: 'pan',
+      siteName: '盘搜',
+      vodId: 'share',
+      shareTitle: '年番',
+    );
+    final lines = [
+      VodPlayLine(flag: '原线路', episodes: _episodes(6)),
+      VodPlayLine(
+        flag: '分享 B',
+        sourceFlag: '10.慕兰之战',
+        episodes: _episodes(3, prefix: '慕兰第'),
+      ),
+      VodPlayLine(
+        flag: '分享 A',
+        sourceFlag: '之前的/1.风起天南',
+        episodes: _episodes(2, prefix: '风起第'),
+      ),
+    ];
+    final played = <(String, int)>[];
+    await _open(
+      tester,
+      _panel(
+        lines: lines,
+        lineFlag: '分享 B',
+        episodeIndex: 1,
+        lineRoutes: const {'分享 A': route, '分享 B': route},
+        onSelectEpisode: (flag, index) => played.add((flag, index)),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('share-chapter-all')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('全部 · 共 5 集'), findsOneWidget);
+    expect(_gridItemCount(tester), 5);
+    // 展示顺序为 1.风起天南(0,1) -> 10.慕兰之战(2,3,4)，点第 0 张应播 分享 A 的下标 0。
+    await tester.tap(find.byKey(const ValueKey('player-episode-card-0')));
+    await tester.pumpAndSettle();
+    expect(played, [('分享 A', 0)]);
+  });
+
+  testWidgets('全部倒序搜索按篇章取卡片、高亮和起播，保留同集的不同版本', (tester) async {
+    const route = SwapLineRoute(
+      siteKey: 'pan',
+      siteName: '盘搜',
+      vodId: 'share',
+      shareTitle: '年番',
+    );
+    final played = <(String, int)>[];
+    await _open(
+      tester,
+      _panel(
+        lineFlag: 'A',
+        episodeIndex: 2,
+        reversed: true,
+        lines: [
+          VodPlayLine(flag: 'A', sourceFlag: '第一篇', episodes: _episodes(3)),
+          VodPlayLine(flag: 'B', sourceFlag: '第二篇', episodes: _episodes(6)),
+        ],
+        lineRoutes: const {'A': route, 'B': route},
+        cardsByFlag: const {
+          'A': [
+            TmdbEpisodeCard(number: 3, title: '特辑原版'),
+            TmdbEpisodeCard(number: 2, title: '上篇二'),
+            TmdbEpisodeCard(number: 1, title: '上篇一'),
+          ],
+          'B': [
+            TmdbEpisodeCard(number: 6, title: '下篇六'),
+            TmdbEpisodeCard(number: 5, title: '特辑花絮'),
+            TmdbEpisodeCard(number: 4, title: '下篇四'),
+            TmdbEpisodeCard(number: 3, title: '特辑重制版'),
+            TmdbEpisodeCard(number: 2, title: '下篇二'),
+            TmdbEpisodeCard(number: 1, title: '下篇一'),
+          ],
+        },
+        onSelectEpisode: (flag, index) => played.add((flag, index)),
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('share-chapter-all')));
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 9);
+    await tester.enterText(
+      find.byKey(const ValueKey('player-episode-search')),
+      '特辑',
+    );
+    await tester.pumpAndSettle();
+    expect(_gridItemCount(tester), 3);
+    final current = find.byKey(const ValueKey('player-episode-card-2'));
+    final target = find.byKey(const ValueKey('player-episode-card-5'));
+    expect(find.text('正在播放'), findsOneWidget);
+    expect(
+      find.descendant(of: current, matching: find.text('正在播放')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: target, matching: find.text('第二篇')),
+      findsOneWidget,
+    );
+    expect(
+      tester.getCenter(find.text('特辑花絮')).dx,
+      lessThan(tester.getCenter(target).dx),
+    );
+    // 第 2 个匹配项在全部中的原始下标是 5，在 B 中是 2。
+    await tester.tap(find.descendant(of: target, matching: find.text('特辑重制版')));
+    await tester.pumpAndSettle();
+    expect(played, [('B', 2)]);
+    expect(find.byKey(_panelKey), findsNothing);
+  });
+
   testWidgets('面板能打开，卡片数 = 当前区间的集数', (tester) async {
     await _open(tester, _panel());
 
