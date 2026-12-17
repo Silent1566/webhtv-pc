@@ -16,6 +16,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../core/android_sync.dart';
 import '../core/app_error.dart';
+import '../core/config_failover.dart';
 import '../core/config_loader.dart' show configContentDigest;
 import '../core/danmaku_match.dart';
 import '../core/following.dart';
@@ -172,6 +173,7 @@ class ConfigRecord {
     this.contentType,
     this.repositoryIndex,
     this.repositoryEntries = const [],
+    this.backupUrls = const [],
     this.json = const {},
     this.isActive = false,
     this.sourceKey = '',
@@ -200,6 +202,9 @@ class ConfigRecord {
   final String? contentType;
   final int? repositoryIndex;
   final List<ConfigRepositoryEntry> repositoryEntries;
+
+  /// 同一配置的备用地址（按回退优先级排序，不含主地址 [origin]）。
+  final List<String> backupUrls;
 
   /// 完整配置 JSON，用于重启后恢复（未知字段原样保留）。
   final Map<String, Object?> json;
@@ -274,6 +279,10 @@ class ConfigRecord {
                 .map(ConfigRepositoryEntry.fromJson)
                 .whereType<ConfigRepositoryEntry>()
                 .toList(),
+      backupUrls: _decodeConfigBackupUrls(
+        row['backup_urls'],
+        primary: (row['origin'] as String?) ?? '',
+      ),
       json: rawJson == null || rawJson.isEmpty
           ? const {}
           : TmdbCredentialIngress.stripRootField((jsonDecode(rawJson) as Map)),
@@ -291,6 +300,19 @@ class ConfigRecord {
           : DateTime.fromMillisecondsSinceEpoch(row['last_checked_at'] as int),
       lastCheckError: row['last_check_error'] as String?,
     );
+  }
+}
+
+List<String> _decodeConfigBackupUrls(Object? raw, {String primary = ''}) {
+  if (raw is! String || raw.trim().isEmpty) return const [];
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    return List<String>.unmodifiable(
+      normalizeConfigBackupAddresses(primary, decoded.whereType<String>()),
+    );
+  } catch (_) {
+    return const [];
   }
 }
 
@@ -391,11 +413,13 @@ class AppDatabase {
   ///
   /// - 13 → 14：WebDAV订阅名称/地址的独立观察基线，不复用缓存刷新时间。
   /// - 14 → 15：配置最近成功使用时间（`configs.last_used_at`），独立于内容更新。
+  /// - 15 → 16：配置备用地址（`configs.backup_urls`，JSON 字符串数组）。**纯加法式**：
+  ///   旧行默认 `'[]'`，主地址仍由 `origin` 持有。
   ///
   /// 除 v7 的两张表之外，升级都是**加法式**（`CREATE TABLE IF NOT EXISTS` 或
   /// `ALTER TABLE ADD COLUMN`）：旧库打开后自动获得新表/新列且不丢数据，
   /// 无需分支式升级逻辑。
-  static const int schemaVersion = 15;
+  static const int schemaVersion = 16;
 
   /// 打开数据库；失败返回错误原因而不是抛出，保证启动不被阻塞（§16.3）。
   static StoreOpenResult open(String path) {
@@ -541,6 +565,7 @@ class AppDatabase {
     _migrateFavorites();
     _migrateConfigRefreshState();
     _migrateBridgeTransport();
+    _migrateConfigBackupUrls();
     _addConfigColumn('last_used_at', 'INTEGER');
     _db.execute('''
       CREATE TABLE IF NOT EXISTS webdav_subscription_observations (
@@ -1007,6 +1032,13 @@ class AppDatabase {
     _addConfigColumn('bridge_transport', "TEXT NOT NULL DEFAULT ''");
   }
 
+  /// v15 → v16：同一配置的备用地址列表（`configs.backup_urls`）。
+  ///
+  /// 纯加法式：默认 `'[]'`，主地址继续由 `origin` 持有；顺序即回退优先级。
+  void _migrateConfigBackupUrls() {
+    _addConfigColumn('backup_urls', "TEXT NOT NULL DEFAULT '[]'");
+  }
+
   /// `history` 重建：唯一键加入 `source_key`。
   void _rebuildHistoryWithSourceKey() {
     if (_columnsOf('history').contains('source_key')) return;
@@ -1317,6 +1349,7 @@ class AppDatabase {
     String? contentType,
     int? repositoryIndex,
     List<ConfigRepositoryEntry> repositoryEntries = const [],
+    List<String>? backupUrls,
     int siteCount = 0,
     int liveCount = 0,
     bool makeActive = true,
@@ -1336,6 +1369,18 @@ class AppDatabase {
         sourceKey: sourceKey,
         origin: origin,
       );
+      final existingRows = existing == null
+          ? const <Row>[]
+          : _db.select('SELECT backup_urls FROM configs WHERE id=?;', [
+              existing,
+            ]);
+      final existingBackupUrls = existingRows.isEmpty
+          ? const <String>[]
+          : _decodeConfigBackupUrls(existingRows.first['backup_urls']);
+      final nextBackupUrls = normalizeConfigBackupAddresses(
+        origin,
+        backupUrls ?? existingBackupUrls,
+      );
       int id;
       if (existing != null) {
         id = existing;
@@ -1347,8 +1392,8 @@ class AppDatabase {
           // `local|<origin>`，任何一次「按 origin 覆盖写」都不该把这层身份抹回去。
           'source_key=COALESCE(NULLIF(?, \'\'), source_key), '
           'bridge_device=?, '
-          'bridge_interface_key=?, bridge_config_url=?, bridge_transport=? '
-          'WHERE id=?;',
+          'bridge_interface_key=?, bridge_config_url=?, bridge_transport=?, '
+          'backup_urls=? WHERE id=?;',
           [
             name,
             origin,
@@ -1367,6 +1412,7 @@ class AppDatabase {
             bridgeInterfaceKey,
             bridgeConfigUrl,
             bridgeTransport,
+            jsonEncode(nextBackupUrls),
             id,
           ],
         );
@@ -1375,8 +1421,9 @@ class AppDatabase {
           'INSERT INTO configs(name, origin, content_type, repository_index, '
           'repository_entries, json, site_count, live_count, content_hash, '
           'is_active, updated_at, source_key, bridge_device, '
-          'bridge_interface_key, bridge_config_url, bridge_transport) '
-          'VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?);',
+          'bridge_interface_key, bridge_config_url, bridge_transport, '
+          'backup_urls) '
+          'VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?);',
           [
             name,
             origin,
@@ -1395,6 +1442,7 @@ class AppDatabase {
             bridgeInterfaceKey,
             bridgeConfigUrl,
             bridgeTransport,
+            jsonEncode(nextBackupUrls),
           ],
         );
         id = _db.lastInsertRowId;
@@ -1582,16 +1630,51 @@ class AppDatabase {
     required String name,
     String? origin,
     String? sourceKey,
+    List<String>? backupUrls,
   }) {
     _db.execute('BEGIN IMMEDIATE;');
     try {
       if (origin == null) {
-        _db.execute('UPDATE configs SET name=? WHERE id=?;', [name, id]);
-      } else {
+        String? encodedBackups;
+        if (backupUrls != null) {
+          final rows = _db.select(
+            'SELECT origin FROM configs WHERE id=?;',
+            [id],
+          );
+          final currentOrigin = rows.isEmpty
+              ? ''
+              : (rows.first['origin'] as String? ?? '');
+          encodedBackups = jsonEncode(
+            normalizeConfigBackupAddresses(currentOrigin, backupUrls),
+          );
+        }
         _db.execute(
-          'UPDATE configs SET name=?, origin=?, source_key=? '
+          'UPDATE configs SET name=?, '
+          'backup_urls=COALESCE(?, backup_urls) WHERE id=?;',
+          [name, encodedBackups, id],
+        );
+      } else {
+        final rows = _db.select(
+          'SELECT backup_urls FROM configs WHERE id=?;',
+          [id],
+        );
+        final existing = rows.isEmpty
+            ? const <String>[]
+            : _decodeConfigBackupUrls(rows.first['backup_urls']);
+        final nextBackups = normalizeConfigBackupAddresses(
+          origin,
+          backupUrls ?? existing,
+        );
+        _db.execute(
+          'UPDATE configs SET name=?, origin=?, source_key=?, backup_urls=? '
           'WHERE id=?;',
-          [name, origin, sourceKey ?? LocalSourceKey.of(origin), id],
+          [
+            name,
+            origin,
+            sourceKey ?? LocalSourceKey.of(origin),
+            jsonEncode(nextBackups),
+            id,
+          ],
         );
       }
       _db.execute('COMMIT;');
@@ -1619,11 +1702,15 @@ class AppDatabase {
     String? contentType,
     String? origin,
     String? sourceKey,
+    List<String>? backupUrls,
     String etag = '',
     String lastModified = '',
   }) {
     final safeJson = TmdbCredentialIngress.stripRootField(json);
     final now = DateTime.now().millisecondsSinceEpoch;
+    final encodedBackups = backupUrls == null
+        ? null
+        : jsonEncode(normalizeConfigAddresses(backupUrls));
     _db.execute('BEGIN IMMEDIATE;');
     try {
       _db.execute(
@@ -1631,7 +1718,7 @@ class AppDatabase {
         'content_type=?, origin=COALESCE(?, origin), '
         'source_key=COALESCE(?, source_key), etag=?, last_modified=?, '
         'content_hash=?, last_checked_at=?, last_check_error=NULL, '
-        'updated_at=? WHERE id=?;',
+        'backup_urls=COALESCE(?, backup_urls), updated_at=? WHERE id=?;',
         [
           jsonEncode(safeJson),
           siteCount,
@@ -1643,6 +1730,7 @@ class AppDatabase {
           lastModified,
           configRecordContentHash(safeJson),
           now,
+          encodedBackups,
           now,
           id,
         ],

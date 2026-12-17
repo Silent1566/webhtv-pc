@@ -129,31 +129,35 @@ class _CaptureState extends _ProgressState {
   Future<void> get shellTargetsProbe => Future<void>.value();
 
   @override
-  Future<bool> importConfig(String input, {String? displayName}) =>
-      ioZone.run(() async {
-        final fixture = jsonEncode({
-          'name': '东篱',
-          'spider': _jar,
-          'sites': [
-            ...List.generate(cspCount, (i) => _site('dongli-$i')),
-            ...List.generate(
-              httpCount,
-              (i) => {
-                'key': 'http-$i',
-                'name': '在线站点 $i',
-                'type': 1,
-                'api': 'https://example.test/api',
-              },
-            ),
-          ],
-        });
-        final ok = await super.importConfig(
-          input == 'https://16151.kstore.space/' ? fixture : input,
-          displayName: displayName,
-        );
-        if (!imported.isCompleted) imported.complete();
-        return ok;
-      });
+  Future<bool> importConfig(
+    String input, {
+    String? displayName,
+    List<String> backupAddresses = const [],
+  }) => ioZone.run(() async {
+    final fixture = jsonEncode({
+      'name': '东篱',
+      'spider': _jar,
+      'sites': [
+        ...List.generate(cspCount, (i) => _site('dongli-$i')),
+        ...List.generate(
+          httpCount,
+          (i) => {
+            'key': 'http-$i',
+            'name': '在线站点 $i',
+            'type': 1,
+            'api': 'https://example.test/api',
+          },
+        ),
+      ],
+    });
+    final ok = await super.importConfig(
+      input == 'https://16151.kstore.space/' ? fixture : input,
+      displayName: displayName,
+      backupAddresses: backupAddresses,
+    );
+    if (!imported.isCompleted) imported.complete();
+    return ok;
+  });
 }
 
 class _CountCaptureState extends _CaptureState {
@@ -209,12 +213,19 @@ class _LateDirectState extends AppState {
   Future<void> loadSelectedHomeOnDemand() => super.loadHome(selectedSite!);
 
   @override
-  Future<bool> importConfig(String input, {String? displayName}) =>
-      ioZone.run(() async {
-        final ok = await super.importConfig(input, displayName: displayName);
-        if (!imported.isCompleted) imported.complete(ok);
-        return ok;
-      });
+  Future<bool> importConfig(
+    String input, {
+    String? displayName,
+    List<String> backupAddresses = const [],
+  }) => ioZone.run(() async {
+    final ok = await super.importConfig(
+      input,
+      displayName: displayName,
+      backupAddresses: backupAddresses,
+    );
+    if (!imported.isCompleted) imported.complete(ok);
+    return ok;
+  });
 }
 
 class _OnDemandGroupProbe extends CspJarProbe {
