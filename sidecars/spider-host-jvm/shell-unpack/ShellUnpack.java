@@ -2,6 +2,7 @@ import com.github.unidbg.AndroidEmulator;
 import com.github.unidbg.arm.backend.Backend;
 import com.github.unidbg.arm.backend.CodeHook;
 import com.github.unidbg.arm.backend.UnHook;
+import com.github.unidbg.arm.backend.Unicorn2Factory;
 import com.github.unidbg.arm.context.RegisterContext;
 import com.github.unidbg.linux.android.AndroidEmulatorBuilder;
 import com.github.unidbg.linux.android.AndroidResolver;
@@ -285,9 +286,29 @@ public class ShellUnpack {
         }
 
         private static File extract(ZipFile zip, String name, File targetDir) throws IOException {
-            File target = new File(targetDir, name.replace('/', '_'));
+            if (name.contains("..") || name.startsWith("/") || name.contains("\\")) {
+                throw new IOException("非法压缩包条目路径: " + name);
+            }
+            String safeName = name.replace('/', '_');
+            File target = new File(targetDir, safeName);
+            Path root = targetDir.toPath().toAbsolutePath().normalize();
+            if (!target.toPath().toAbsolutePath().normalize().startsWith(root)) {
+                throw new IOException("压缩包条目越界: " + name);
+            }
+            final long maxEntryBytes = 64L * 1024L * 1024L;
             try (InputStream in = zip.getInputStream(zip.getEntry(name))) {
-                Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                byte[] chunk = new byte[16384];
+                long total = 0;
+                try (OutputStream out = new FileOutputStream(target)) {
+                    int read;
+                    while ((read = in.read(chunk)) != -1) {
+                        total += read;
+                        if (total > maxEntryBytes) {
+                            throw new IOException("压缩包条目超过 64 MiB 上限: " + name);
+                        }
+                        out.write(chunk, 0, read);
+                    }
+                }
             }
             return target;
         }
@@ -331,9 +352,17 @@ public class ShellUnpack {
             progress("emulator-启动");
             AndroidEmulator emulator = null;
             try {
+                File rootfs = new File(codecache.getParentFile(), "rootfs");
+                if (!rootfs.mkdirs() && !rootfs.isDirectory()) {
+                    throw new UnpackFailure("emulator-启动", "无法建立独立 rootfs 目录: " + rootfs);
+                }
                 emulator = (recipe.is64Bit
                         ? AndroidEmulatorBuilder.for64Bit()
-                        : AndroidEmulatorBuilder.for32Bit()).setProcessName("com.wex.unpack").build();
+                        : AndroidEmulatorBuilder.for32Bit())
+                        .setProcessName("com.wex.unpack")
+                        .setRootDir(rootfs)
+                        .addBackendFactory(new Unicorn2Factory(true))
+                        .build();
                 Memory memory = emulator.getMemory();
                 memory.setLibraryResolver(new AndroidResolver(23));
                 VM vm = recipe.dex == null ? emulator.createDalvikVM() : emulator.createDalvikVM(recipe.dex);

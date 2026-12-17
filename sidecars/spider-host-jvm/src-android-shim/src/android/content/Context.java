@@ -15,6 +15,7 @@ import java.io.File;
 public abstract class Context {
 
     // 取值照 javap -constants，站源会拿 MODE_PRIVATE 直接传给 getSharedPreferences。
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
     public static final int MODE_PRIVATE = 0;
     public static final int MODE_WORLD_READABLE = 1;
     public static final int MODE_WORLD_WRITEABLE = 2;
@@ -42,6 +43,38 @@ public abstract class Context {
         android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo();
         info.packageName = getPackageName();
         return info;
+    }
+
+    /** 桌面宿主不提供真实 PackageManager；返回空实现，让站源的签名/包名校验走失败分支而非缺类。 */
+    public android.content.pm.PackageManager getPackageManager() {
+        return new android.content.pm.PackageManager();
+    }
+
+    /** 桌面宿主没有 Android 权限模型：按 PERMISSION_GRANTED(0) 返回，使 Init.init 的权限门可继续。 */
+    public int checkCallingOrSelfPermission(String permission) {
+        return 0;
+    }
+
+    public int checkSelfPermission(String permission) {
+        return 0;
+    }
+
+    public ClassLoader getClassLoader() {
+        return getClass().getClassLoader();
+    }
+
+    public File getCodeCacheDir() {
+        return getCacheDir();
+    }
+
+    public android.content.ContentResolver getContentResolver() {
+        return new android.content.ContentResolver(this);
+    }
+
+    public File getDatabasePath(String name) {
+        File dir = new File(getFilesDir(), "databases");
+        dir.mkdirs();
+        return new File(dir, name == null ? "" : name);
     }
 
     /**

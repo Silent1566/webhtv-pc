@@ -4,6 +4,11 @@ import android.content.Context;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import com.github.catvod.net.Net;
+import okhttp3.Dns;
+import okhttp3.OkHttpClient;
 
 /**
  * CatVod Spider 基类的 JVM 垫片。
@@ -11,13 +16,35 @@ import java.util.List;
  */
 public class Spider {
 
+    /** 站点 key（部分站源在 init 之前/之后读取，安卓基类同名字段）。 */
+    public String siteKey;
+
+    /** JS 桥与部分站源使用的网络单例（安卓 CatVod 基类字段）。 */
+    public Net net = new Net();
+
+    private static final OkHttpClient SHARED_CLIENT = new OkHttpClient.Builder()
+            .dns(safeDns())
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build();
+
     public Spider() {
+    }
+
+    public static Dns safeDns() {
+        return Dns.SYSTEM;
+    }
+
+    public static OkHttpClient client() {
+        return SHARED_CLIENT;
     }
 
     public void init(Context context) {
     }
 
     public void init(Context context, String extend) {
+        init(context);
     }
 
     public String homeContent(boolean filter) {
@@ -39,6 +66,17 @@ public class Spider {
 
     public String searchContent(String key, boolean quick) {
         return null;
+    }
+
+    public String searchContent(String key, boolean quick, String pg) {
+        return searchContent(key, quick);
+    }
+
+    public android.app.Activity getActivity() {
+        return null;
+    }
+
+    public void initApi(SpiderApi api) {
     }
 
     public String playerContent(String flag, String id, List<String> vipFlags) {

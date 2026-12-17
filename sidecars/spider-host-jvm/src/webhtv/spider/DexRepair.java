@@ -88,8 +88,9 @@ public final class DexRepair {
     /**
      * 修复口径的版本号。产物内容会随修复规则变化，因此把它写进 {@code intake-dex.json}：
      * 版本不一致说明缓存是旧规则生成的，必须重新转译（否则修复永远跑不到真实 payload 上）。
+     * 版本 8：invoke-super 重定向前沿 dex 继承链并查宿主 classpath 垫片，修正对自身父类方法的误判。
      */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     /**
      * 2：{@code NEW} 重定位从「抽象父类 → 具体子类」放宽为「dex 类型是产物类型的子类且具体」，
@@ -436,8 +437,69 @@ public final class DexRepair {
 
     private static boolean declaresMethod(
             Map<String, DexClass> index, String owner, String name, String descriptor) {
-        DexClass info = index.get(owner);
-        return info != null && info.methods.containsKey(key(name, descriptor));
+        String current = owner;
+        Set<String> visited = new HashSet<>();
+        while (current != null && visited.add(current)) {
+            DexClass info = index.get(current);
+            if (info == null) {
+                return hostDeclaresMethod(current, name, descriptor);
+            }
+            if (info.methods.containsKey(key(name, descriptor))) {
+                return true;
+            }
+            current = info.superName;
+        }
+        return false;
+    }
+
+    /**
+     * 父类不在 dex 内（host.jar 垫片、JDK 类）时，读类路径资源里的 class 元数据判断方法是否声明。
+     * 只读字节码、不初始化类，也不加载方法签名里的其它类型：dex2jar 把 invoke-super 译成
+     * 指向自身的 invokespecial 时，只有确认父类确有同名同描述符方法才允许重定向。
+     */
+    private static boolean hostDeclaresMethod(String owner, String name, String descriptor) {
+        String current = owner;
+        Set<String> visited = new HashSet<>();
+        for (int depth = 0; current != null && !current.isEmpty() && visited.add(current) && depth < 8; depth++) {
+            try (InputStream in = classResource(current + ".class")) {
+                if (in == null) {
+                    return false;
+                }
+                ClassReader reader = new ClassReader(in.readAllBytes());
+                final String[] superName = new String[1];
+                final boolean[] found = {false};
+                reader.accept(new org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
+                    @Override
+                    public void visit(int version, int access, String name, String signature,
+                                      String superClass, String[] interfaces) {
+                        superName[0] = superClass;
+                    }
+
+                    @Override
+                    public org.objectweb.asm.MethodVisitor visitMethod(
+                            int access, String methodName, String methodDescriptor,
+                            String signature, String[] exceptions) {
+                        if (methodName.equals(name) && methodDescriptor.equals(descriptor)) {
+                            found[0] = true;
+                        }
+                        return null;
+                    }
+                }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+                if (found[0]) {
+                    return true;
+                }
+                current = superName[0];
+            } catch (IOException | RuntimeException error) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static InputStream classResource(String resource) {
+        ClassLoader loader = DexRepair.class.getClassLoader();
+        InputStream in = loader == null ? null : loader.getResourceAsStream(resource);
+        return in != null ? in : ClassLoader.getSystemResourceAsStream(resource);
     }
 
     /** {@code sub} 是否是 {@code sup} 的子类（按 dex 的 super 链判断，不看接口）。 */

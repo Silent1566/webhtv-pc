@@ -11,6 +11,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
+import java.util.zip.ZipFile;
+
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
 
 /**
  * 站源入口加载（`tvbox-java-v1`，§9.7、§9.9）。
@@ -63,6 +73,7 @@ public final class EntryLoader {
 
     public static Loaded load(Path entry, String classNameHint, Map<String, Object> manifest)
             throws Exception {
+        AndroidJcaCompat.install();
         if (!Files.exists(entry)) {
             throw new IllegalArgumentException("站源入口不存在：" + entry);
         }
@@ -103,7 +114,7 @@ public final class EntryLoader {
         }
 
         String className = resolveClassName(entry, classNameHint, manifest);
-        URLClassLoader loader = new URLClassLoader(
+        URLClassLoader loader = new SourceProxyClassLoader(
                 classpath.stream().map(EntryLoader::toUrl).toArray(URL[]::new),
                 EntryLoader.class.getClassLoader());
         Class<?> type;
@@ -140,10 +151,17 @@ public final class EntryLoader {
                 // `DexNative.getSpider`。宿主 Context 必须在 newInstance **之前**交进去，
                 // 否则那一刻注入拿到的是 null，载荷的 `InitOrigin.context()` 仍然是 null，
                 // playerContent 里取 SharedPreferences 直接 NPE（实测 wex 系：首页能出、播放必失败）。
-                android.content.Context hostContext = newHostContext(siteDir);
-                com.github.catvod.spider.DexNative.setHostContext(hostContext);
+                android.content.WebhtvContext hostContext = newHostContext(siteDir);
+                // 普通站包（sun.json 等）的 Init.init(Context) 会把实参 checkcast 成 Application；
+                // 传包好 WebhtvContext 的 Application，同时满足 Init.context() 与存储访问。
+                android.app.Application appContext = new android.app.Application(hostContext);
+                com.github.catvod.spider.DexNative.setHostContext(appContext);
+                com.github.catvod.spider.NativeAmns.setHostContext(appContext);
+                if (!isShadowedShellEntry(classpath)) {
+                    invokeSiteInit(loader, appContext);
+                }
                 Object instance = type.getDeclaredConstructor().newInstance();
-                spider = new CatVodSpiderAdapter(instance, hostContext);
+                spider = new CatVodSpiderAdapter(instance, appContext);
             } catch (NoClassDefFoundError error) {
                 throw new IllegalArgumentException(
                         CatVodSpiderAdapter.unsupportedAndroidMessage(error), error);
@@ -161,6 +179,82 @@ public final class EntryLoader {
         }
         spider.manifest = manifest == null ? new LinkedHashMap<>() : manifest;
         return new Loaded(spider, className, origin);
+    }
+
+    private static final class SourceProxyClassLoader extends URLClassLoader {
+        private static final String SOURCE_PROXY = "com.github.catvod.spider.Proxy";
+
+        SourceProxyClassLoader(URL[] urls, ClassLoader parent) {
+            super(urls, parent);
+        }
+
+        @Override
+        protected Class<?> findClass(String name) throws ClassNotFoundException {
+            if (!SOURCE_PROXY.equals(name)
+                    || findResource("com/github/catvod/spider/ProxyOrigin.class") != null) {
+                return super.findClass(name);
+            }
+            URL resource = findResource("com/github/catvod/spider/Proxy.class");
+            if (resource == null) return super.findClass(name);
+            try (var input = resource.openStream()) {
+                byte[] original = input.readNBytes(1_048_577);
+                if (original.length > 1_048_576) throw new IOException("全局代理类超过 1 MiB");
+                byte[] bridged = bridgeProxyAccessors(original);
+                if (bridged == null) return super.findClass(name);
+                return defineClass(name, bridged, 0, bridged.length);
+            } catch (IOException error) {
+                throw new ClassNotFoundException("读取全局代理类失败：" + name, error);
+            }
+        }
+    }
+
+    /** 仅桥接普通 CatVod 全局路由的地址 ABI，保留源 proxy(Map) 的分发字节码。 */
+    private static byte[] bridgeProxyAccessors(byte[] original) {
+        ClassNode node = new ClassNode();
+        new ClassReader(original).accept(node, 0);
+        if (!"com/github/catvod/spider/Proxy".equals(node.name)
+                || !"com/github/catvod/crawler/Spider".equals(node.superName)) return null;
+        MethodNode router = null, port = null, url = null;
+        int required = Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC;
+        for (MethodNode method : node.methods) {
+            if ((method.access & required) != required
+                    || (method.access & (Opcodes.ACC_NATIVE | Opcodes.ACC_ABSTRACT)) != 0) continue;
+            if (method.name.equals("proxy") && method.desc.equals("(Ljava/util/Map;)[Ljava/lang/Object;")) router = method;
+            if (method.name.equals("getPort") && method.desc.equals("()I")) port = method;
+            if (method.name.equals("getUrl") && method.desc.equals("()Ljava/lang/String;")) url = method;
+        }
+        if (router == null || port == null || url == null) return null;
+        boolean loopback = false, proxyPath = false;
+        for (var instruction : url.instructions) {
+            if (instruction instanceof LdcInsnNode constant) {
+                loopback |= "http://127.0.0.1:".equals(constant.cst);
+                proxyPath |= "/proxy".equals(constant.cst);
+            }
+        }
+        if (!loopback || !proxyPath) return null;
+        for (var instruction : router.instructions) {
+            if (instruction instanceof MethodInsnNode call
+                    && (call.owner.equals("com/github/catvod/spider/DexNative")
+                    || call.owner.equals("com/github/catvod/spider/ProxyOrigin"))) return null;
+        }
+        replaceProxyAccessor(port, Opcodes.IRETURN);
+        replaceProxyAccessor(url, Opcodes.ARETURN);
+        ClassWriter writer = new ClassWriter(0);
+        node.accept(writer);
+        return writer.toByteArray();
+    }
+
+    private static void replaceProxyAccessor(MethodNode method, int returnOpcode) {
+        method.instructions.clear();
+        method.tryCatchBlocks.clear();
+        method.localVariables = null;
+        method.visibleLocalVariableAnnotations = null;
+        method.invisibleLocalVariableAnnotations = null;
+        method.instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC,
+                "com/github/catvod/Proxy", method.name, method.desc, false));
+        method.instructions.add(new InsnNode(returnOpcode));
+        method.maxStack = 1;
+        method.maxLocals = 0;
     }
 
     private static URL toUrl(Path path) {
@@ -214,10 +308,60 @@ public final class EntryLoader {
     }
 
     /** 站点目录下的宿主 Context：SharedPreferences 落在这一个站点自己的子目录里。 */
-    private static android.content.Context newHostContext(Path siteDir) throws IOException {
+    private static android.content.WebhtvContext newHostContext(Path siteDir) throws IOException {
         Path dir = (siteDir == null ? Path.of(".") : siteDir).resolve(".webhtv-context");
         Files.createDirectories(dir);
         return new android.content.WebhtvContext(dir.toFile());
+    }
+
+    /**
+     * 壳 jar（aowu-shinidie / wex-shinidie）由 host.jar 的同名影子类接管 native 入口；
+     * 壳自己的 Init.init(Context) 在桌面端会触发 native 库加载或远程壳下载，必须跳过。
+     */
+    private static boolean isShadowedShellEntry(List<Path> classpath) {
+        for (Path path : classpath) {
+            if (path == null) continue;
+            if (Files.isDirectory(path)) {
+                if (Files.isRegularFile(path.resolve("com/github/catvod/spider/NativeAmns.class"))
+                        || Files.isRegularFile(path.resolve("com/github/catvod/spider/BaseSpiderGuard.class"))
+                        || Files.isRegularFile(path.resolve("com/github/catvod/spider/DexNative.class"))) {
+                    return true;
+                }
+                continue;
+            }
+            if (!Files.isRegularFile(path)) continue;
+            try (ZipFile zip = new ZipFile(path.toFile())) {
+                if (zip.getEntry("com/github/catvod/spider/NativeAmns.class") != null
+                        || zip.getEntry("com/github/catvod/spider/BaseSpiderGuard.class") != null
+                        || zip.getEntry("com/github/catvod/spider/DexNative.class") != null) {
+                    return true;
+                }
+            } catch (IOException ignored) {
+                // 非 zip 入口跳过
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 普通 CatVod 站包加载时先调一次 com.github.catvod.spider.Init.init(Context)（对齐安卓 JarLoader）。
+     * 失败只记录日志、不阻断加载：多站源的 Init.context() 只需上下文写入成功，后续能力可自行降级。
+     */
+    private static void invokeSiteInit(ClassLoader loader, android.content.Context context) {
+        try {
+            Class<?> init = Class.forName("com.github.catvod.spider.Init", false, loader);
+            java.lang.reflect.Method method = init.getMethod("init", android.content.Context.class);
+            method.invoke(null, context);
+            Ipc.log("已调用站源 Init.init(Context)");
+        } catch (ClassNotFoundException | NoSuchMethodException absent) {
+            // 普通桌面站源没有该钩子
+        } catch (Throwable error) {
+            Throwable cause = error instanceof java.lang.reflect.InvocationTargetException target
+                            && target.getTargetException() != null
+                    ? target.getTargetException()
+                    : error;
+            Ipc.log("站源 Init.init(Context) 失败（继续加载）：" + cause);
+        }
     }
 
     private static List<Path> collectSources(Path root) throws IOException {

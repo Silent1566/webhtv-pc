@@ -18,6 +18,7 @@ public final class ProxyHttpContractTest {
     static final AtomicInteger closed = new AtomicInteger();
     static final AtomicInteger opened = new AtomicInteger();
     static int assertions;
+    static final Path FIXTURES=Path.of(System.getProperty("java.io.tmpdir"),"proxy-danmaku-review","fixtures");
     static volatile CountDownLatch playEntered;
     static volatile CountDownLatch playRelease;
     static void check(boolean value, String reason) {
@@ -332,7 +333,7 @@ public final class ProxyHttpContractTest {
         } finally { ((AutoCloseable) server).close(); }
     }
     static void shellRouterContract() throws Exception {
-        Path root=Path.of(".probe/proxy-bridge/jvm/generated-shell").toAbsolutePath();Files.createDirectories(root);
+        Path root=FIXTURES.resolve("generated-shell");Files.createDirectories(root);
         Path router=root.resolve("ProxyOrigin.java"),target=root.resolve("PayloadFixture.java"),shell=root.resolve("Proxy.java"),nativeInit=root.resolve("InitOrigin.java");
         Files.writeString(router,"package com.github.catvod.spider; public class ProxyOrigin { public static int attached; public static void init(){if(com.github.catvod.Proxy.getPort()<=0)throw new AssertionError(\"scan fallback\");attached++;} public static Object[] proxy(java.util.Map<String,String> p){return new Object[]{200,\"text/plain\",new java.io.ByteArrayInputStream(\"payload-router\".getBytes())};} }");
         Files.writeString(target,"package com.github.catvod.spider; public class PayloadFixture extends com.github.catvod.crawler.Spider { public static Object[] proxy(java.util.Map<String,String> p){throw new AssertionError(\"direct payload fallback\");} }");
@@ -406,7 +407,7 @@ public final class ProxyHttpContractTest {
     }
 
     static void routerContract() throws Exception {
-        Path root=Path.of(".probe/proxy-bridge/jvm/generated").toAbsolutePath();Files.createDirectories(root);
+        Path root=FIXTURES.resolve("generated");Files.createDirectories(root);
         Path router=root.resolve("ProxyOrigin.java");Path target=root.resolve("FixtureCat.java");
         Files.writeString(router,"package com.github.catvod.spider; public class ProxyOrigin { public static int attached; public static void init(){ if(com.github.catvod.Proxy.getPort()<=0)throw new AssertionError(\"port\"); attached++; } public static Object[] proxy(java.util.Map<String,String> p){if(p.containsKey(\"throw\"))throw new IllegalStateException(\"router-failed\");return new Object[]{200,\"text/plain\",new java.io.ByteArrayInputStream(\"router\".getBytes())};}} ");
         Files.writeString(target,"package fixture; public class FixtureCat extends com.github.catvod.crawler.Spider { public static int fallbackCalls; public static Object[] proxy(java.util.Map<String,String> p){fallbackCalls++;throw new AssertionError(\"wrong direct fallback\");} public String playerContent(String f,String id,java.util.List<String> v){return \"{\\\"url\\\":\\\"\"+com.github.catvod.Proxy.getUrl(false)+\"\\\"}\";} }");
@@ -424,12 +425,67 @@ public final class ProxyHttpContractTest {
             }
         }
     }
+    static void globalProxyContract() throws Exception {
+        Path root=FIXTURES.resolve("global"),sources=root.resolve("source"),classes=root.resolve("classes");
+        Files.createDirectories(sources);Files.createDirectories(classes);
+        Path router=sources.resolve("Proxy.java"),target=sources.resolve("GlobalCat.java");
+        Files.writeString(router, """
+package com.github.catvod.spider;
+public class Proxy extends com.github.catvod.crawler.Spider {
+    private static int port=-1;
+    public static int getPort(){throw new AssertionError("legacy port scan executed");}
+    public static String getUrl(){return new StringBuilder("http://127.0.0.1:").append(port).append("/proxy").toString();}
+    public static Object[] proxy(java.util.Map<String,String> p){
+        String body=p.get("do")+"|"+p.get("vodName")+"|"+p.get("vodIndex");
+        return new Object[]{200,"text/plain",new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8))};
+    }
+}
+""");
+        Files.writeString(target, """
+package fixture;
+public class GlobalCat extends com.github.catvod.crawler.Spider {
+    public String playerContent(String flag,String id,java.util.List<String> vipFlags){
+        if(com.github.catvod.spider.Proxy.getPort()<=0)throw new AssertionError("unbound source port");
+        return webhtv.spider.Json.write(java.util.Map.of(
+                "url","https://cdn.example.invalid/video.m3u8",
+                "danmaku",com.github.catvod.spider.Proxy.getUrl()+"?do=appdanmu&vodName=逐玉&vodIndex=1"));
+    }
+}
+""");
+        check(ToolProvider.getSystemJavaCompiler().run(null,null,null,"-encoding","UTF-8","-classpath",System.getProperty("java.class.path"),"-d",classes.toString(),router.toString(),target.toString())==0,"compile global proxy fixture");
+        EntryLoader.Loaded loaded=EntryLoader.load(classes,"fixture.GlobalCat",Map.of());
+        try(Client client=new Client(loaded.spider,true,true)){
+            Map<String,Object> init=client.init();
+            check(init.containsKey("extensions"),"global source proxy negotiated");
+            String entry=String.valueOf(client.control("session.open","global",TOKEN).get("entryUrl"));
+            String expected=entry+"?do=appdanmu&vodName=逐玉&vodIndex=1";
+            Map<String,Object> play=client.call("play",Map.of("id","global"));
+            check(play.get("danmaku").equals(expected),"source danmaku URL is session scoped");
+            check(play.get("url").equals("https://cdn.example.invalid/video.m3u8"),"external media URL unchanged");
+            String query="?do=appdanmu&vodName="+URLEncoder.encode("逐玉",StandardCharsets.UTF_8)+"&vodIndex=1";
+            check(body(request(entry+query,"GET",null,null)).equals("appdanmu|逐玉|1"),"global router receives decoded danmaku params");
+            status(entry.replace(TOKEN,TOKEN.substring(1)+"x"),403);
+            status(entry.replace("/s/"+TOKEN+"/proxy","/proxy")+query,403);
+            String next=String.valueOf(client.control("session.open","replacement",TOKEN+"new").get("entryUrl"));
+            check(client.call("play",Map.of("id","global")).get("danmaku").equals(next+"?do=appdanmu&vodName=逐玉&vodIndex=1"),"source URL follows active token without caching");
+            status(entry+query,403);
+            client.control("session.close","replacement",null);
+            status(next+query,403);
+        }
+        try(Client denied=new Client(EntryLoader.load(classes,"fixture.GlobalCat",Map.of()).spider,false,true)){
+            check(!denied.init().containsKey("extensions"),"global router permission denial preserved");
+        }
+        try(Client denied=new Client(EntryLoader.load(classes,"fixture.GlobalCat",Map.of()).spider,true,false)){
+            check(!denied.init().containsKey("extensions"),"global router capability denial preserved");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Thread watchdog=new Thread(()->{try{Thread.sleep(45000);System.err.println("FAIL native fixture exceeded45s");System.exit(9);}catch(InterruptedException done){}},"fixture-deadline");watchdog.setDaemon(true);watchdog.start();
         instanceProxyContract();
         staticProxyContract();
 
-        mainContract();planeConcurrencyContract();stalledConsumerContract();initializationFailureContract();expiryContract();routerContract();logContract();shellRouterContract();
+        mainContract();planeConcurrencyContract();stalledConsumerContract();initializationFailureContract();expiryContract();routerContract();globalProxyContract();logContract();shellRouterContract();
         check(closed.get()==opened.get(),"all acquired source streams closed");
         watchdog.interrupt();
         System.out.println("PASS ProxyHttpContractTest assertions="+assertions+" streamed=73400320 bytes IPC=small closed="+closed.get());

@@ -1,5 +1,7 @@
 package webhtv.spider;
 
+import com.github.catvod.crawler.SpiderDebug;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -76,6 +78,7 @@ public final class CatVodSpiderAdapter extends Spider {
             return;
         }
         String text = extend == null ? "" : extend;
+        SpiderDebug.beginInit();
         try {
             Method twoArg = findOptional("init", android.content.Context.class, String.class);
             if (twoArg != null) {
@@ -98,6 +101,10 @@ public final class CatVodSpiderAdapter extends Spider {
             if (mapped instanceof UnsupportedOperationException unsupported) {
                 throw unsupported;
             }
+            String abi = SpiderDebug.initAbi();
+            if (abi != null && !abi.isEmpty() && mapped instanceof IllegalStateException) {
+                throw new UnsupportedOperationException(abiMessage(abi), mapped);
+            }
             throw new IllegalStateException(
                     "CatVod init 失败：" + targetClassName + "：" + mapped.getMessage(),
                     mapped);
@@ -105,6 +112,8 @@ public final class CatVodSpiderAdapter extends Spider {
             throw new IllegalStateException(
                     "CatVod init 失败：" + targetClassName + "：找不到可用的 init(Context[, String])",
                     error);
+        } finally {
+            SpiderDebug.endInit();
         }
     }
 
@@ -395,7 +404,15 @@ public final class CatVodSpiderAdapter extends Spider {
     }
 
     /** 加载与调用共用诊断；链接错误不等同于缺失 Android 类。 */
+    private static String abiMessage(String abi) {
+        return "站源原生库与桌面 JVM 架构不兼容（" + abi + "）。可在配置页选择兼容的安卓设备运行。";
+    }
+
     static String unsupportedAndroidMessage(Throwable error) {
+        if (error instanceof UnsatisfiedLinkError) {
+            String abi = SpiderDebug.incompatibleAbi(error.getMessage());
+            if (abi != null) return abiMessage(abi);
+        }
         String missing = missingClass(error);
         String detail = error.getClass().getName();
         if (error.getMessage() != null && !error.getMessage().isBlank()) {
