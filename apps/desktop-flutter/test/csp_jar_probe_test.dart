@@ -35,12 +35,13 @@ import 'package:webhtv_pc/services/spider_registry.dart';
 import 'package:webhtv_pc/services/spider_router.dart';
 
 /// 当前修复口径的产物记录样本：presence 判定要求版本/类数/两个 SHA 都在。
-Map<String, Object?> dexRecord({int? version, int classCount = 1227}) => <String, Object?>{
-  'sourceSha256': 'fake-sha256',
-  'bundleSha256': 'fake-sha256',
-  'classCount': classCount,
-  'repairVersion': version ?? DexTranslate.repairVersion,
-};
+Map<String, Object?> dexRecord({int? version, int classCount = 1227}) =>
+    <String, Object?>{
+      'sourceSha256': 'fake-sha256',
+      'bundleSha256': 'fake-sha256',
+      'classCount': classCount,
+      'repairVersion': version ?? DexTranslate.repairVersion,
+    };
 void main() {
   late Directory tempRoot;
   late LogService log;
@@ -194,9 +195,7 @@ void main() {
     required String outJar,
   })
   fakeUnpack({
-    List<String> classes = const [
-      'com/github/catvod/spider/NewDouBan.class',
-    ],
+    List<String> classes = const ['com/github/catvod/spider/NewDouBan.class'],
     bool ok = true,
     String stage = '',
     String message = '',
@@ -594,6 +593,37 @@ void main() {
     final record = JarIntake.probeRecord(binding().directoryFor('csp_PianDan'));
     expect(record!['verdict'], JarVerdict.translatableDex.name);
     expect(record['installed'], isTrue);
+    final manifest = jsonDecode(
+      File(p.join(binding().directoryFor('csp_PianDan'), 'manifest.json'))
+          .readAsStringSync(),
+    ) as Map;
+    expect(manifest['capabilities'], contains('proxy'));
+    expect((manifest['permissions'] as Map)['localProxy'], isTrue);
+  });
+
+  test('ordinary generated launch manifests authorize proxy but authored denials remain intact', () {
+    final directory = Directory(p.join(tempRoot.path, 'ordinary'))
+      ..createSync();
+    File(p.join(directory.path, 'index.jar')).writeAsBytesSync([0x50, 0x4b]);
+    final file = File(p.join(directory.path, 'manifest.json'));
+    JarIntake.ensureLaunchManifest(
+      targetDir: directory.path,
+      siteKey: 'csp_AppRJ',
+    );
+    final generated = jsonDecode(file.readAsStringSync()) as Map;
+    expect(generated['capabilities'], contains('proxy'));
+    expect((generated['permissions'] as Map)['localProxy'], isTrue);
+    final denied = jsonEncode({
+      ...generated,
+      'capabilities': ['home', 'category', 'detail', 'search', 'play'],
+      'permissions': {'localProxy': false},
+    });
+    file.writeAsStringSync(denied);
+    JarIntake.ensureLaunchManifest(
+      targetDir: directory.path,
+      siteKey: 'csp_AppRJ',
+    );
+    expect(file.readAsStringSync(), denied);
   });
 
   test('预转译失败不回滚落盘，只记一条 warning', () async {
@@ -971,15 +1001,9 @@ void main() {
       );
 
       expect(downloads, hasLength(1), reason: '旧口径结论不得阻止重新取回');
-      expect(
-        report.installed,
-        1,
-        reason: '按新口径含 dex 且无原生库的入口应落盘并预转译',
-      );
+      expect(report.installed, 1, reason: '按新口径含 dex 且无原生库的入口应落盘并预转译');
       expect(binding().entryFor('csp_Demo'), isNotNull);
-      final record = JarIntake.probeRecord(
-        binding().directoryFor('csp_Demo'),
-      );
+      final record = JarIntake.probeRecord(binding().directoryFor('csp_Demo'));
       expect(record?['semanticsVersion'], CspJarProbe.probeSemanticsVersion);
     });
 
@@ -993,9 +1017,7 @@ void main() {
         configOf([cspSite('csp_Demo', jar: 'https://example.test/demo.jar')]),
       );
 
-      final record = JarIntake.probeRecord(
-        binding().directoryFor('csp_Demo'),
-      );
+      final record = JarIntake.probeRecord(binding().directoryFor('csp_Demo'));
       expect(record?['semanticsVersion'], CspJarProbe.probeSemanticsVersion);
       expect(record?['verdict'], JarVerdict.nativeLibrary.name);
     });
@@ -1025,7 +1047,10 @@ void main() {
       final record = JarIntake.probeRecord(dir);
       expect(record?['outcome'], CspProbeOutcome.needsShellRuntime.name);
       expect(record?['verdict'], JarVerdict.shellGuard.name);
-      expect('${record?['summary']}', contains(CspJarProbe.shellRuntimeSizeLabel));
+      expect(
+        '${record?['summary']}',
+        contains(CspJarProbe.shellRuntimeSizeLabel),
+      );
       expect(
         File(p.join(tempRoot.path, 'spiders', 'probe-cache', 'shell'))
             .existsSync(),
@@ -1111,9 +1136,9 @@ void main() {
       expect(intake?['verdict'], JarVerdict.translatableDex.name);
       expect(intake?['shellEntry'], isTrue, reason: 'intake 记录要对齐真实装配');
       expect(intake?['payloadSha256'], 'payload-sha256');
-      final manifest =
-          jsonDecode(File(p.join(dir, 'manifest.json')).readAsStringSync())
-              as Map<String, Object?>;
+      final manifest = jsonDecode(
+        File(p.join(dir, 'manifest.json')).readAsStringSync(),
+      ) as Map<String, Object?>;
       expect(
         (manifest['config'] as Map<String, Object?>)['className'],
         'com.github.catvod.spider.NewDouBanGuard',
@@ -1144,16 +1169,20 @@ void main() {
         return <String, Object?>{'ok': true, 'bundle': 'classes.jar'};
       }
 
-      final report = await probeWith(
-        MockClient((request) async => http.Response.bytes(bytes, 200)),
-        shellRuntimeInstalled: () => true,
-        shellUnpack: fakeUnpack(),
-        dexTranslate: translate,
-      ).materialize(
-        configOf([
-          cspSite('csp_NewDouBanGuard', jar: 'https://example.test/shell.jar'),
-        ]),
-      );
+      final report =
+          await probeWith(
+            MockClient((request) async => http.Response.bytes(bytes, 200)),
+            shellRuntimeInstalled: () => true,
+            shellUnpack: fakeUnpack(),
+            dexTranslate: translate,
+          ).materialize(
+            configOf([
+              cspSite(
+                'csp_NewDouBanGuard',
+                jar: 'https://example.test/shell.jar',
+              ),
+            ]),
+          );
 
       expect(report.unpacked, 1);
       final dir = binding().directoryFor('csp_NewDouBanGuard');
@@ -1180,18 +1209,23 @@ void main() {
 
     test('预转译抛错不影响装配：装配照旧成功，probe.json 记 installed/unpacked', () async {
       final bytes = await shellJar();
-      final report = await probeWith(
-        MockClient((request) async => http.Response.bytes(bytes, 200)),
-        shellRuntimeInstalled: () => true,
-        shellUnpack: fakeUnpack(),
-        dexTranslate: ({required String siteDir, required String archive}) async {
-          throw StateError('dex2jar 挂了');
-        },
-      ).materialize(
-        configOf([
-          cspSite('csp_NewDouBanGuard', jar: 'https://example.test/shell.jar'),
-        ]),
-      );
+      final report =
+          await probeWith(
+            MockClient((request) async => http.Response.bytes(bytes, 200)),
+            shellRuntimeInstalled: () => true,
+            shellUnpack: fakeUnpack(),
+            dexTranslate:
+                ({required String siteDir, required String archive}) async {
+                  throw StateError('dex2jar 挂了');
+                },
+          ).materialize(
+            configOf([
+              cspSite(
+                'csp_NewDouBanGuard',
+                jar: 'https://example.test/shell.jar',
+              ),
+            ]),
+          );
 
       // 预转译只是「把 5-9 s 挪到导入期」，运行期 DexNative 还有自译兜底：
       // 因此它失败只能记 warning，绝不能把装配一起判死。
@@ -1214,18 +1248,25 @@ void main() {
       );
       await prior.create(recursive: true);
       await prior.writeAsBytes(const [1, 2, 3], flush: true);
-      await File(p.join(dir, CspJarProbe.payloadDexDirName, 'dexBundles', 'intake-dex.json'))
-          .writeAsString(jsonEncode(dexRecord()), flush: true);
+      await File(
+        p.join(
+          dir,
+          CspJarProbe.payloadDexDirName,
+          'dexBundles',
+          'intake-dex.json',
+        ),
+      ).writeAsString(jsonEncode(dexRecord()), flush: true);
 
       final bytes = await shellJar();
-      final report = await probeWith(
-        MockClient((request) async => http.Response.bytes(bytes, 200)),
-        shellRuntimeInstalled: () => true,
-        shellUnpack: fakeUnpack(),
-        dexTranslate: fakeDexWriting(),
-      ).materialize(
-        configOf([cspSite(siteKey, jar: 'https://example.test/shell.jar')]),
-      );
+      final report =
+          await probeWith(
+            MockClient((request) async => http.Response.bytes(bytes, 200)),
+            shellRuntimeInstalled: () => true,
+            shellUnpack: fakeUnpack(),
+            dexTranslate: fakeDexWriting(),
+          ).materialize(
+            configOf([cspSite(siteKey, jar: 'https://example.test/shell.jar')]),
+          );
 
       expect(report.unpacked, 1);
       expect(
@@ -1249,18 +1290,25 @@ void main() {
       );
       await bundle.create(recursive: true);
       await bundle.writeAsBytes(const [1, 2, 3], flush: true);
-      await File(p.join(dir, CspJarProbe.payloadDexDirName, 'dexBundles', 'intake-dex.json'))
-          .writeAsString(jsonEncode(dexRecord(version: 3)), flush: true);
+      await File(
+        p.join(
+          dir,
+          CspJarProbe.payloadDexDirName,
+          'dexBundles',
+          'intake-dex.json',
+        ),
+      ).writeAsString(jsonEncode(dexRecord(version: 3)), flush: true);
 
       final bytes = await shellJar();
-      final report = await probeWith(
-        MockClient((request) async => http.Response.bytes(bytes, 200)),
-        shellRuntimeInstalled: () => true,
-        shellUnpack: fakeUnpack(),
-        dexTranslate: fakeDexWriting(),
-      ).materialize(
-        configOf([cspSite(siteKey, jar: 'https://example.test/shell.jar')]),
-      );
+      final report =
+          await probeWith(
+            MockClient((request) async => http.Response.bytes(bytes, 200)),
+            shellRuntimeInstalled: () => true,
+            shellUnpack: fakeUnpack(),
+            dexTranslate: fakeDexWriting(),
+          ).materialize(
+            configOf([cspSite(siteKey, jar: 'https://example.test/shell.jar')]),
+          );
 
       expect(
         translated.where((archive) => archive.endsWith('payload.jar')),
@@ -1367,18 +1415,22 @@ void main() {
 
       // 装上运行时后：同一份配置必须重新取回并真的解包，而不是被旧结论挡掉。
       final downloads = <String>[];
-      final report = await probeWith(
-        MockClient((request) async {
-          downloads.add(request.url.toString());
-          return http.Response.bytes(bytes, 200);
-        }),
-        shellRuntimeInstalled: () => true,
-        shellUnpack: fakeUnpack(),
-      ).materialize(
-        configOf([
-          cspSite('csp_NewDouBanGuard', jar: 'https://example.test/shell.jar'),
-        ]),
-      );
+      final report =
+          await probeWith(
+            MockClient((request) async {
+              downloads.add(request.url.toString());
+              return http.Response.bytes(bytes, 200);
+            }),
+            shellRuntimeInstalled: () => true,
+            shellUnpack: fakeUnpack(),
+          ).materialize(
+            configOf([
+              cspSite(
+                'csp_NewDouBanGuard',
+                jar: 'https://example.test/shell.jar',
+              ),
+            ]),
+          );
 
       expect(downloads, hasLength(1), reason: '旧结论不得阻止重试');
       expect(report.unpacked, 1);
@@ -1412,7 +1464,8 @@ void main() {
       final dir = binding().directoryFor(siteKey);
       await Directory(dir).create(recursive: true);
       // 模拟 4 口径留下的目录：index.jar 是 payload（壳类不在里面），probe.json 是旧版本。
-      await File(p.join(dir, 'index.jar')).writeAsBytes(const [1, 2, 3], flush: true);
+      await File(p.join(dir, 'index.jar'))
+          .writeAsBytes(const [1, 2, 3], flush: true);
       await JarIntake.writeProbe(dir, {
         'siteKey': siteKey,
         'sourceUrl': url,
@@ -1432,11 +1485,7 @@ void main() {
         shellUnpack: fakeUnpack(),
       ).materialize(configOf([cspSite(siteKey, jar: url)]));
 
-      expect(
-        report.unpacked,
-        1,
-        reason: '旧装配不是「已装好」：必须重装成壳入口，否则站点永远 code=3',
-      );
+      expect(report.unpacked, 1, reason: '旧装配不是「已装好」：必须重装成壳入口，否则站点永远 code=3');
       expect(
         await File(p.join(dir, 'index.jar')).readAsBytes(),
         bytes,
@@ -1445,7 +1494,7 @@ void main() {
       expect(File(p.join(dir, 'payload.jar')).existsSync(), isTrue);
       expect(
         (jsonDecode(File(p.join(dir, 'manifest.json')).readAsStringSync())
-                as Map<String, Object?>)['config'],
+            as Map<String, Object?>)['config'],
         {'className': 'com.github.catvod.spider.NewDouBanGuard'},
       );
     });
@@ -1468,23 +1517,23 @@ void main() {
     }
 
     /// 按 URL 返回不同字节：多选测试需要「不同的壳 jar 内容」。
-    MockClient jarsClient(Map<String, Uint8List> byUrl, {List<String>? calls}) =>
-        MockClient((request) async {
-          final url = request.url.toString();
-          calls?.add(url);
-          final bytes = byUrl[url];
-          if (bytes == null) return http.Response('missing', 404);
-          return http.Response.bytes(bytes, 200);
-        });
+    MockClient jarsClient(
+      Map<String, Uint8List> byUrl, {
+      List<String>? calls,
+    }) => MockClient((request) async {
+      final url = request.url.toString();
+      calls?.add(url);
+      final bytes = byUrl[url];
+      if (bytes == null) return http.Response('missing', 404);
+      return http.Response.bytes(bytes, 200);
+    });
 
-    Future<void> writePayload(String outJar, List<String> classes) => _writeZip(
-      File(outJar),
-      {
-        'classes.dex': const [0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35],
-        'assets/libwex.so': const [0x7f, 0x45, 0x4c, 0x46],
-        for (final name in classes) name: const [0xca, 0xfe],
-      },
-    );
+    Future<void> writePayload(String outJar, List<String> classes) =>
+        _writeZip(File(outJar), {
+          'classes.dex': const [0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35],
+          'assets/libwex.so': const [0x7f, 0x45, 0x4c, 0x46],
+          for (final name in classes) name: const [0xca, 0xfe],
+        });
 
     test('同一 jar 多站点聚合成一条 target（siteKeys 去重、排序稳定）', () async {
       final shellBytes = await shellJar();
@@ -1552,9 +1601,8 @@ void main() {
       expect(binding().entryFor('csp_Alpha'), isNull);
       expect(binding().entryFor('csp_Beta'), isNull);
       expect(
-        Directory(
-          p.join(tempRoot.path, 'spiders', 'probe-cache', 'shell'),
-        ).existsSync(),
+        Directory(p.join(tempRoot.path, 'spiders', 'probe-cache', 'shell'))
+            .existsSync(),
         isFalse,
         reason: '没解包就不该创建 payload 缓存目录',
       );
@@ -1581,29 +1629,30 @@ void main() {
       final probe = probeWith(
         jarsClient(byUrl),
         shellRuntimeInstalled: () => true,
-        shellUnpack: ({required String shellJar, required String outJar}) async {
-          final size = File(shellJar).lengthSync();
-          unpackedSizes.add(size);
-          if (size == bytesB.length) {
-            return <String, Object?>{
-              'ok': false,
-              'stage': 'native-注册',
-              'message': '假的失败',
-            };
-          }
-          await writePayload(outJar, const [
-            'com/github/catvod/spider/Alpha.class',
-            'com/github/catvod/spider/Beta.class',
-          ]);
-          return <String, Object?>{
-            'ok': true,
-            'payload': outJar,
-            'sha256': 'payload-sha',
-            'bytes': 512,
-            'recipe': 'wex-guard',
-            'asset': 'assets/wexshinidie.guard',
-          };
-        },
+        shellUnpack:
+            ({required String shellJar, required String outJar}) async {
+              final size = File(shellJar).lengthSync();
+              unpackedSizes.add(size);
+              if (size == bytesB.length) {
+                return <String, Object?>{
+                  'ok': false,
+                  'stage': 'native-注册',
+                  'message': '假的失败',
+                };
+              }
+              await writePayload(outJar, const [
+                'com/github/catvod/spider/Alpha.class',
+                'com/github/catvod/spider/Beta.class',
+              ]);
+              return <String, Object?>{
+                'ok': true,
+                'payload': outJar,
+                'sha256': 'payload-sha',
+                'bytes': 512,
+                'recipe': 'wex-guard',
+                'asset': 'assets/wexshinidie.guard',
+              };
+            },
       );
 
       final report = await probe.unpackSelected(
@@ -1670,20 +1719,21 @@ void main() {
       final probe = probeWith(
         jarsClient(byUrl),
         shellRuntimeInstalled: () => true,
-        shellUnpack: ({required String shellJar, required String outJar}) async {
-          // 解包是真耗时动作：这里睡一小会，才能验证「ETA 会算上未开始的 jar」。
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          await writePayload(outJar, const [
-            'com/github/catvod/spider/Alpha.class',
-            'com/github/catvod/spider/Beta.class',
-          ]);
-          return <String, Object?>{
-            'ok': true,
-            'payload': outJar,
-            'sha256': 'payload-sha',
-            'bytes': 512,
-          };
-        },
+        shellUnpack:
+            ({required String shellJar, required String outJar}) async {
+              // 解包是真耗时动作：这里睡一小会，才能验证「ETA 会算上未开始的 jar」。
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              await writePayload(outJar, const [
+                'com/github/catvod/spider/Alpha.class',
+                'com/github/catvod/spider/Beta.class',
+              ]);
+              return <String, Object?>{
+                'ok': true,
+                'payload': outJar,
+                'sha256': 'payload-sha',
+                'bytes': 512,
+              };
+            },
       );
 
       final report = await probe.unpackSelected(
@@ -1704,7 +1754,9 @@ void main() {
       expect(ticks.first.fraction, lessThan(0.1));
       for (final index in [0, 1]) {
         expect(
-          ticks.any((tick) => tick.jarIndex == index && tick.stage == 'shell-读取'),
+          ticks.any(
+            (tick) => tick.jarIndex == index && tick.stage == 'shell-读取',
+          ),
           isTrue,
           reason: '每个 jar 开始都要回调',
         );
@@ -1739,11 +1791,7 @@ void main() {
       final firstJarStore = ticks.firstWhere(
         (tick) => tick.jarIndex == 0 && tick.stage == 'payload-落盘',
       );
-      expect(
-        firstJarStore.eta,
-        isNotNull,
-        reason: '最后一个阶段也要给出 ETA',
-      );
+      expect(firstJarStore.eta, isNotNull, reason: '最后一个阶段也要给出 ETA');
       expect(
         firstJarStore.eta! > Duration.zero,
         isTrue,
@@ -1816,7 +1864,6 @@ void main() {
       expect(after.single.state, ShellTargetState.installed);
     });
   });
-
 }
 
 /// 写一个 stored（不压缩）zip：条目名与内容都可控，CRC 正确，可被 archive 解析。

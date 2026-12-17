@@ -5,7 +5,7 @@
 #
 # 设计原则：
 #   - **第三方依赖已入库、构建仍不需要联网**：dex 转译需要 dex2jar 2.4.28 闭包（13 个 jar）
-#     与 4 个站源常用库（gson / org.json / okhttp / okio），合计约 2.5 MiB、全部 Apache-2.0
+#     与 5 个站源常用库（gson / org.json / okhttp / okio / sqlite-jdbc），合计约 14.8 MiB、全部 Apache-2.0
 #     或 Public Domain（明细见 lib/THIRD-PARTY-NOTICES.md）。这些 jar 随仓库入库，构建只用
 #     JDK 自带的 javac/jar，不下载 Gradle/Maven 依赖（§20.5「不依赖开发机上的 PATH、HOME
 #     或预装 libmpv」）；
@@ -73,6 +73,8 @@ $Dependencies = [ordered]@{
     'json-20240303.jar' = 78332
     'okhttp-3.14.9.jar' = 430488
     'okio-1.17.6.jar'   = 92255
+    # aowu-shinidie 载荷的 SQLiteDatabase 桌面实现（JDBC）
+    'sqlite-jdbc-3.41.2.2.jar' = 12851127
 }
 
 # ---------------------------------------------------------------- JDK 17+
@@ -263,6 +265,10 @@ try {
         'android/content/Context.class',
         'android/content/WebhtvContext.class',
         'android/database/Cursor.class',
+        'android/database/sqlite/SQLiteDatabase.class',
+        'android/content/ContentValues.class',
+        'com/github/catvod/spider/MyCrypto.class',
+        'com/github/catvod/spider/NativeAmns.class',
         'android/text/TextUtils.class',
         'android/util/Base64.class',
         'android/util/Pair.class',

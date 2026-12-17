@@ -7,6 +7,9 @@ class PngWrappedTransportStreamProbe {
   static const _iend = [73, 69, 78, 68, 174, 66, 96, 130];
   final List<int> _prefix = [];
   int _chunk = 8;
+  bool _seenIhdr = false;
+  bool _seenIdat = false;
+  bool _chunksValid = true;
   int? _transportStart;
   int? offset;
   bool done = false;
@@ -29,6 +32,15 @@ class PngWrappedTransportStreamProbe {
           done = true;
         }
       }
+    } else if (length == _chunk + 1 &&
+        _seenIhdr &&
+        _seenIdat &&
+        _chunksValid &&
+        byte == 0x47 &&
+        _chunk + 377 <= prefixLimit) {
+      // 部分伪装 PNG 把 IEND 放在文件末尾，紧跟有效 IHDR+IDAT 后直接写 MPEG-TS；
+      // 16 KiB 上限内的合法 PNG chunk 长度首字节恒为 0，与 0x47 互斥。
+      _transportStart = _chunk;
     } else if (length >= _chunk + 8) {
       final size =
           (_prefix[_chunk] << 24) |
@@ -55,10 +67,57 @@ class PngWrappedTransportStreamProbe {
             _transportStart = end;
           }
         } else {
+          _recordChunk(_chunk, size, end);
           _chunk = end;
         }
       }
     }
     if (length >= prefixLimit) done = true;
+  }
+
+  void _recordChunk(int start, int size, int end) {
+    if (!_chunksValid) return;
+    for (var i = 4; i < 8; i++) {
+      final c = _prefix[start + i];
+      final asciiLetter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+      if (!asciiLetter) {
+        _chunksValid = false;
+        return;
+      }
+    }
+    final expected =
+        (_prefix[end - 4] << 24) |
+        (_prefix[end - 3] << 16) |
+        (_prefix[end - 2] << 8) |
+        _prefix[end - 1];
+    if (_crc32(_prefix, start + 4, end - 4) != expected) {
+      _chunksValid = false;
+      return;
+    }
+    if (start == 8 &&
+        size == 13 &&
+        _prefix[start + 4] == 73 &&
+        _prefix[start + 5] == 72 &&
+        _prefix[start + 6] == 68 &&
+        _prefix[start + 7] == 82) {
+      _seenIhdr = true;
+    } else if (_seenIhdr &&
+        _prefix[start + 4] == 73 &&
+        _prefix[start + 5] == 68 &&
+        _prefix[start + 6] == 65 &&
+        _prefix[start + 7] == 84) {
+      _seenIdat = true;
+    }
+  }
+
+  static int _crc32(List<int> bytes, int start, int end) {
+    var crc = 0xffffffff;
+    for (var i = start; i < end; i++) {
+      crc ^= bytes[i] & 0xff;
+      for (var bit = 0; bit < 8; bit++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+      }
+    }
+    return (crc ^ 0xffffffff) & 0xffffffff;
   }
 }

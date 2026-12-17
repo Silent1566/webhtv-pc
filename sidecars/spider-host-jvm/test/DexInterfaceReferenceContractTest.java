@@ -100,7 +100,7 @@ public final class DexInterfaceReferenceContractTest {
         check(reused.cached(), "current repairVersion reuses bundle");
         writeRecord(record, sourceSha, bundleSha, -1);
         check(!cacheHit(archive, cacheSite), "record without repairVersion retranslates");
-        check(DexRepair.VERSION == 6, "repair semantics version bumped: " + DexRepair.VERSION);
+        check(DexRepair.VERSION == 8, "repair semantics version bumped: " + DexRepair.VERSION);
         System.out.println("DexInterfaceReferenceContractTest assertions=" + assertions + " failures=0");
     }
 

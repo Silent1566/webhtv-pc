@@ -8,8 +8,7 @@ package android.os;
  * 的分支判断（{@code Build.VERSION.SDK_INT >= 29} 一类）时能拿到一致结论，但任何依赖真实
  * 型号/序列号/指纹做业务判断的代码在这里都会拿到固定的桌面值——那是设计上的取整，不是 bug。
  *
- * <p>只声明标量常量：{@code SUPPORTED_ABIS} 一族在桌面载体上没有诚实取值（JVM 的
- * {@code os.arch} 不是 Android ABI 名），按「宁可少声明也不能声明行为不符的成员」留空（见末尾登记）。
+ * <p>{@code SUPPORTED_ABIS} 仅标明桌面 JVM，不声明可加载任意 Android 原生库。
  */
 public class Build {
 
@@ -43,6 +42,13 @@ public class Build {
     public static final String CPU_ABI = "jvm";
 
     public static final String CPU_ABI2 = "";
+
+    /** 桌面载体只声明一个与 CPU_ABI 一致的 "jvm" ABI；不使用真机 Android ABI 名。 */
+    public static final String[] SUPPORTED_ABIS = new String[] { CPU_ABI };
+
+    public static final String[] SUPPORTED_32_BIT_ABIS = new String[0];
+
+    public static final String[] SUPPORTED_64_BIT_ABIS = new String[0];
 
     /** 与 {@link VERSION} 自洽的指纹：声明的 API 级别是 34（Android 14/REL）。 */
     public static final String FINGERPRINT = "WebHTV/webhtv_desktop/desktop:14/REL/1:user/release-keys";
@@ -86,8 +92,6 @@ public class Build {
     }
 
     // ---- 未声明成员（语义在桌面载体上无法诚实实现，或有依赖类型缺失）： ----
-    // String[] SUPPORTED_ABIS / SUPPORTED_32_BIT_ABIS / SUPPORTED_64_BIT_ABIS
-    //     -> JVM 的 os.arch 不是 Android ABI 名，声明就得编造取值
     // String getString(String) / getStringList -> 依赖隐藏的 system property 读取
     // VERSION_CODES 常量族 -> 只被 UI/兼容分支使用，本垫片只声明 SDK_INT=34 这一条取舍
 }

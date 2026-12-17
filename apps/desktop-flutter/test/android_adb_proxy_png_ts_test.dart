@@ -967,6 +967,233 @@ void main() {
       expect(r.headers.contentType?.mimeType, 'video/mp2t');
     },
   );
+  // 真实 1x1 有效 IHDR+IDAT（CRC32 均合法）+ 紧接 MPEG-TS + 尾部 IEND 的伪装分片结构。
+  const pngIhdrIdatPrefix = <int>[
+    0x89,
+    0x50,
+    0x4e,
+    0x47,
+    0x0d,
+    0x0a,
+    0x1a,
+    0x0a,
+    0x00,
+    0x00,
+    0x00,
+    0x0d,
+    0x49,
+    0x48,
+    0x44,
+    0x52,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    0x08,
+    0x02,
+    0x00,
+    0x00,
+    0x00,
+    0x90,
+    0x77,
+    0x53,
+    0xde,
+    0x00,
+    0x00,
+    0x00,
+    0x10,
+    0x49,
+    0x44,
+    0x41,
+    0x54,
+    0x78,
+    0x9c,
+    0x62,
+    0xfa,
+    0xff,
+    0xff,
+    0x3f,
+    0x20,
+    0x00,
+    0x00,
+    0xff,
+    0xff,
+    0x06,
+    0x06,
+    0x03,
+    0x00,
+    0xb7,
+    0x66,
+    0x11,
+    0x21,
+  ];
+  const pngIendChunk = <int>[
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    0x49,
+    0x45,
+    0x4e,
+    0x44,
+    0xae,
+    0x42,
+    0x60,
+    0x82,
+  ];
+  List<int> trailingIendWrapped([int packets = 8]) => [
+    ...pngIhdrIdatPrefix,
+    ..._ts(packets),
+    ...pngIendChunk,
+  ];
+  test('proof accepts CRC-valid IHDR+IDAT followed directly by 3x 188-spaced TS syncs and rejects corrupt variants', () {
+    int? probe(List<int> bytes) {
+      final p = PngWrappedTransportStreamProbe();
+      for (final byte in bytes) {
+        p.add(byte);
+      }
+      return p.offset;
+    }
+
+    expect(probe(trailingIendWrapped()), pngIhdrIdatPrefix.length);
+    expect(probe([...pngIhdrIdatPrefix, ..._ts()]), pngIhdrIdatPrefix.length);
+    // 破坏 IDAT CRC：无 IEND 时必须拒绝，避免把损坏或普通流误切。
+    final badIdatCrc = [...pngIhdrIdatPrefix, ..._ts()];
+    badIdatCrc[pngIhdrIdatPrefix.length - 1] ^= 0xff;
+    expect(probe(badIdatCrc), isNull);
+    // 只有 IHDR、没有 IDAT 与 IEND 时必须拒绝。
+    expect(probe([...pngIhdrIdatPrefix.take(33), ..._ts()]), isNull);
+    // 同步字节不足 3 个或第二包同步字节损坏时必须拒绝。
+    expect(probe([...pngIhdrIdatPrefix, ..._ts().take(376)]), isNull);
+    final badSync = trailingIendWrapped();
+    badSync[pngIhdrIdatPrefix.length + 188] = 0x00;
+    expect(probe(badSync), isNull);
+  });
+  test('extensionless EXTINF segment redirecting to trailing-IEND PNG normalizes without inventing .ts alias', () async {
+    await proxy.stop();
+    proxy = LocalProxyServer(
+      log: LogService(),
+      policy: const ProxyTargetPolicy(allowLoopback: true),
+    );
+    await proxy.start();
+    final s = proxy.sessions.create(
+      siteKey: 'jvm-hls',
+      inspectPlaylistContent: true,
+    );
+    final payload = trailingIendWrapped();
+    origin.respond = (socket, request) {
+      final path = request.split(' ')[1];
+      if (path.startsWith('/nby/m3u8/getM3u8')) {
+        return _reply(
+          socket,
+          utf8.encode(
+            '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n'
+            '#EXTINF:6.000,\n'
+            'http://127.0.0.1:${origin.port}/nby/m3u8/play/ts/opaque?token=1\n'
+            '#EXT-X-ENDLIST\n',
+          ),
+          type: 'application/octet-stream',
+        );
+      }
+      if (path.startsWith('/nby/m3u8/play/ts/')) {
+        return _reply(
+          socket,
+          [],
+          status: '302 Found',
+          extra: 'Location: http://127.0.0.1:${origin.port}/rc/fake.png\r\n',
+        );
+      }
+      return _reply(
+        socket,
+        payload,
+        type: 'image/png',
+        status: '206 Partial Content',
+        extra:
+            'Content-Range: bytes 0-${payload.length - 1}/${payload.length}\r\n',
+      );
+    };
+    final manifest = await _get(
+      proxy.urlFor(
+        s,
+        Uri.parse('http://127.0.0.1:${origin.port}/nby/m3u8/getM3u8?url=x'),
+      ),
+      range: 'bytes=0-',
+    );
+    expect(manifest.status, 200);
+    final child = const LineSplitter()
+        .convert(utf8.decode(manifest.bytes))
+        .singleWhere((line) => line.startsWith('http'));
+    expect(Uri.parse(child).path, endsWith('/i/0'));
+    expect((await _get('$child.ts')).status, 400);
+    final seg = await _get(child, range: 'bytes=0-');
+    expect(seg.status, 200);
+    expect(seg.headers.contentType?.mimeType, 'video/mp2t');
+    expect(seg.bytes, [..._ts(), ...pngIendChunk]);
+    expect(seg.headers.contentLength, seg.bytes.length);
+  });
+  for (final shape in [
+    'encrypted',
+    'map',
+    'byterange',
+    'variant',
+    'ordinary',
+  ]) {
+    test('extensionless excluded role $shape never normalizes redirected PNG-TS', () async {
+      await proxy.stop();
+      proxy = LocalProxyServer(
+        log: LogService(),
+        policy: const ProxyTargetPolicy(allowLoopback: true),
+      );
+      await proxy.start();
+      final s = proxy.sessions.create(
+        siteKey: shape,
+        inspectPlaylistContent: shape != 'ordinary',
+      );
+      final payload = trailingIendWrapped();
+      final protection = shape == 'encrypted'
+          ? '#EXT-X-KEY:METHOD=AES-128,URI="/nby/key"\n'
+          : shape == 'map'
+          ? '#EXT-X-MAP:URI="/nby/init"\n'
+          : '';
+      final byteRange = shape == 'byterange' ? '#EXT-X-BYTERANGE:1000@0\n' : '';
+      final text = shape == 'variant'
+          ? '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\n/nby/seg\n'
+          : '#EXTM3U\n$protection#EXTINF:1,\n$byteRange/nby/seg\n#EXT-X-ENDLIST\n';
+      origin.respond = (socket, request) {
+        final path = request.split(' ')[1];
+        if (path == '/manifest') {
+          return _reply(
+            socket,
+            utf8.encode(text),
+            type: 'application/vnd.apple.mpegurl',
+          );
+        }
+        if (path == '/nby/seg') {
+          return _reply(
+            socket,
+            [],
+            status: '302 Found',
+            extra: 'Location: /rc/fake.png\r\n',
+          );
+        }
+        return _reply(socket, payload, type: 'image/png');
+      };
+      final manifest = await _get(
+        proxy.urlFor(s, Uri.parse('http://127.0.0.1:${origin.port}/manifest')),
+      );
+      final child = const LineSplitter()
+          .convert(utf8.decode(manifest.bytes))
+          .lastWhere((line) => line.startsWith('http'));
+      final seg = await _get(child);
+      expect(seg.status, 200);
+      expect(seg.headers.contentType?.mimeType, 'image/png');
+      expect(seg.bytes, payload);
+    });
+  }
 }
 
 List<int> _headers(

@@ -2586,8 +2586,10 @@ class LocalProxyServer {
       if (line.isEmpty) continue;
       final index = _registeredManifestChild(session, line);
       if (index != null) {
-        if (!unsupported && media && session.registerPngTsMediaAlias(index)) {
-          lines[i] = '$line.ts';
+        if (!unsupported && media && session.registerPngTsMediaChild(index)) {
+          if (session.pngTsMediaAliasTargetAt(index) != null) {
+            lines[i] = '$line.ts';
+          }
         } else {
           session.excludePngTsChild(index);
         }
