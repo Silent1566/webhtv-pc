@@ -62,6 +62,69 @@ class _PendingState extends AppState {
   }
 }
 
+class _BridgeResumeState extends _PendingState {
+  _BridgeResumeState({
+    List<VodPlayLine>? refreshedLines,
+    this.refreshedRoutes = const {},
+    this.pendingLines,
+  }) : refreshedLines =
+           refreshedLines ??
+           [
+             VodPlayLine(
+               flag: '丫仙女',
+               sourceFlag: '丫仙女',
+               episodes: [
+                 VodEpisode(
+                   name: 'S01E02.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB',
+                   url: '1@28750@0@1',
+                 ),
+                 VodEpisode(name: episodeName, url: currentEpisodeTarget),
+               ],
+             ),
+           ];
+
+  final List<VodPlayLine> refreshedLines;
+  final Map<String, SwapLineRoute> refreshedRoutes;
+  final Completer<PlaybackLines?>? pendingLines;
+  final refreshedLineRequests = <({String siteKey, String vodId})>[];
+  final resolvedTargets = <String>[];
+  final resolvedCalls =
+      <({String episodeTarget, String? flag, String? vodId})>[];
+
+  static const currentEpisodeTarget = '1@28750@0@2';
+  static const episodeName =
+      'S01E03.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB(1 GB)';
+
+  @override
+  Future<PlaybackLines?> playLinesForRecord({
+    required String siteKey,
+    required String vodId,
+    String vodName = '',
+    String sourceKey = '',
+    bool Function()? isCurrent,
+  }) async {
+    refreshedLineRequests.add((siteKey: siteKey, vodId: vodId));
+    if (pendingLines != null) return pendingLines!.future;
+    return PlaybackLines(lines: refreshedLines, routes: refreshedRoutes);
+  }
+
+  @override
+  Future<PlaybackDecision?> resolvePlayback({
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    Site? siteOverride,
+    SiteService? serviceOverride,
+    bool Function()? isCurrent,
+    int? qualityIndex,
+    String? preferredParseName,
+  }) {
+    resolvedTargets.add(episodeTarget);
+    resolvedCalls.add((episodeTarget: episodeTarget, flag: flag, vodId: vodId));
+    return playback.future;
+  }
+}
+
 class _PendingFollowingState extends _PendingState {
   final read = Completer<void>();
   int reads = 0;
@@ -98,6 +161,19 @@ const _history = PlaybackHistory(
   positionMs: 90000,
   durationMs: 600000,
   updatedAt: 1,
+);
+
+const _staleBridgeResumeHistory = PlaybackHistory(
+  id: 12,
+  siteKey: 'site',
+  vodId: 'atvp_resume:eyJpZCI6IjkwNTkzIiwicGxheWxpc3QiOjEsImdyb3VwIjoxLCJzb3VyY2UiOjB9',
+  vodName: '九重紫',
+  flag: '丫仙女',
+  episodeName: _BridgeResumeState.episodeName,
+  episodeId: '1@26601@0@2',
+  positionMs: 1458520,
+  durationMs: 4803200,
+  updatedAt: 2,
 );
 
 class _PushObserver extends NavigatorObserver {
@@ -180,11 +256,7 @@ final _folderLines = [
 ];
 
 const _folderRoutes = {
-  '丫仙女': SwapLineRoute(
-    siteKey: 'bridge-site',
-    siteName: '桥接站',
-    vodId: 'hxq-1',
-  ),
+  '丫仙女': SwapLineRoute(siteKey: 'bridge-site', siteName: '桥接站', vodId: 'hxq-1'),
   'quark · 夸克': SwapLineRoute(
     siteKey: 'bridge-site',
     siteName: '桥接站',
@@ -405,6 +477,433 @@ void main() {
     expect(toastCenter.toasts, isEmpty);
   });
 
+  testWidgets('桥接续播用当前详情重新绑定过期集入口', (tester) async {
+    final state = _BridgeResumeState();
+    addTearDown(state.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final observer = _PushObserver();
+    final context = await _pumpEntry(
+      tester,
+      state,
+      navigator,
+      observer: observer,
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.refreshedLineRequests, [
+      (siteKey: 'site', vodId: _staleBridgeResumeHistory.vodId),
+    ]);
+    expect(state.resolvedTargets, [_BridgeResumeState.currentEpisodeTarget]);
+    state.playback.complete(_decision);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(Duration.zero);
+      final route = observer.last! as MaterialPageRoute<void>;
+      final player = route.builder(context) as PlayerPage;
+      expect(
+        player.request.episodeTarget,
+        _BridgeResumeState.currentEpisodeTarget,
+      );
+      expect(
+        player.request.startPosition,
+        const Duration(milliseconds: 1458520),
+      );
+      expect(player.request.episodeIndex, 1);
+      expect(
+        player.request.playLines.single.episodes[1].url,
+        _BridgeResumeState.currentEpisodeTarget,
+      );
+      navigator.currentState!.pop();
+    });
+    await tester.pump();
+    expect(toastCenter.toasts, isEmpty);
+  });
+
+  testWidgets('桥接续播无法唯一确认当前集时不回退到过期入口', (tester) async {
+    final state = _BridgeResumeState(refreshedLines: const []);
+    addTearDown(state.dispose);
+    await _pumpEntry(
+      tester,
+      state,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedTargets, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(toastCenter.toasts, hasLength(1));
+  });
+
+  testWidgets('桥接续播在同名集多处命中时拒绝猜测', (tester) async {
+    final state = _BridgeResumeState(
+      refreshedLines: [
+        VodPlayLine(
+          flag: '丫仙女',
+          sourceFlag: '丫仙女',
+          episodes: [
+            VodEpisode(
+              name: _BridgeResumeState.episodeName,
+              url: '1@28750@0@2',
+            ),
+            VodEpisode(
+              name: _BridgeResumeState.episodeName,
+              url: '1@28750@0@3',
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(state.dispose);
+    await _pumpEntry(
+      tester,
+      state,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedTargets, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(toastCenter.toasts, hasLength(1));
+  });
+
+  testWidgets('桥接续播旧数字入口被另一部作品复用时按当前集名重绑而非盲播旧入口', (tester) async {
+    final state = _BridgeResumeState(
+      refreshedLines: [
+        VodPlayLine(
+          flag: '丫仙女',
+          sourceFlag: '丫仙女',
+          episodes: [
+            VodEpisode(name: 'OtherFilm.avi', url: '1@26601@0@2'),
+            VodEpisode(
+              name: _BridgeResumeState.episodeName,
+              url: ' ${_BridgeResumeState.currentEpisodeTarget} ',
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(state.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final observer = _PushObserver();
+    final context = await _pumpEntry(
+      tester,
+      state,
+      navigator,
+      observer: observer,
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedCalls, [
+      (
+        episodeTarget: _BridgeResumeState.currentEpisodeTarget,
+        flag: '丫仙女',
+        vodId: _staleBridgeResumeHistory.vodId,
+      ),
+    ]);
+    state.playback.complete(_decision);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(Duration.zero);
+      final route = observer.last! as MaterialPageRoute<void>;
+      final player = route.builder(context) as PlayerPage;
+      expect(
+        player.request.episodeTarget,
+        _BridgeResumeState.currentEpisodeTarget,
+      );
+      expect(player.request.episodeIndex, 1);
+      expect(
+        player.request.playLines.single.episodes[1].url,
+        _BridgeResumeState.currentEpisodeTarget,
+      );
+      navigator.currentState!.pop();
+    });
+    await tester.pump();
+  });
+
+  testWidgets('桥接续播旧数字入口被改名复用且原集已消失时拒绝错播', (tester) async {
+    final state = _BridgeResumeState(
+      refreshedLines: [
+        VodPlayLine(
+          flag: '丫仙女',
+          sourceFlag: '丫仙女',
+          episodes: [VodEpisode(name: 'OtherFilm.avi', url: '1@26601@0@2')],
+        ),
+      ],
+    );
+    addTearDown(state.dispose);
+    await _pumpEntry(
+      tester,
+      state,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedTargets, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(toastCenter.toasts, hasLength(1));
+  });
+
+  testWidgets('桥接续播单线路 flag 不匹配时不跨线路按集名盲绑', (tester) async {
+    final state = _BridgeResumeState(
+      refreshedLines: [
+        VodPlayLine(
+          flag: '夸克',
+          sourceFlag: '夸克',
+          episodes: [
+            VodEpisode(
+              name: _BridgeResumeState.episodeName,
+              url: '9@99999@0@2',
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(state.dispose);
+    await _pumpEntry(
+      tester,
+      state,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedTargets, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+    expect(toastCenter.toasts, hasLength(1));
+  });
+
+  testWidgets('桥接续播展示名与源播放 flag 不同时透传原始 playbackFlag', (tester) async {
+    final state = _BridgeResumeState(
+      refreshedRoutes: const {
+        '丫仙女 · 4K': SwapLineRoute(
+          siteKey: 'site',
+          siteName: '站点',
+          vodId: 'atvp_resume:current-route',
+        ),
+      },
+      refreshedLines: [
+        VodPlayLine(
+          flag: '丫仙女 · 4K',
+          sourceFlag: '丫仙女',
+          episodes: [
+            VodEpisode(
+              name: _BridgeResumeState.episodeName,
+              url: _BridgeResumeState.currentEpisodeTarget,
+            ),
+          ],
+        ),
+      ],
+    );
+    addTearDown(state.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final observer = _PushObserver();
+    final context = await _pumpEntry(
+      tester,
+      state,
+      navigator,
+      observer: observer,
+      history: _staleBridgeResumeHistory,
+    );
+
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+
+    expect(state.resolvedCalls, [
+      (
+        episodeTarget: _BridgeResumeState.currentEpisodeTarget,
+        flag: '丫仙女',
+        vodId: _staleBridgeResumeHistory.vodId,
+      ),
+    ]);
+    state.playback.complete(_decision);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(Duration.zero);
+      final route = observer.last! as MaterialPageRoute<void>;
+      final player = route.builder(context) as PlayerPage;
+      expect(player.request.flag, '丫仙女 · 4K');
+      expect(player.request.playbackFlag, '丫仙女');
+      expect(player.request.lineRoutes.keys, ['丫仙女 · 4K']);
+      expect(
+        player.request.lineRoutes['丫仙女 · 4K']!.vodId,
+        'atvp_resume:current-route',
+      );
+      navigator.currentState!.pop();
+    });
+    await tester.pump();
+  });
+
+  testWidgets('桥接续播空白目标安全中止', (tester) async {
+    final emptyState = _BridgeResumeState(
+      refreshedLines: [
+        VodPlayLine(
+          flag: '丫仙女',
+          sourceFlag: '丫仙女',
+          episodes: [
+            VodEpisode(name: _BridgeResumeState.episodeName, url: '   '),
+          ],
+        ),
+      ],
+    );
+    addTearDown(emptyState.dispose);
+    await _pumpEntry(
+      tester,
+      emptyState,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+    );
+    await tester.tap(find.text('续播'));
+    emptyState.home.complete();
+    await tester.pump();
+    expect(emptyState.resolvedTargets, isEmpty);
+    expect(toastCenter.toasts, hasLength(1));
+  });
+
+  testWidgets('桥接续播重绑期间离页后迟到结果不解析也不通知', (tester) async {
+    final pending = Completer<PlaybackLines?>();
+    final cancelState = _BridgeResumeState(pendingLines: pending);
+    addTearDown(cancelState.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    await _pumpEntry(
+      tester,
+      cancelState,
+      navigator,
+      history: _staleBridgeResumeHistory,
+      linesTimeout: const Duration(milliseconds: 50),
+    );
+    await tester.tap(find.text('续播'));
+    cancelState.home.complete();
+    await tester.pump();
+    navigator.currentState!.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('另一页')),
+      ),
+    );
+    await tester.pump();
+    pending.complete(PlaybackLines(lines: cancelState.refreshedLines));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(cancelState.resolvedTargets, isEmpty);
+    expect(toastCenter.toasts, isEmpty);
+  });
+
+  testWidgets('桥接续播重绑超时后不解析旧入口且迟到结果不导航', (tester) async {
+    final pending = Completer<PlaybackLines?>();
+    final state = _BridgeResumeState(pendingLines: pending);
+    addTearDown(state.dispose);
+    await _pumpEntry(
+      tester,
+      state,
+      GlobalKey<NavigatorState>(),
+      history: _staleBridgeResumeHistory,
+      linesTimeout: const Duration(milliseconds: 20),
+    );
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 25));
+    expect(state.resolvedTargets, isEmpty);
+    expect(toastCenter.toasts, hasLength(1));
+    pending.complete(PlaybackLines(lines: state.refreshedLines));
+    await tester.pump();
+    expect(state.resolvedTargets, isEmpty);
+    expect(find.byType(PlayerPage), findsNothing);
+  });
+
+  testWidgets('桥接续播旧记录缺集名时用唯一当前入口补齐播放器集名', (tester) async {
+    final state = _BridgeResumeState();
+    addTearDown(state.dispose);
+    final navigator = GlobalKey<NavigatorState>();
+    final observer = _PushObserver();
+    const unnamed = PlaybackHistory(
+      id: 13,
+      siteKey: 'site',
+      vodId: 'atvp_resume:unnamed',
+      vodName: '九重紫',
+      flag: '丫仙女',
+      episodeName: '',
+      episodeId: _BridgeResumeState.currentEpisodeTarget,
+      positionMs: 30000,
+      durationMs: 600000,
+      updatedAt: 3,
+    );
+    final context = await _pumpEntry(
+      tester,
+      state,
+      navigator,
+      observer: observer,
+      history: unnamed,
+    );
+    await tester.tap(find.text('续播'));
+    state.home.complete();
+    await tester.pump();
+    state.playback.complete(_decision);
+    await tester.runAsync(() async {
+      await Future<void>.delayed(Duration.zero);
+      final route = observer.last! as MaterialPageRoute<void>;
+      final player = route.builder(context) as PlayerPage;
+      expect(player.request.episodeName, _BridgeResumeState.episodeName);
+      expect(player.request.episodeIndex, 1);
+      navigator.currentState!.pop();
+    });
+    await tester.pump();
+  });
+
+  for (final multipleLines in [false, true]) {
+    testWidgets('桥接续播重复 URL 出现在${multipleLines ? "多条线路" : "同一线路"}时拒绝猜测', (
+      tester,
+    ) async {
+      VodEpisode episode() => VodEpisode(
+        name: _BridgeResumeState.episodeName,
+        url: _staleBridgeResumeHistory.episodeId,
+      );
+      final state = _BridgeResumeState(
+        refreshedLines: [
+          VodPlayLine(
+            flag: '丫仙女',
+            sourceFlag: '丫仙女',
+            episodes: [episode(), if (!multipleLines) episode()],
+          ),
+          if (multipleLines)
+            VodPlayLine(flag: '另一版本', sourceFlag: '丫仙女', episodes: [episode()]),
+        ],
+      );
+      addTearDown(state.dispose);
+      await _pumpEntry(
+        tester,
+        state,
+        GlobalKey<NavigatorState>(),
+        history: _staleBridgeResumeHistory,
+      );
+      await tester.tap(find.text('续播'));
+      state.home.complete();
+      await tester.pump();
+      expect(state.resolvedTargets, isEmpty);
+      expect(find.byType(PlayerPage), findsNothing);
+      expect(toastCenter.toasts, hasLength(1));
+    });
+  }
+
   testWidgets('目录记录：进播放器前就取好线路，request 直接带线路与路由', (tester) async {
     final state = _FolderState();
     addTearDown(state.dispose);
@@ -475,11 +974,7 @@ void main() {
     // 线路永远不完成：只靠超时收口。
     state.playback.complete(_decision);
     await tester.pump(const Duration(milliseconds: 5));
-    expect(
-      identical(observer.last, homeRoute),
-      isTrue,
-      reason: '超时之前不得提前起播',
-    );
+    expect(identical(observer.last, homeRoute), isTrue, reason: '超时之前不得提前起播');
     await tester.pump(const Duration(milliseconds: 100));
     final route = observer.last! as MaterialPageRoute<void>;
     final player = route.builder(context) as PlayerPage;

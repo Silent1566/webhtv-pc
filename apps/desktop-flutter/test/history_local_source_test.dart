@@ -41,9 +41,12 @@ import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/home_page.dart';
 import 'package:webhtv_pc/ui/home_cards.dart';
 import 'package:webhtv_pc/ui/library_pages.dart';
+import 'package:webhtv_pc/ui/player_page.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
 import 'support/detail_test_seams.dart';
+import 'support/home_hd_art_fixture.dart';
+import 'support/player_page_harness.dart';
 
 /// 本地爬虫源的 manifest key，也就是历史行里的 site_key（用户截图里的那个名字）。
 const String localKey = '豆播ai';
@@ -77,16 +80,70 @@ class _RecordingClient extends http.BaseClient {
   }
 }
 
+class _BridgeCrossSourceClient extends http.BaseClient {
+  _BridgeCrossSourceClient({this.failLineLookup = false});
+
+  final bool failLineLookup;
+  final List<Uri> urls = <Uri>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    urls.add(request.url);
+    final query = request.url.queryParameters;
+    if (query['ids'] ==
+        'atvp_resume:eyJpZCI6IjkwNTkzIiwicGxheWxpc3QiOjEsImdyb3VwIjoxLCJzb3VyY2UiOjB9') {
+      if (failLineLookup) {
+        return http.StreamedResponse(
+          Stream<List<int>>.value(utf8.encode(jsonEncode({'list': []}))),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      final payload = jsonEncode({
+        'list': [
+          {
+            'vod_id': 'atvp_resume:eyJpZCI6IjkwNTkzIiwicGxheWxpc3QiOjEsImdyb3VwIjoxLCJzb3VyY2UiOjB9',
+            'vod_name': '九重紫',
+            'vod_play_from': '丫仙女',
+            'vod_play_url': r'S01E03.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB(1 GB)$1@28750@0@2',
+          },
+        ],
+      });
+      return http.StreamedResponse(
+        Stream<List<int>>.value(utf8.encode(payload)),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    if (query.containsKey('play')) {
+      return http.StreamedResponse(
+        Stream<List<int>>.value(
+          utf8.encode(
+            jsonEncode({
+              'parse': 0,
+              'url': 'https://media.example/current.mkv',
+              'header': {},
+            }),
+          ),
+        ),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    return http.StreamedResponse(
+      Stream<List<int>>.value(utf8.encode(jsonEncode({'list': []}))),
+      200,
+      headers: {'content-type': 'application/json; charset=utf-8'},
+    );
+  }
+}
+
 /// 只替换取数那一层：站点解析、切站点、跳转仍是真实实现。
 ///
 /// 本地源站点的首页/详情会真起 python sidecar，而 testWidgets 的假时钟推不动
 /// 真实子进程 I/O；本文件钉的是「本地源的历史能不能解析到站点」，不是 sidecar。
 class _NoSidecarState extends AppState {
-  _NoSidecarState({
-    required super.paths,
-    required super.log,
-    super.httpClient,
-  });
+  _NoSidecarState({required super.paths, required super.log, super.httpClient});
 
   @override
   Future<void> loadHome(Site site) async {}
@@ -177,7 +234,13 @@ void main() {
   Future<void> importActive(
     AppState state, {
     List<Map<String, Object?>> sites = const [
-      {'key': 'base', 'name': '甲站', 'type': 1, 'api': activeApi, 'searchable': 1},
+      {
+        'key': 'base',
+        'name': '甲站',
+        'type': 1,
+        'api': activeApi,
+        'searchable': 1,
+      },
     ],
   }) async {
     final ok = await state.importConfig(jsonEncode(_configJson(sites)));
@@ -241,11 +304,7 @@ void main() {
 
       final context = state.playbackContextFor(state.activeSourceKey);
       expect(context, isNotNull);
-      expect(
-        context!.siteByKey(localKey),
-        isNotNull,
-        reason: '续播要用上下文里的站点解析',
-      );
+      expect(context!.siteByKey(localKey), isNotNull, reason: '续播要用上下文里的站点解析');
       expect(context.siteByKey(localKey)!.api, localApi(localKey));
     });
 
@@ -263,7 +322,10 @@ void main() {
       // 把每条会「拿配置去换站点」的读取路径都走一遍。
       expect(state.siteInActiveSource(localKey), isNotNull);
       expect(
-        state.configForSourceKey(state.activeSourceKey)!.sites.map((s) => s.key),
+        state
+            .configForSourceKey(state.activeSourceKey)!
+            .sites
+            .map((s) => s.key),
         contains(localKey),
       );
       expect(
@@ -303,9 +365,7 @@ void main() {
         state,
         name: '其它配置',
         originTag: 'other',
-        sites: [
-          _siteJson(key: 'other', name: '乙站', api: otherApi),
-        ],
+        sites: [_siteJson(key: 'other', name: '乙站', api: otherApi)],
       );
       writeLocalSpider();
       await state.rescanSpiders();
@@ -340,9 +400,7 @@ void main() {
         state,
         name: '其它配置',
         originTag: 'conflict',
-        sites: [
-          _siteJson(key: localKey, name: '用户自己的豆播', api: ownApi),
-        ],
+        sites: [_siteJson(key: localKey, name: '用户自己的豆播', api: ownApi)],
       );
       writeLocalSpider();
       await state.rescanSpiders();
@@ -350,11 +408,7 @@ void main() {
       final context = state.playbackContextFor(otherKey)!;
       final site = context.siteByKey(localKey);
       expect(site, isNotNull);
-      expect(
-        site!.api,
-        ownApi,
-        reason: '同 key 时既有站点优先：追加本地源不能覆盖它',
-      );
+      expect(site!.api, ownApi, reason: '同 key 时既有站点优先：追加本地源不能覆盖它');
       expect(
         site.api.startsWith('spider-local:'),
         isFalse,
@@ -363,7 +417,10 @@ void main() {
 
       // 冲突只发生在**那一份**配置上：生效源里本地条目照旧可用。
       expect(
-        state.playbackContextFor(state.activeSourceKey)!.siteByKey(localKey)!.api,
+        state
+            .playbackContextFor(state.activeSourceKey)!
+            .siteByKey(localKey)!
+            .api,
         localApi(localKey),
         reason: '同 key 让位是逐配置的，不该波及生效源',
       );
@@ -473,7 +530,10 @@ void main() {
           home: Scaffold(
             body: Stack(
               fit: StackFit.expand,
-              children: [HistoryPage(state: state), const ToastHost()],
+              children: [
+                HistoryPage(state: state),
+                const ToastHost(),
+              ],
             ),
           ),
         ),
@@ -529,9 +589,7 @@ void main() {
           state,
           name: '其它配置',
           originTag: 'home-other',
-          sites: [
-            _siteJson(key: 'site-b', name: '乙站', api: crossApi, type: 4),
-          ],
+          sites: [_siteJson(key: 'site-b', name: '乙站', api: crossApi, type: 4)],
         );
       });
 
@@ -583,9 +641,16 @@ void main() {
 
       // 本例的来源图只有竖版/不可达：新规则不进hero，但轨道卡必须保留续播能力。
       final primary = find.widgetWithText(HomePosterCard, '跨源剧集');
-      await tester.scrollUntilVisible(primary, 240, scrollable: find.descendant(
-        of: find.byKey(const ValueKey('home-scroll')), matching: find.byType(Scrollable),
-      ).first);
+      await tester.scrollUntilVisible(
+        primary,
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('home-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.pumpAndSettle();
       expect(primary, findsOneWidget, reason: '缺高清背景不能把跨源续播入口从轨道删掉');
       // 只看点击之后发起的请求。
@@ -602,14 +667,11 @@ void main() {
       expect(
         find.textContaining('已不在当前配置中'),
         findsNothing,
-        reason: '修复前主按钮直接 resumeHistoryEntry：用生效配置找 site-b 必然落空，'
+        reason:
+            '修复前主按钮直接 resumeHistoryEntry：用生效配置找 site-b 必然落空，'
             '于是弹的就是这句',
       );
-      expect(
-        client.urls,
-        isNotEmpty,
-        reason: '跨源流程必须真的拿原配置去解析（没有请求说明根本没试原来源）',
-      );
+      expect(client.urls, isNotEmpty, reason: '跨源流程必须真的拿原配置去解析（没有请求说明根本没试原来源）');
       expect(
         client.urls.first.path,
         startsWith('/other'),
@@ -630,6 +692,208 @@ void main() {
         beforeActive,
         reason: '跨源续播不得把整个 App 切到另一份配置上',
       );
+    });
+
+    testWidgets('跨源桥接续播在首页点主按钮时先用原配置详情重绑过期集入口', (tester) async {
+      dismissAllToasts();
+      final bridgeClient = _BridgeCrossSourceClient();
+      final state = _NoSidecarState(
+        paths: paths,
+        log: MemoryOnlyLogService(),
+        httpClient: bridgeClient,
+      );
+      addTearDown(state.dispose);
+      late String otherKey;
+      final beforeActive = await tester.runAsync(() async {
+        await state.bootstrap();
+        await state.setExternalMetaEnabled(false);
+        await importActive(state);
+        final active = state.activeSourceKey;
+        otherKey = seedOtherConfig(
+          state,
+          name: '其它配置',
+          originTag: 'home-bridge-other',
+          sites: [_siteJson(key: 'site-b', name: '乙站', api: crossApi, type: 4)],
+        );
+        return active;
+      });
+
+      state.database!.upsertHistory(
+        siteKey: 'site-b',
+        vodId: 'atvp_resume:eyJpZCI6IjkwNTkzIiwicGxheWxpc3QiOjEsImdyb3VwIjoxLCJzb3VyY2UiOjB9',
+        vodName: '九重紫',
+        vodPic: 'https://fixture.example/home-resume-backdrop.jpg',
+        flag: '丫仙女',
+        episodeName: 'S01E03.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB(1 GB)',
+        episodeId: '1@26601@0@2',
+        positionMs: 1458520,
+        durationMs: 4803200,
+        sourceKey: otherKey,
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final navigator = GlobalKey<NavigatorState>();
+      installMediaKitMocks(tester);
+      installWindowManagerMocks(tester);
+      await loadHdHeroFixture(
+        const NetworkImage('https://fixture.example/home-resume-backdrop.jpg'),
+        ImageConfiguration.empty,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navigator,
+          home: Scaffold(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                HomePage(
+                  state: state,
+                  heroImageLoader: loadHdHeroFixture,
+                  onOpenBrowse: () {},
+                  onOpenHistory: () {},
+                  onOpenFollowing: () {},
+                  onImportConfig: () {},
+                  onSearch: (_) {},
+                ),
+                const ToastHost(),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pump();
+      await tester.pumpAndSettle();
+      final heroPrimary = find.byKey(const ValueKey('home-hero-primary'));
+      expect(heroPrimary, findsOneWidget);
+      expect(find.text('继续播放'), findsOneWidget);
+      bridgeClient.urls.clear();
+      await tester.tap(heroPrimary);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(PlayerPage), findsOneWidget);
+      final request = tester
+          .widget<PlayerPage>(find.byType(PlayerPage))
+          .request;
+      expect(request.episodeTarget, '1@28750@0@2');
+      expect(
+        request.episodeName,
+        'S01E03.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB(1 GB)',
+      );
+      expect(request.flag, '丫仙女');
+      expect(request.playbackFlag, '丫仙女');
+      expect(request.episodeIndex, 0);
+      expect(request.playLines.single.episodes.single.url, '1@28750@0@2');
+      expect(request.lineRoutes, isEmpty);
+      expect(request.startPosition, const Duration(milliseconds: 1458520));
+      expect(request.sourceKey, otherKey);
+      expect(state.activeSourceKey, beforeActive);
+      final playCalls = bridgeClient.urls
+          .where((url) => url.queryParameters.containsKey('play'))
+          .toList();
+      expect(playCalls, hasLength(1));
+      expect(playCalls.single.path, startsWith('/other'));
+      expect(playCalls.single.queryParameters['play'], '1@28750@0@2');
+      expect(playCalls.single.queryParameters['flag'], '丫仙女');
+      navigator.currentState!.pop();
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 300)),
+      );
+      await tester.pump();
+    });
+
+    testWidgets('跨源桥接续播当前入口无法确认时不回退到当前源的旧入口', (tester) async {
+      dismissAllToasts();
+      final bridgeClient = _BridgeCrossSourceClient(failLineLookup: true);
+      final state = _NoSidecarState(
+        paths: paths,
+        log: MemoryOnlyLogService(),
+        httpClient: bridgeClient,
+      );
+      addTearDown(state.dispose);
+      late String otherKey;
+      final beforeActive = await tester.runAsync(() async {
+        await state.bootstrap();
+        await state.setExternalMetaEnabled(false);
+        await importActive(state);
+        final active = state.activeSourceKey;
+        otherKey = seedOtherConfig(
+          state,
+          name: '其它配置',
+          originTag: 'home-bridge-other-failure',
+          sites: [_siteJson(key: 'site-b', name: '乙站', api: crossApi, type: 4)],
+        );
+        return active;
+      });
+      state.database!.upsertHistory(
+        siteKey: 'site-b',
+        vodId: 'atvp_resume:eyJpZCI6IjkwNTkzIiwicGxheWxpc3QiOjEsImdyb3VwIjoxLCJzb3VyY2UiOjB9',
+        vodName: '九重紫',
+        flag: '丫仙女',
+        episodeName: 'S01E03.2024.2160p.IQ.WEB-DL.H265.DDP-CHDWEB(1 GB)',
+        episodeId: '1@26601@0@2',
+        positionMs: 1458520,
+        durationMs: 4803200,
+        sourceKey: otherKey,
+      );
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              fit: StackFit.expand,
+              children: [
+                HomePage(
+                  state: state,
+                  onOpenBrowse: () {},
+                  onOpenHistory: () {},
+                  onOpenFollowing: () {},
+                  onImportConfig: () {},
+                  onSearch: (_) {},
+                ),
+                const ToastHost(),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final card = find.widgetWithText(HomePosterCard, '九重紫');
+      await tester.scrollUntilVisible(
+        card,
+        240,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const ValueKey('home-scroll')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      bridgeClient.urls.clear();
+      await tester.tap(card);
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final playCalls = bridgeClient.urls
+          .where((url) => url.queryParameters.containsKey('play'))
+          .toList();
+      expect(playCalls, isEmpty);
+      expect(state.activeSourceKey, beforeActive);
+      expect(find.textContaining('改为在当前播放源中匹配'), findsNothing);
+      expect(find.textContaining('无法确认历史剧集当前的播放入口'), findsOneWidget);
+      expect(find.byType(DetailPage), findsNothing);
     });
   });
 }
