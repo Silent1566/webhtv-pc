@@ -2487,6 +2487,7 @@ class AppState extends ChangeNotifier
   /// 惰性创建、随 `AppState` 一起销毁：它是**应用会话**的资源，不是某个
   /// `HomePage` 页面的。页面销毁只解除订阅，在途任务照常收尾。
   HomeRecommendationSignalStore? _homeRecommendationSignals;
+
   /// 仅读取已加载到内存的交互来源信号，绝不在 build/project 路径触发同步文件 I/O。
   List<HomeInteractionSignal> get cachedHomeRecommendationSignals =>
       _homeRecommendationSignals?.signals ?? const [];
@@ -3382,11 +3383,15 @@ class AppState extends ChangeNotifier
         }
       }
       final registry = router.registry;
-      final local = registry == null ? null : SpiderLocalBinding(registry: registry).resolve(site.api);
+      final local = registry == null
+          ? null
+          : SpiderLocalBinding(registry: registry).resolve(site.api);
       if (kind == DirectSpiderKind.py ||
           kind == DirectSpiderKind.catVod ||
           local?.manifest.runtime.toLowerCase().startsWith('python') == true) {
-        if (activeRouter && kind != null) await _waitForDirectRegistration(site);
+        if (activeRouter && kind != null) {
+          await _waitForDirectRegistration(site);
+        }
         await _preparePythonRuntimeQuietly(force: true);
         if (pythonEnvironmentBusy) await _pythonEnvironment.refresh();
       }
@@ -4209,12 +4214,10 @@ class AppState extends ChangeNotifier
       danmakuFonts.cachedFamilyFor(danmakuStyle.fontKey);
 
   /// 同步列出已导入的弹幕外部字体（供播放器弹层首帧同步打开）。
-  List<DanmakuFontEntry> listDanmakuFontsSync() =>
-      danmakuFonts.listFontsSync();
+  List<DanmakuFontEntry> listDanmakuFontsSync() => danmakuFonts.listFontsSync();
 
   /// 列出已导入的弹幕外部字体。
-  Future<List<DanmakuFontEntry>> listDanmakuFonts() =>
-      danmakuFonts.listFonts();
+  Future<List<DanmakuFontEntry>> listDanmakuFonts() => danmakuFonts.listFonts();
 
   /// 导入一个本地字体文件并立即可选。
   Future<DanmakuFontEntry> importDanmakuFont(String sourcePath) async {
@@ -9096,7 +9099,8 @@ class AppState extends ChangeNotifier
     notifyListeners();
     trace.mark(
       'site_prepare_start',
-      fields: 'routerScope=${identical(service?.router, _router) ? 'active' : 'source'} '
+      fields:
+          'routerScope=${identical(service?.router, _router) ? 'active' : 'source'} '
           'preparedBefore=${site != null && service?.router.preparedAvailability(site) != null}',
     );
     if (site != null) await _waitForPythonSite(site, service: service);
@@ -9447,7 +9451,7 @@ class AppState extends ChangeNotifier
       return null;
     }
     final sourceRecord = _recordForPlaybackService(service);
-    final inspectPlaylistContent =
+    final inspectAndroidPlaylist =
         sourceRecord != null &&
         (sourceRecord.bridgeTransport.trim() == androidManagedBridgeTransport ||
             _requiresAndroidExecution(sourceRecord));
@@ -9462,13 +9466,16 @@ class AppState extends ChangeNotifier
             _playbackSourceIsCurrent(
               service,
               sourceRecord,
-              requireAndroid: inspectPlaylistContent,
+              requireAndroid: inspectAndroidPlaylist,
             ));
     await _waitForPythonSite(site, service: service);
     if (!current()) return null;
     SpiderProxySession? owner;
     try {
       final runtime = service.router.runtimeFor(site);
+      // JVM 站源也会返回无后缀、octet-stream 的 HLS，必须按内容补判，不能当普通 M3U 播放。
+      final inspectJvmMedia =
+          runtime is SidecarRuntime && runtime.spider.manifest.runtime == 'jvm';
       if (runtime is SidecarRuntime) {
         owner = await runtime.prepareProxySession(service, isCurrent: current);
         if (!current()) {
@@ -9504,6 +9511,10 @@ class AppState extends ChangeNotifier
         outcome.value,
         service: serviceOverride,
       );
+      final inspectPlaylistContent =
+          inspectAndroidPlaylist ||
+          (inspectJvmMedia &&
+              detectMediaFormat(outcome.value.url) == MediaFormat.unknown);
       final decision = inspectPlaylistContent
           ? await _proxyDecision(
               outcome.value,
@@ -9745,10 +9756,12 @@ class AppState extends ChangeNotifier
         _playbackContextSignatures.remove(key);
         return null;
       }
-      signature = '$version\n$_mergedSourcesSignature\n${_androidExecutionEpochs[key] ?? 0}';
+      signature =
+          '$version\n$_mergedSourcesSignature\n${_androidExecutionEpochs[key] ?? 0}';
       final cached = _playbackContexts[key];
       if (cached != null && _playbackContextSignatures[key] == signature) {
-        if (_requiresAndroidExecution(cached.record) && _executionOverlay(cached.record) == null) {
+        if (_requiresAndroidExecution(cached.record) &&
+            _executionOverlay(cached.record) == null) {
           return null;
         }
         return cached;
@@ -9775,7 +9788,9 @@ class AppState extends ChangeNotifier
     final config = key == activeSourceKey
         ? effectiveConfig
         : _withLocalSourcesIfPresent(
-            _requiresAndroidExecution(record) ? _executionOverlay(record) : record.config,
+            _requiresAndroidExecution(record)
+                ? _executionOverlay(record)
+                : record.config,
           );
     if (config == null || config.sites.isEmpty) {
       _playbackContexts.remove(key);
@@ -9987,7 +10002,9 @@ class AppState extends ChangeNotifier
       // 自动将之前的「查看详情」升级记录为高权重的「点击播放」信号。
       if (_homeRecommendationSignals != null) {
         final identity = TmdbIdentity.from(mediaType, tmdbId);
-        final detail = identity == null ? null : _tmdbService.cachedDetail(identity);
+        final detail = identity == null
+            ? null
+            : _tmdbService.cachedDetail(identity);
         final genres = <String>[
           if (detail != null) ...extractTmdbDetailGenres(detail),
           if (vod.extra['type_name'] is String)
@@ -10842,11 +10859,8 @@ class AppState extends ChangeNotifier
               ? episode.raw
               : pushEpisodeLabel(row.episodeName))
         : episode.label;
-    ({String title, String? poster, String episodeLabel}) original() => (
-      title: row.vodName,
-      poster: row.vodPic,
-      episodeLabel: episodeLabel,
-    );
+    ({String title, String? poster, String episodeLabel}) original() =>
+        (title: row.vodName, poster: row.vodPic, episodeLabel: episodeLabel);
     final database = _database;
     if (database == null || isHistoryReadOnly(row)) return original();
     final configId = row.sourceKey.isEmpty || row.sourceKey == activeSourceKey
@@ -10880,11 +10894,13 @@ class AppState extends ChangeNotifier
             detail,
             imageBase: tmdbConfig.imageBase,
             backdropBase: tmdbConfig.backdropBase,
-            item: matched ?? TmdbItem(
-              tmdbId: identity.tmdbId,
-              mediaType: identity.mediaType,
-              title: '',
-            ),
+            item:
+                matched ??
+                TmdbItem(
+                  tmdbId: identity.tmdbId,
+                  mediaType: identity.mediaType,
+                  title: '',
+                ),
           );
     final data = SourceMetaResolver.resolve(
       pipeline: metaPipeline,
@@ -11477,15 +11493,20 @@ class AppState extends ChangeNotifier
       await _yieldBackgroundWork();
       if (!current()) return;
       final binding = _cspBinding.forConfig(config);
-      final candidates = config.sites.where(
-        (site) => CspJvmBinding.matches(site.api) &&
-            directSpiderKind(site) == null &&
-            JarSourceSpec.parse(site.effectiveJar(config.spider)) != null,
-      ).toList();
+      final candidates = config.sites
+          .where(
+            (site) =>
+                CspJvmBinding.matches(site.api) &&
+                directSpiderKind(site) == null &&
+                JarSourceSpec.parse(site.effectiveJar(config.spider)) != null,
+          )
+          .toList();
       final installedKeys = await binding.existingSiteKeysInBackground(
         candidates.map((site) => site.key).toList(),
       );
-      final missing = candidates.where((site) => !installedKeys.contains(site.key)).toList();
+      final missing = candidates
+          .where((site) => !installedKeys.contains(site.key))
+          .toList();
       if (!current() || missing.isEmpty) return;
       started = true;
       final urls = <String>{};
@@ -13459,7 +13480,7 @@ class AppState extends ChangeNotifier
   );
 
   /// [managedResolver] 非空才提供 guest 传输授权；来源检查提示不授权地址。
-  /// [inspectPlaylistContent] 仅强制 Android 来源 HTTP 媒体经代理补判清单；
+  /// [inspectPlaylistContent] 强制 Android/JVM 来源 HTTP 媒体经代理补判清单；
   /// 未映射的目标仍必须通过普通策略，且不准对被拒目标退回直连。
   Future<PlaybackDecision> _proxyDecision(
     PlaybackDecision decision, {
@@ -13489,7 +13510,7 @@ class AppState extends ChangeNotifier
       final policyDecision = _proxy.policy.evaluateStatic(target);
       if (!policyDecision.allowed) {
         if (inspectPlaylistContent) {
-          throw AppError(AppErrorKind.siteNetwork, '安卓来源媒体目标不在代理策略允许范围内');
+          throw AppError(AppErrorKind.siteNetwork, '来源媒体目标不在代理策略允许范围内');
         }
         log.info(
           '目标不在代理策略允许范围内，保持直连 '

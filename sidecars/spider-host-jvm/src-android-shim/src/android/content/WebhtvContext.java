@@ -66,10 +66,10 @@ public class WebhtvContext extends Context {
         return PACKAGE_NAME;
     }
 
+    private final android.net.ConnectivityManager connectivity = new android.net.ConnectivityManager();
+
     @Override
     public Object getSystemService(String name) {
-        // 桌面 sidecar 没有 Android 系统服务；返回 null 而不是假对象，让依赖它的站源
-        // 在调用点失败（而不是以为拿到了可用服务）。
-        return null;
+        return CONNECTIVITY_SERVICE.equals(name) ? connectivity : null;
     }
 }

@@ -18,6 +18,7 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/playback_source_context.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/node_runtime.dart';
+import 'package:webhtv_pc/services/proxy_server.dart';
 import 'package:webhtv_pc/services/sidecar_runtime.dart';
 import 'package:webhtv_pc/services/spider_process.dart';
 import 'package:webhtv_pc/services/spider_proxy_session.dart';
@@ -274,6 +275,71 @@ void main() {
       expect(supervisor.hostFor('fixture'), isNull);
     },
   );
+  for (final (runtimeName, source, inspect) in [
+    (
+      'jvm',
+      'http://43.248.96.62:9090/nby/m3u8/getAdvM3u8?time=123&url=opaque',
+      true,
+    ),
+    (
+      'node',
+      'http://43.248.96.62:9090/nby/m3u8/getAdvM3u8?time=123&url=opaque',
+      false,
+    ),
+    ('jvm', 'https://public.invalid/fixture.mp4', false),
+  ]) {
+    test(
+      '$runtimeName media inspection=$inspect keeps the correct route for $source',
+      () async {
+        final rt = runtime(runtime: runtimeName, mode: 'legacy');
+        final router = _RuntimeRouter(rt);
+        final service = _FixedMediaService(
+          appConfig: AppConfig(sites: [rt.site]),
+          router: router,
+          mediaUrl: source,
+        );
+        final app = _ContextState(
+          paths: AppPaths.resolve(
+            overrides: {
+              'config': p.join(temp.path, 'config'),
+              'data': p.join(temp.path, 'data'),
+              'cache': p.join(temp.path, 'cache'),
+              'state': p.join(temp.path, 'state'),
+            },
+          ),
+          log: log,
+        );
+        try {
+          final decision = (await app.resolvePlayback(
+            episodeTarget: 'opaque',
+            siteOverride: rt.site,
+            serviceOverride: service,
+          ))!;
+          if (inspect) {
+            final uri = Uri.parse(decision.url!);
+            expect(uri.host, '127.0.0.1');
+            expect(
+              LocalProxyServer.decodeTarget(uri.pathSegments[2]).toString(),
+              source,
+            );
+            final token = uri.pathSegments[1];
+            final session = app.proxySessions.byToken(token)!;
+            expect(session.inspectPlaylistContent, isTrue);
+            expect(session.allowedHosts, isEmpty);
+            expect(log.export(), isNot(contains(token)));
+          } else {
+            expect(decision.url, source);
+            expect(app.proxySessionFingerprint, isNull);
+          }
+        } finally {
+          await app.stopProxy();
+          app.dispose();
+          router.dispose();
+        }
+      },
+    );
+  }
+
   test('App serviceOverride keeps new owner, logs no token and revoke cleans JVM without /p', () async {
     final rt = runtime();
     final router = _RuntimeRouter(rt);
@@ -284,10 +350,10 @@ void main() {
     final app = _ContextState(
       paths: AppPaths.resolve(
         overrides: {
-            'config': p.join(temp.path, 'config'),
-            'data': p.join(temp.path, 'data'),
-            'cache': p.join(temp.path, 'cache'),
-            'state': p.join(temp.path, 'state'),
+          'config': p.join(temp.path, 'config'),
+          'data': p.join(temp.path, 'data'),
+          'cache': p.join(temp.path, 'cache'),
+          'state': p.join(temp.path, 'state'),
         },
       ),
       log: log,
@@ -328,10 +394,10 @@ void main() {
       final app = _ContextState(
         paths: AppPaths.resolve(
           overrides: {
-              'config': p.join(temp.path, 'config'),
-              'data': p.join(temp.path, 'data'),
-              'cache': p.join(temp.path, 'cache'),
-              'state': p.join(temp.path, 'state'),
+            'config': p.join(temp.path, 'config'),
+            'data': p.join(temp.path, 'data'),
+            'cache': p.join(temp.path, 'cache'),
+            'state': p.join(temp.path, 'state'),
           },
         ),
         log: log,
@@ -374,10 +440,10 @@ void main() {
       final app = _ContextState(
         paths: AppPaths.resolve(
           overrides: {
-              'config': p.join(temp.path, 'config'),
-              'data': p.join(temp.path, 'data'),
-              'cache': p.join(temp.path, 'cache'),
-              'state': p.join(temp.path, 'state'),
+            'config': p.join(temp.path, 'config'),
+            'data': p.join(temp.path, 'data'),
+            'cache': p.join(temp.path, 'cache'),
+            'state': p.join(temp.path, 'state'),
           },
         ),
         log: log,
@@ -440,10 +506,10 @@ void main() {
       final app = _ContextState(
         paths: AppPaths.resolve(
           overrides: {
-              'config': p.join(temp.path, 'config'),
-              'data': p.join(temp.path, 'data'),
-              'cache': p.join(temp.path, 'cache'),
-              'state': p.join(temp.path, 'state'),
+            'config': p.join(temp.path, 'config'),
+            'data': p.join(temp.path, 'data'),
+            'cache': p.join(temp.path, 'cache'),
+            'state': p.join(temp.path, 'state'),
           },
         ),
         log: log,
@@ -551,21 +617,37 @@ void main() {
       expect(log.export(), contains('SPIDER_BAD_REQUEST'));
       expect(log.export(), isNot(contains('raw=secret')));
       final router = _RuntimeRouter(rt);
-      final service = SiteService(appConfig: AppConfig(sites: [rt.site]), router: router);
-      final app = _ContextState(paths: AppPaths.resolve(overrides: {
-        'config': p.join(temp.path, 'config'),
-        'data': p.join(temp.path, 'data'),
-        'cache': p.join(temp.path, 'cache'),
-        'state': p.join(temp.path, 'state'),
-      }), log: log);
+      final service = SiteService(
+        appConfig: AppConfig(sites: [rt.site]),
+        router: router,
+      );
+      final app = _ContextState(
+        paths: AppPaths.resolve(
+          overrides: {
+            'config': p.join(temp.path, 'config'),
+            'data': p.join(temp.path, 'data'),
+            'cache': p.join(temp.path, 'cache'),
+            'state': p.join(temp.path, 'state'),
+          },
+        ),
+        log: log,
+      );
       try {
-        await expectLater(app.resolvePlayback(episodeTarget: 'opaque', siteOverride: rt.site,
-          serviceOverride: service), throwsA(isA<SpiderError>()));
+        await expectLater(
+          app.resolvePlayback(
+            episodeTarget: 'opaque',
+            siteOverride: rt.site,
+            serviceOverride: service,
+          ),
+          throwsA(isA<SpiderError>()),
+        );
         expect(log.export(), contains('diag-open-rejected'));
         expect(log.export(), contains('SPIDER_BAD_REQUEST'));
         expect(log.export(), isNot(contains('raw=secret')));
-      } finally { app.dispose(); router.dispose(); }
-
+      } finally {
+        app.dispose();
+        router.dispose();
+      }
     },
   );
   test(
@@ -590,10 +672,10 @@ void main() {
       final app = _ContextState(
         paths: AppPaths.resolve(
           overrides: {
-              'config': p.join(temp.path, 'config'),
-              'data': p.join(temp.path, 'data'),
-              'cache': p.join(temp.path, 'cache'),
-              'state': p.join(temp.path, 'state'),
+            'config': p.join(temp.path, 'config'),
+            'data': p.join(temp.path, 'data'),
+            'cache': p.join(temp.path, 'cache'),
+            'state': p.join(temp.path, 'state'),
           },
         ),
         log: log,
@@ -663,6 +745,30 @@ class _ContextState extends AppState {
   PlaybackSourceContext? context;
   @override
   PlaybackSourceContext? playbackContextFor(String key) => context;
+}
+
+class _FixedMediaService extends SiteService {
+  _FixedMediaService({
+    required super.appConfig,
+    required super.router,
+    required this.mediaUrl,
+  });
+  final String mediaUrl;
+  @override
+  Future<SiteCallResult<PlaybackDecision>> resolvePlayback({
+    required Site site,
+    required String episodeTarget,
+    String? flag,
+    String? vodId,
+    int? qualityIndex,
+    dynamic parseService,
+    dynamic parseFailover,
+    String? preferredParseName,
+    bool Function()? isCurrent,
+  }) async => SiteCallResult(
+    value: PlaybackDecision(action: PlaybackAction.direct, url: mediaUrl),
+    latency: Duration.zero,
+  );
 }
 
 class _GatedService extends SiteService {

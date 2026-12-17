@@ -330,6 +330,7 @@ class ProxySession {
 
   final List<Uri> _childTargets = <Uri>[];
   final Set<int> _pngTsMediaAliases = {};
+  final Set<int> _pngTsMediaChildren = {};
   final Set<int> _pngTsExcludedChildren = {};
   bool _pngTsManifestObserved = false;
   final Map<String, int> _childIndexes = <String, int>{};
@@ -353,16 +354,18 @@ class ProxySession {
       index >= 0 && index < _childTargets.length ? _childTargets[index] : null;
 
   /// Format hints share the registered child table's bound and token lifetime.
-  bool registerPngTsMediaAlias(int index) {
+  bool registerPngTsMediaChild(int index) {
     final source = childTargetAt(index);
     if (!(targetResolver != null || inspectPlaylistContent) ||
         !usable ||
         _pngTsExcludedChildren.contains(index) ||
-        source == null ||
-        !source.path.toLowerCase().endsWith('.png')) {
+        source == null) {
       return false;
     }
-    _pngTsMediaAliases.add(index);
+    _pngTsMediaChildren.add(index);
+    if (source.path.toLowerCase().endsWith('.png')) {
+      _pngTsMediaAliases.add(index);
+    }
     return true;
   }
 
@@ -387,9 +390,9 @@ class ProxySession {
       return false;
     }
     // Direct approved media can be inspected before a playlist assigns roles.
-    // Thereafter only a positively registered media alias is eligible.
+    // Thereafter only a positively registered unencrypted media child is eligible.
     return !_pngTsManifestObserved ||
-        (index != null && _pngTsMediaAliases.contains(index));
+        (index != null && _pngTsMediaChildren.contains(index));
   }
 
   bool get expired => DateTime.now().isAfter(expiresAt);

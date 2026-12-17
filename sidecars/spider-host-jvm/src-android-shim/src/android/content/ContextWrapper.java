@@ -67,6 +67,41 @@ public class ContextWrapper extends Context {
         throw unsupported("getSystemService");
     }
 
+    @Override
+    public android.content.pm.PackageManager getPackageManager() {
+        return base != null ? base.getPackageManager() : super.getPackageManager();
+    }
+
+    @Override
+    public int checkCallingOrSelfPermission(String permission) {
+        return base != null ? base.checkCallingOrSelfPermission(permission) : 0;
+    }
+
+    @Override
+    public int checkSelfPermission(String permission) {
+        return base != null ? base.checkSelfPermission(permission) : 0;
+    }
+
+    @Override
+    public ClassLoader getClassLoader() {
+        return base != null ? base.getClassLoader() : ContextWrapper.class.getClassLoader();
+    }
+
+    @Override
+    public File getCodeCacheDir() {
+        return base != null ? base.getCodeCacheDir() : getCacheDir();
+    }
+
+    @Override
+    public File getDatabasePath(String name) {
+        return base != null ? base.getDatabasePath(name) : super.getDatabasePath(name);
+    }
+
+    @Override
+    public android.content.ContentResolver getContentResolver() {
+        return base != null ? base.getContentResolver() : new android.content.ContentResolver(this);
+    }
+
     private static UnsupportedOperationException unsupported(String member) {
         return new UnsupportedOperationException("android.content.ContextWrapper#" + member
                 + "：桌面 sidecar 没有 ActivityThread 注入的 base Context，取不到真实存储与系统服务；"

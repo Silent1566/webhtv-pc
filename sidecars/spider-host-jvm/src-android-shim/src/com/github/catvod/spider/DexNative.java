@@ -51,6 +51,7 @@ public class DexNative {
     private static final String PAYLOAD_PACKAGE = "com.github.catvod.spider";
 
     private static final String SPIDER_BASE = "com.github.catvod.crawler.Spider";
+    private static final String SOURCE_PROXY = "com.github.catvod.spider.Proxy";
     private static final String GUARD_SUFFIX = "Guard";
 
     /**
@@ -180,13 +181,35 @@ public class DexNative {
         } catch (ClassNotFoundException | NoSuchMethodException absent) {
             // Only an absent router permits the verified direct-spider fallback.
         }
+        if (!target.getName().equals(SOURCE_PROXY)) {
+            try {
+                Method method = target.getMethod("proxy", Map.class);
+                if (method.getReturnType() != Object[].class)
+                    throw new IllegalStateException("代理处理器必须返回 Object[]");
+                return method;
+            } catch (NoSuchMethodException absent) {
+                // Ordinary packages may keep the router in a separate global Proxy class.
+            }
+        }
+        return findSourceProxyMethod(target);
+    }
+
+    private static Method findSourceProxyMethod(Class<?> target) {
+        ClassLoader loader = target.getClassLoader();
+        if (loader == null) return null;
         try {
-            Method method = target.getMethod("proxy", Map.class);
-            if (method.getReturnType() != Object[].class)
-                throw new IllegalStateException("代理处理器必须返回 Object[]");
-            if (target.getName().equals("com.github.catvod.spider.Proxy")) return null;
+            Class<?> router = Class.forName(SOURCE_PROXY, false, loader);
+            if (router.getClassLoader() != loader) return null;
+            Method getUrl = router.getDeclaredMethod("getUrl");
+            Method getPort = router.getDeclaredMethod("getPort");
+            if (getUrl.getReturnType() != String.class || getPort.getReturnType() != int.class
+                    || !Modifier.isPublic(getUrl.getModifiers()) || !Modifier.isStatic(getUrl.getModifiers())
+                    || !Modifier.isPublic(getPort.getModifiers()) || !Modifier.isStatic(getPort.getModifiers())) return null;
+            Method method = router.getDeclaredMethod("proxy", Map.class);
+            if (!Modifier.isPublic(method.getModifiers()) || !Modifier.isStatic(method.getModifiers())
+                    || method.getReturnType() != Object[].class) return null;
             return method;
-        } catch (NoSuchMethodException absent) {
+        } catch (ClassNotFoundException | NoSuchMethodException absent) {
             return null;
         }
     }
@@ -267,10 +290,14 @@ public class DexNative {
                 // 按**字段名**取，不要枚举：`getDeclaredFields()` 会把所有字段的签名都解析
                 // 一遍，壳的 InitOrigin 里有 `android.app.Activity d` 这种我们**刻意不垫**
                 // 的 UI 类型，一解析就 NoClassDefFoundError（实测）。
+                int before = installed;
                 installed += assignField(holder, instance, app, "c");
                 installed += assignField(holder, instance, app, "context");
                 installed += assignField(holder, instance, app, "app");
                 installed += assignField(holder, instance, app, "application");
+                if (installed == before) {
+                    installed += assignApplicationField(holder, instance, app);
+                }
             }
             if (installed == 0) {
                 CONTEXT_INSTALLED.remove(loader);
@@ -300,6 +327,30 @@ public class DexNative {
         } catch (Throwable ignored) {
             return 0;
         }
+    }
+
+    /** 字段名被混淆时（如 aowu 载荷的 AwInit.O0OoO0OoOoOo0oO0oO），按类型找上下文字段注入。 */
+    private static int assignApplicationField(Class<?> holder, Object instance, Object app) {
+        if (instance == null) {
+            return 0;
+        }
+        try {
+            for (java.lang.reflect.Field field : holder.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(field.getModifiers())
+                        || java.lang.reflect.Modifier.isFinal(field.getModifiers())) {
+                    continue;
+                }
+                if (!field.getType().isInstance(app)) {
+                    continue;
+                }
+                field.setAccessible(true);
+                field.set(instance, app);
+                return 1;
+            }
+        } catch (Throwable ignored) {
+            // 枚举失败保持未注入状态，由调用点记录日志
+        }
+        return 0;
     }
     private static Class<?> resolveSpiderClass(Payload payload, String requested, List<String> misses) {
         for (String candidate : candidates(requested)) {
@@ -438,7 +489,9 @@ public class DexNative {
         }
 
         List<Path> directories = new ArrayList<>();
-        addDirectory(directories, siteDirOf(context));
+        // 没有显式 context 时用宿主注入的 LAST_CONTEXT：影子 NativeAmns.getSpider 调到这里时，
+        // 栈顶调用方是 host.jar 的影子类而非站点 jar，靠 CodeSource 找不到站点目录。
+        addDirectory(directories, siteDirOf(context != null ? context : LAST_CONTEXT));
         Path callerSiteDir = siteDirOfCaller();
         addDirectory(directories, callerSiteDir);
         // 调用方类也可能来自 <站点目录>/payload-dex/dexBundles/，它的上一级才是站点目录。
