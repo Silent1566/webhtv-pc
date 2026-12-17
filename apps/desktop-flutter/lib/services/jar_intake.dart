@@ -1548,6 +1548,7 @@ class JarIntake {
             'detail',
             'search',
             'play',
+            'proxy',
           ],
           'permissions': const {
             'network': true,
@@ -1658,7 +1659,14 @@ class JarIntake {
         // 真实现叫 `Xxx` 而不是壳 jar 里的 `XxxGuard`，不写死这一项就必然
         // ClassNotFound（见 csp_jar_probe 的入口类名回退）。
         'config': {'className': className ?? classNameFor(siteKey)},
-        'capabilities': const ['home', 'category', 'detail', 'search', 'play'],
+        'capabilities': const [
+          'home',
+          'category',
+          'detail',
+          'search',
+          'play',
+          'proxy',
+        ],
         'permissions': const {
           'network': true,
           // 同上：jvm 站源默认授权本机代理。

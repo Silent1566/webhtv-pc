@@ -1,9 +1,9 @@
 # 第三方依赖许可登记（sidecars/spider-host-jvm/lib/）
 
-本目录的 17 个 jar **随仓库入库、随发行包分发**，构建与运行都不下载任何东西。
+本目录的 18 个 jar **随仓库入库、随发行包分发**，构建与运行都不下载任何东西。
 清单与 `build.ps1` 里的 `$Dependencies` 一一对应：字节数不符会让构建失败，升级版本时两处同步改。
 
-合计 17 个 jar，约 2.51 MiB。
+合计 18 个 jar，约 14.77 MiB。
 
 ## 用什么、为什么
 
@@ -37,6 +37,7 @@
 | 15 | `json-20240303.jar` | 20240303 | 78332 | Public Domain | https://github.com/stleary/JSON-java | 否 |
 | 16 | `okhttp-3.14.9.jar` | 3.14.9 | 430488 | Apache-2.0 | https://github.com/square/okhttp | 部分（见下） |
 | 17 | `okio-1.17.6.jar` | 1.17.6 | 92255 | Apache-2.0 | https://github.com/square/okio | 否 |
+| 18 | `sqlite-jdbc-3.41.2.2.jar` | 3.41.2.2 | 12851127 | Apache-2.0（含 LICENSE.zentus） | https://github.com/xerial/sqlite-jdbc | 是（`META-INF/maven/org.xerial/sqlite-jdbc/LICENSE`、`LICENSE.zentus`） |
 
 许可判定依据：dex2jar 2.4.28（`de.femtopedia.dex2jar`）、gson 2.11.0、okhttp 3.14.9、okio 1.17.6
 的 Maven Central POM 均带 `<licenses>` 声明；org.json（`json-20240303`）在其 README 声明
@@ -54,3 +55,9 @@ Apache-2.0 许可。MPL-2.0 是文件级 copyleft：随包分发该数据文件�
 多数 jar 不内嵌 `LICENSE`/`NOTICE`（上表已标注）。这里不再额外附带许可全文：
 Apache-2.0 要求分发时给出许可副本，本项目在仓库根 `LICENSE` 与本文档中指向
 <https://www.apache.org/licenses/LICENSE-2.0> 履行该义务。
+
+## 源码引入：Android `org.json`（Apache-2.0）
+
+`src-android-shim/src/org/json/` 下的 6 个源文件源自 Android Open Source Project
+（`Copyright (C) 2010 The Android Open Source Project`，Apache-2.0），用于在桌面 JVM
+上保持与 Android 一致的宽松 JSON 数值/字符串转换行为，并保留原文件头许可声明。
