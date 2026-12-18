@@ -469,8 +469,9 @@ Map<String, Object?> _bridgeSitesConfig() => {
 
 Future<AppState> _mountRecordState(
   WidgetTester tester,
-  Future<http.Response> Function(http.Request) respond,
-) async {
+  Future<http.Response> Function(http.Request) respond, {
+  Map<String, Object?>? config,
+}) async {
   final temp = Directory.systemTemp.createTempSync('webhtv-record-detail-');
   final state = AppState(
     paths: AppPaths.resolve(
@@ -490,7 +491,7 @@ Future<AppState> _mountRecordState(
   });
   await tester.runAsync(() async {
     await state.bootstrap();
-    await state.importConfig(jsonEncode(_recordConfig('active')));
+    await state.importConfig(jsonEncode(config ?? _recordConfig('active')));
   });
   return state;
 }
@@ -1447,5 +1448,49 @@ void main() {
     expect(cancelled, hasLength(1));
     expect(cancelled.single.message, contains(folderVodId));
     expect(toastCenter.toasts, isEmpty);
+  });
+
+  testWidgets('同源隐藏站点也能通过 playLinesForRecord 取回历史线路，且不按 name 撞错站点', (
+    tester,
+  ) async {
+    final calls = <Uri>[];
+    final state = await _mountRecordState(
+      tester,
+      (request) async {
+        calls.add(request.url);
+        if (request.url.queryParameters['ids'] != null) {
+          return _detailResponse();
+        }
+        return http.Response('{"list":[]}', 200);
+      },
+      config: {
+        'sites': [
+          {
+            'key': 'wrong-key',
+            'name': 'hidden-site',
+            'type': 1,
+            'api': 'https://site.test/wrong',
+          },
+          {
+            'key': 'hidden-site',
+            'name': '真正隐藏站',
+            'type': 1,
+            'hide': 1,
+            'api': 'https://site.test/hidden',
+          },
+        ],
+      },
+    );
+    calls.clear();
+    PlaybackLines? result;
+    await tester.runAsync(() async {
+      result = await state.playLinesForRecord(
+        siteKey: 'hidden-site',
+        vodId: 'record-id',
+        vodName: '历史剧名',
+      );
+    });
+    expect(result, isNotNull);
+    expect(calls.map((u) => u.path), ['/hidden']);
   });
 }

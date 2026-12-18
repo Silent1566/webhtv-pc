@@ -9172,7 +9172,7 @@ class AppState extends ChangeNotifier
       final service = sourceKey.isNotEmpty ? context?.service : _siteService;
       final site = sourceKey.isNotEmpty
           ? context?.siteByKey(siteKey)
-          : siteByKey(siteKey);
+          : siteInActiveSource(siteKey);
       if (service == null || site == null) return null;
       await _waitForPythonSite(site, service: service);
       if (_disposed || _isStale(isCurrent)) return null;
