@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:ui' show SemanticsRole;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,6 +13,8 @@ import '../core/android_adb_profile.dart';
 import '../core/android_bridge.dart';
 import '../core/app_error.dart';
 import '../core/android_config_execution.dart';
+import '../core/config_failover.dart';
+import '../core/config_carrier_decoder.dart';
 import '../core/history_cross_site.dart';
 import '../core/realtime_sync.dart';
 import '../core/tmdb_config.dart';
@@ -189,6 +192,7 @@ class _ConfigPageState extends State<ConfigPage> {
 
   final TextEditingController _input = TextEditingController();
   final TextEditingController _name = TextEditingController();
+  final _BackupAddressListController _backups = _BackupAddressListController();
   bool _busy = false;
   bool _pickingLocal = false;
   String? _resultMessage;
@@ -197,6 +201,9 @@ class _ConfigPageState extends State<ConfigPage> {
 
   /// 加固壳解包引导是否正在跑：导入成功后自动弹，用户再点导入不能叠第二条。
   bool _shellUnpackFlowOpen = false;
+
+  bool get _configInputIsInline =>
+      ConfigCarrierDecoder.looksLikeInlineCarrier(_input.text.trim());
 
   /// 导入区是否展开。
   ///
@@ -251,6 +258,7 @@ class _ConfigPageState extends State<ConfigPage> {
     widget.state.removeListener(_onStateChanged);
     _input.dispose();
     _name.dispose();
+    _backups.dispose();
     super.dispose();
   }
 
@@ -274,9 +282,11 @@ class _ConfigPageState extends State<ConfigPage> {
       _resultConfig = null;
     });
     final name = _name.text.trim();
+    final backups = _backups.resolve(primary: value);
     final succeeded = await widget.state.importConfig(
       value,
       displayName: name.isEmpty ? null : name,
+      backupAddresses: backups,
     );
     if (!mounted) return;
     setState(() {
@@ -384,6 +394,7 @@ class _ConfigPageState extends State<ConfigPage> {
 
   Future<void> _importFixture() async {
     _input.text = 'packages/test-fixtures/config/minimal-tvbox.json';
+    _backups.clear();
     await _import();
   }
 
@@ -393,264 +404,297 @@ class _ConfigPageState extends State<ConfigPage> {
     return SettingsRouteScaffold(
       title: const Text('配置导入与管理'),
       wallpaperUrl: widget.state.config?.wallpaper,
-      body: Padding(
-        // 表单收进限宽内容列（见 `formPagePadding`）。
-        padding: formPagePadding(context),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 整行可点：标题本身就是开关，不必把指针精确移到右侧小按钮上
-            // （用户反馈 2026-11-05）。
-            //
-            // 标题前**不放图标**：图标会把文字整体右推 26px，于是它与下方
-            // 「已保存的配置」对不齐，看起来像缩进了一级的子菜单。两个区块是
-            // 平级关系，左边缘必须落在同一条竖线上。
-            _CollapsibleSectionHeader(
-              keyValue: 'config-import-toggle',
-              title: '导入新配置',
-              expanded: _importExpanded,
-              onTap: () => setState(() => _importExpanded = !_importExpanded),
-            ),
-            if (_importExpanded) ...[
-              const Text(
-                '支持 HTTP(S) 配置地址、本地文件、猫源文件夹或直接粘贴 JSON 文本。'
-                '选择文件或文件夹后点击「导入」；导入失败不会覆盖已有配置。',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _name,
-                decoration: const InputDecoration(labelText: '配置名称（可选）'),
-              ),
-              const SizedBox(height: 12),
-              // 输入框给**固定高度**，不再用 `Expanded` + `expands` 吃掉整窗剩余空间。
-              //
-              // 原来它是 `Expanded(child: TextField(expands: true))`，于是窗口多高
-              // 它就多高——1440x900 下约 270px 的**空**输入框成了整页最重的东西，
-              // 而它喂的「导入」按钮只有小小一颗，层级是反的（截图复核时发现，
-              // 2026-10-11）。固定高度让"输入区"和"动作"回到应有的主次。
-              SizedBox(
-                height: 180,
-                child: TextField(
-                  controller: _input,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  decoration: const InputDecoration(
-                    labelText: '配置 URL / 本地路径 / JSON 文本',
-                    alignLabelWithHint: true,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              // 「导入」与它真正服务的两个来源放**同一行**。
-              //
-              // 原来两个来源按钮被放在「配置名称」那一行的右端，与它们服务的
-              // 导入动作隔了一整个输入框；现在它们紧挨着导入按钮，读起来是
-              // 「导入（从文件 / 从 fixture / 从上面的内容）」。
-              Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  FilledButton.icon(
-                    onPressed: _busy || _pickingLocal ? null : _import,
-                    icon: _busy
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: LoadingBlock(center: false, size: 16),
-                          )
-                        : const Icon(Icons.playlist_add_check),
-                    label: const Text('导入'),
-                  ),
-                  MenuAnchor(
-                    style: const MenuStyle(
-                      backgroundColor: WidgetStatePropertyAll(
-                        Colors.transparent,
+      body: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: formPagePadding(context),
+            sliver: SliverMainAxisGroup(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 整行可点：标题本身就是开关，不必把指针精确移到右侧小按钮上
+                      // （用户反馈 2026-11-05）。
+                      //
+                      // 标题前**不放图标**：图标会把文字整体右推 26px，于是它与下方
+                      // 「已保存的配置」对不齐，看起来像缩进了一级的子菜单。两个区块是
+                      // 平级关系，左边缘必须落在同一条竖线上。
+                      _CollapsibleSectionHeader(
+                        keyValue: 'config-import-toggle',
+                        title: '导入新配置',
+                        expanded: _importExpanded,
+                        onTap: () =>
+                            setState(() => _importExpanded = !_importExpanded),
                       ),
-                      surfaceTintColor: WidgetStatePropertyAll(
-                        Colors.transparent,
-                      ),
-                      elevation: WidgetStatePropertyAll(0),
-                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
-                    ),
-                    menuChildren: [
-                      GlassPane(
-                        borderRadius: AppRadius.mdAll,
-                        child: Material(
-                          type: MaterialType.transparency,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              MenuItemButton(
-                                onPressed: () => _pickLocal(),
-                                child: const Text('选择文件（JSON / ZIP）'),
+                      if (_importExpanded) ...[
+                        Text(
+                          '支持 HTTP(S) 配置地址、本地文件、猫源文件夹或直接粘贴 JSON 文本。'
+                          '选择文件或文件夹后点击「导入」；导入失败不会覆盖已有配置。',
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant,
                               ),
-                              MenuItemButton(
-                                onPressed: () => _pickLocal(folder: true),
-                                child: const Text('选择文件夹（猫源包）'),
-                              ),
-                            ],
+                        ),
+                        const SizedBox(height: AppSpace.md),
+                        TextField(
+                          controller: _name,
+                          decoration: const InputDecoration(
+                            labelText: '配置名称（可选）',
                           ),
                         ),
-                      ),
-                    ],
-                    builder: (context, controller, child) =>
-                        OutlinedButton.icon(
-                          onPressed: _busy || _pickingLocal
-                              ? null
-                              : () => controller.isOpen
-                                    ? controller.close()
-                                    : controller.open(),
-                          icon: const Icon(Icons.folder_open),
-                          label: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text('选择本地文件'),
-                              SizedBox(width: 4),
-                              Icon(Icons.arrow_drop_down, size: 18),
-                            ],
+                        const SizedBox(height: AppSpace.md),
+                        // URL 与本地路径都是单行输入；仅在粘贴多行文本或 JSON 载体时
+                        // 自动撑开编辑区，避免常规地址上方出现大块空框破坏主次关系。
+                        TextField(
+                          controller: _input,
+                          onChanged: (_) => setState(() {}),
+                          minLines: _configInputIsInline ? 5 : 1,
+                          maxLines: _configInputIsInline ? 8 : 3,
+                          decoration: const InputDecoration(
+                            labelText: '配置 URL / 本地路径 / JSON 文本',
+                            alignLabelWithHint: true,
                           ),
                         ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _busy || _pickingLocal ? null : _importFixture,
-                    icon: const Icon(Icons.science_outlined),
-                    label: const Text('使用仓库 fixture'),
-                  ),
-                ],
-              ),
-            ],
-            // 导入结果留在折叠区**外面**：收起之后仍然要能看到刚才那次导入
-            // 成功还是失败，否则用户收起面板就丢失了唯一的反馈。
-            if (_resultMessage != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                !_resultIsError && state.cspProvisionProgress.active
-                    ? '$_resultMessage（站源正在后台准备，准备完成后刷新可用状态并自动加载首页）'
-                    : _resultMessage!,
-                style: TextStyle(
-                  color: _resultIsError
-                      ? Theme.of(context).colorScheme.error
-                      : Theme.of(context).colorScheme.primary,
-                ),
-              ),
-            ],
-            // 后台自动安装的进度/摘要：就贴在导入按钮与结果行下方，用户不必去
-            // 站点页逐条猜「到底在装还是缺 jar」。
-            if (state.cspProvisionProgress.active ||
-                (state.cspProvisionSummary ?? '').isNotEmpty) ...[
-              const SizedBox(height: 8),
-              CspProvisionProgressLine(
-                progress: state.cspProvisionProgress,
-                summary: state.cspProvisionSummary,
-              ),
-            ],
+                        const SizedBox(height: AppSpace.md),
+                        _BackupAddressEditor(
+                          controller: _backups,
+                          keyPrefix: 'config-import-backups',
+                        ),
+                        const SizedBox(height: AppSpace.lg),
+                        // 「导入」与它真正服务的两个来源放**同一行**。
+                        //
+                        // 原来两个来源按钮被放在「配置名称」那一行的右端，与它们服务的
+                        // 导入动作隔了一整个输入框；现在它们紧挨着导入按钮，读起来是
+                        // 「导入（从文件 / 从 fixture / 从上面的内容）」。
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 8,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _busy || _pickingLocal
+                                  ? null
+                                  : _import,
+                              icon: _busy
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: LoadingBlock(
+                                        center: false,
+                                        size: 16,
+                                      ),
+                                    )
+                                  : const Icon(Icons.playlist_add_check),
+                              label: const Text('导入'),
+                            ),
+                            MenuAnchor(
+                              style: const MenuStyle(
+                                backgroundColor: WidgetStatePropertyAll(
+                                  Colors.transparent,
+                                ),
+                                surfaceTintColor: WidgetStatePropertyAll(
+                                  Colors.transparent,
+                                ),
+                                elevation: WidgetStatePropertyAll(0),
+                                padding: WidgetStatePropertyAll(
+                                  EdgeInsets.zero,
+                                ),
+                              ),
+                              menuChildren: [
+                                GlassPane(
+                                  borderRadius: AppRadius.mdAll,
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        MenuItemButton(
+                                          onPressed: () => _pickLocal(),
+                                          child: const Text('选择文件（JSON / ZIP）'),
+                                        ),
+                                        MenuItemButton(
+                                          onPressed: () =>
+                                              _pickLocal(folder: true),
+                                          child: const Text('选择文件夹（猫源包）'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              builder: (context, controller, child) =>
+                                  OutlinedButton.icon(
+                                    onPressed: _busy || _pickingLocal
+                                        ? null
+                                        : () => controller.isOpen
+                                              ? controller.close()
+                                              : controller.open(),
+                                    icon: const Icon(Icons.folder_open),
+                                    label: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text('选择本地文件'),
+                                        SizedBox(width: 4),
+                                        Icon(Icons.arrow_drop_down, size: 18),
+                                      ],
+                                    ),
+                                  ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _busy || _pickingLocal
+                                  ? null
+                                  : _importFixture,
+                              icon: const Icon(Icons.science_outlined),
+                              label: const Text('使用仓库 fixture'),
+                            ),
+                          ],
+                        ),
+                      ],
+                      // 导入结果留在折叠区**外面**：收起之后仍然要能看到刚才那次导入
+                      // 成功还是失败，否则用户收起面板就丢失了唯一的反馈。
+                      if (_resultMessage != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          !_resultIsError && state.cspProvisionProgress.active
+                              ? '$_resultMessage（站源正在后台准备，准备完成后刷新可用状态并自动加载首页）'
+                              : _resultMessage!,
+                          style: TextStyle(
+                            color: _resultIsError
+                                ? Theme.of(context).colorScheme.error
+                                : Theme.of(context).colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                      // 后台自动安装的进度/摘要：就贴在导入按钮与结果行下方，用户不必去
+                      // 站点页逐条猜「到底在装还是缺 jar」。
+                      if (state.cspProvisionProgress.active ||
+                          (state.cspProvisionSummary ?? '').isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        CspProvisionProgressLine(
+                          progress: state.cspProvisionProgress,
+                          summary: state.cspProvisionSummary,
+                        ),
+                      ],
 
-            const Divider(height: 32),
-            _SavedConfigs(
-              state: state,
-              busyIds: _busyIds,
-              busyAll: _busyAll,
-              onActivate: (id) async {
-                await state.activateConfigRecord(id);
-                if (mounted) setState(() {});
-              },
-              onDelete: (id) async {
-                final record = state.configRecordById(id);
-                final confirmed = await showGlassDialog<bool>(
-                  context: context,
-                  builder: (dialogContext) => GlassAlertDialog(
-                    key: const ValueKey('config-delete-confirm'),
-                    title: const Text('删除配置记录'),
-                    content: Text(
-                      '将删除「${record?.name ?? '该配置'}」这条本地记录。'
-                      '只删除记录，不删除站点源文件，也不影响安卓设备上的配置。',
-                    ),
-                    actions: [
-                      TextButton(
-                        key: const ValueKey('config-delete-cancel'),
-                        onPressed: () => Navigator.of(dialogContext).pop(false),
-                        child: const Text('取消'),
-                      ),
-                      FilledButton(
-                        key: const ValueKey('config-delete-ok'),
-                        onPressed: () => Navigator.of(dialogContext).pop(true),
-                        child: const Text('删除'),
-                      ),
+                      const Divider(height: AppSpace.xxl),
                     ],
                   ),
-                );
-                if (confirmed != true) return;
-                await state.deleteConfigRecord(id);
-                if (mounted) setState(() {});
-              },
-              onRefresh: (id) async {
-                if (_busyIds.contains(id)) return;
-                setState(() => _busyIds.add(id));
-                final ok = await state.refreshConfigRecord(id);
-                if (!mounted) return;
-                final record = state.configRecordById(id);
-                setState(() => _busyIds.remove(id));
-                showToast(
-                  ok
-                      ? '已刷新：${record?.name ?? '配置'}（${record?.siteCount ?? 0} 个站点）'
-                      : '刷新失败：${state.lastError?.userMessage ?? '未知错误'}',
-                  kind: ok ? ToastKind.success : ToastKind.error,
-                );
-                setState(() {});
-              },
-              onRefreshAll: () async {
-                if (_busyAll) return;
-                setState(() => _busyAll = true);
-                final failures = await state.refreshAllConfigs();
-                if (!mounted) return;
-                final total = state.savedConfigs.length;
-                setState(() => _busyAll = false);
-                showToast(
-                  failures.isEmpty
-                      ? '已刷新全部 $total 个配置'
-                      : '刷新完成：${total - failures.length} 个成功，'
-                            '${failures.length} 个失败（${failures.join('、')}）',
-                  kind: failures.isEmpty ? ToastKind.success : ToastKind.error,
-                );
-                setState(() {});
-              },
-              onEdit: (id) async {
-                if (_busyIds.contains(id)) return;
-                final record = state.configRecordById(id);
-                if (record == null) return;
-                final result = await _showEditConfigDialog(context, record);
-                if (result == null || !mounted) return;
-                if (result.name == record.name.trim() &&
-                    result.origin == record.origin.trim()) {
-                  return;
-                }
-                setState(() => _busyIds.add(id));
-                final ok = await state.editConfigRecord(
-                  id,
-                  name: result.name,
-                  origin: result.origin,
-                );
-                if (!mounted) return;
-                setState(() => _busyIds.remove(id));
-                showToast(
-                  ok
-                      ? '已保存：${result.name.isEmpty ? record.name : result.name}'
-                      : '保存失败：${state.lastError?.userMessage ?? '未知错误'}',
-                  kind: ok ? ToastKind.success : ToastKind.error,
-                );
-                setState(() {});
-              },
-              onRunOnAndroid: _chooseAndroidExecution,
-              onRunOnPc: _runOnPc,
-              onCopyOrigin: (value) async {
-                await Clipboard.setData(ClipboardData(text: value));
-              },
+                ),
+                _SavedConfigs(
+                  state: state,
+                  busyIds: _busyIds,
+                  busyAll: _busyAll,
+                  onActivate: (id) async {
+                    await state.activateConfigRecord(id);
+                    if (mounted) setState(() {});
+                  },
+                  onDelete: (id) async {
+                    final record = state.configRecordById(id);
+                    final confirmed = await showGlassDialog<bool>(
+                      context: context,
+                      builder: (dialogContext) => GlassAlertDialog(
+                        key: const ValueKey('config-delete-confirm'),
+                        title: const Text('删除配置记录'),
+                        content: Text(
+                          '将删除「${record?.name ?? '该配置'}」这条本地记录。'
+                          '只删除记录，不删除站点源文件，也不影响安卓设备上的配置。',
+                        ),
+                        actions: [
+                          TextButton(
+                            key: const ValueKey('config-delete-cancel'),
+                            onPressed: () =>
+                                Navigator.of(dialogContext).pop(false),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            key: const ValueKey('config-delete-ok'),
+                            onPressed: () =>
+                                Navigator.of(dialogContext).pop(true),
+                            child: const Text('删除'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true) return;
+                    await state.deleteConfigRecord(id);
+                    if (mounted) setState(() {});
+                  },
+                  onRefresh: (id) async {
+                    if (_busyIds.contains(id)) return;
+                    setState(() => _busyIds.add(id));
+                    final ok = await state.refreshConfigRecord(id);
+                    if (!mounted) return;
+                    final record = state.configRecordById(id);
+                    setState(() => _busyIds.remove(id));
+                    showToast(
+                      ok
+                          ? '已刷新：${record?.name ?? '配置'}（${record?.siteCount ?? 0} 个站点）'
+                          : '刷新失败：${state.lastError?.userMessage ?? '未知错误'}',
+                      kind: ok ? ToastKind.success : ToastKind.error,
+                    );
+                    setState(() {});
+                  },
+                  onRefreshAll: () async {
+                    if (_busyAll) return;
+                    setState(() => _busyAll = true);
+                    final failures = await state.refreshAllConfigs();
+                    if (!mounted) return;
+                    final total = state.savedConfigs.length;
+                    setState(() => _busyAll = false);
+                    showToast(
+                      failures.isEmpty
+                          ? '已刷新全部 $total 个配置'
+                          : '刷新完成：${total - failures.length} 个成功，'
+                                '${failures.length} 个失败（${failures.join('、')}）',
+                      kind: failures.isEmpty
+                          ? ToastKind.success
+                          : ToastKind.error,
+                    );
+                    setState(() {});
+                  },
+                  onEdit: (id) async {
+                    if (_busyIds.contains(id)) return;
+                    final record = state.configRecordById(id);
+                    if (record == null) return;
+                    final result = await _showEditConfigDialog(context, record);
+                    if (result == null || !mounted) return;
+                    if (result.name == record.name.trim() &&
+                        result.origin == record.origin.trim() &&
+                        listEquals(result.backupUrls, record.backupUrls)) {
+                      return;
+                    }
+                    setState(() => _busyIds.add(id));
+                    final ok = await state.editConfigRecord(
+                      id,
+                      name: result.name,
+                      origin: result.origin,
+                      backupUrls: result.backupUrls,
+                    );
+                    if (!mounted) return;
+                    setState(() => _busyIds.remove(id));
+                    showToast(
+                      ok
+                          ? '已保存：${result.name.isEmpty ? record.name : result.name}'
+                          : '保存失败：${state.lastError?.userMessage ?? '未知错误'}',
+                      kind: ok ? ToastKind.success : ToastKind.error,
+                    );
+                    setState(() {});
+                  },
+                  onRunOnAndroid: _chooseAndroidExecution,
+                  onRunOnPc: _runOnPc,
+                  onCopyOrigin: (value) async {
+                    await Clipboard.setData(ClipboardData(text: value));
+                  },
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1535,6 +1579,7 @@ class ConfigSwitcherDialog extends StatelessWidget {
                     metadata: _isWebDavPlaceholder(record)
                         ? '仅同步地址，点击加载'
                         : '站点 ${record.siteCount} · 直播 ${record.liveCount}'
+                              '${record.backupUrls.isEmpty ? '' : ' · 备用 ${record.backupUrls.length}'}'
                               '${record.bridgeInterfaceKey.isEmpty ? '' : ' · 安卓设备源'}',
                   ),
                 ),
@@ -1672,12 +1717,277 @@ class _CollapsibleSectionHeader extends StatelessWidget {
   }
 }
 
+/// 备用地址条目（每个地址独立控制文本与焦点）。
+class _BackupAddressEntry {
+  _BackupAddressEntry(String initialText)
+    : controller = TextEditingController(text: initialText),
+      focusNode = FocusNode();
+
+  final TextEditingController controller;
+  final FocusNode focusNode;
+
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+  }
+}
+
+class _BackupAddressListController extends ChangeNotifier {
+  _BackupAddressListController([Iterable<String> initial = const []]) {
+    for (final url in normalizeConfigAddresses(initial)) {
+      _entries.add(_BackupAddressEntry(url));
+    }
+  }
+
+  final List<_BackupAddressEntry> _entries = [];
+  bool _disposed = false;
+  List<_BackupAddressEntry> get entries => List.unmodifiable(_entries);
+
+  void _focus(_BackupAddressEntry entry) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !_entries.contains(entry)) return;
+      entry.focusNode.requestFocus();
+      final context = entry.focusNode.context;
+      if (context != null) {
+        unawaited(Scrollable.ensureVisible(context, alignment: 0.5));
+      }
+    });
+  }
+
+  void addEmpty() {
+    for (final entry in _entries) {
+      if (entry.controller.text.trim().isEmpty) {
+        _focus(entry);
+        return;
+      }
+    }
+    final entry = _BackupAddressEntry('');
+    _entries.add(entry);
+    notifyListeners();
+    _focus(entry);
+  }
+
+  void removeAt(int index) {
+    if (index < 0 || index >= _entries.length) return;
+    final removed = _entries.removeAt(index);
+    notifyListeners();
+    WidgetsBinding.instance.addPostFrameCallback((_) => removed.dispose());
+    if (_entries.isNotEmpty) {
+      _focus(_entries[index.clamp(0, _entries.length - 1)]);
+    }
+  }
+
+  void moveBy(int index, int delta) {
+    final destination = index + delta;
+    if (index < 0 ||
+        index >= _entries.length ||
+        destination < 0 ||
+        destination >= _entries.length) {
+      return;
+    }
+    final entry = _entries.removeAt(index);
+    _entries.insert(destination, entry);
+    notifyListeners();
+    _focus(entry);
+  }
+
+  void paste(int index, String value) {
+    if (index < 0 || index >= _entries.length) return;
+    if (!value.contains('\n') && !value.contains('\r')) return;
+    final lines = value
+        .split(RegExp(r'\r\n|\r|\n'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    final entry = _entries[index];
+    if (lines.isEmpty) {
+      entry.controller.clear();
+      return;
+    }
+    entry.controller.value = TextEditingValue(
+      text: lines.first,
+      selection: TextSelection.collapsed(offset: lines.first.length),
+    );
+    if (lines.length > 1) {
+      var insertAt = index + 1;
+      for (final extra in lines.skip(1)) {
+        _entries.insert(insertAt++, _BackupAddressEntry(extra));
+      }
+      notifyListeners();
+      _focus(entry);
+    }
+  }
+
+  void clear() {
+    if (_entries.isEmpty) return;
+    final removed = List<_BackupAddressEntry>.from(_entries);
+    _entries.clear();
+    notifyListeners();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      for (final entry in removed) {
+        entry.dispose();
+      }
+    });
+  }
+
+  List<String> resolve({String primary = ''}) => normalizeConfigBackupAddresses(
+    primary,
+    _entries.map((entry) => entry.controller.text),
+  );
+
+  @override
+  void dispose() {
+    _disposed = true;
+    for (final entry in _entries) {
+      entry.dispose();
+    }
+    _entries.clear();
+    super.dispose();
+  }
+}
+
+class _BackupAddressEditor extends StatelessWidget {
+  const _BackupAddressEditor({
+    required this.controller,
+    required this.keyPrefix,
+    this.enabled = true,
+    this.readOnlyHint,
+  });
+
+  final _BackupAddressListController controller;
+  final String keyPrefix;
+  final bool enabled;
+  final String? readOnlyHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return ListenableBuilder(
+      key: ValueKey(keyPrefix),
+      listenable: controller,
+      builder: (context, _) {
+        final entries = controller.entries;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('备用地址', style: theme.textTheme.labelLarge),
+                ),
+                if (enabled)
+                  TextButton.icon(
+                    key: ValueKey('$keyPrefix-add'),
+                    onPressed: controller.addEmpty,
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('添加地址'),
+                  ),
+              ],
+            ),
+            Text(
+              !enabled && readOnlyHint != null
+                  ? readOnlyHint!
+                  : '可选。主地址失效时按顺序尝试，直到成功或全部尝试完毕。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            for (var i = 0; i < entries.length; i++) ...[
+              const SizedBox(height: AppSpace.sm),
+              Row(
+                key: ObjectKey(entries[i]),
+                children: [
+                  SizedBox(
+                    width: 24,
+                    child: Text(
+                      '${i + 1}',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpace.xs),
+                  Expanded(
+                    child: TextField(
+                      key: ValueKey('$keyPrefix-row-$i'),
+                      controller: entries[i].controller,
+                      focusNode: entries[i].focusNode,
+                      enabled: enabled,
+                      minLines: 1,
+                      maxLines: 2,
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.done,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      onChanged: (value) => controller.paste(i, value),
+                      onEditingComplete: () {
+                        if (i + 1 < entries.length) {
+                          entries[i + 1].focusNode.requestFocus();
+                        } else {
+                          controller.addEmpty();
+                        }
+                      },
+                      decoration: InputDecoration(
+                        labelText: '备用地址 ${i + 1}',
+                        hintText: 'https://example.com/config.json',
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AppSpace.md,
+                          vertical: AppSpace.md,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (enabled) ...[
+                    const SizedBox(width: AppSpace.xs),
+                    IconButton(
+                      key: ValueKey('$keyPrefix-up-$i'),
+                      tooltip: '上移备用地址 ${i + 1}',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: i == 0 ? null : () => controller.moveBy(i, -1),
+                      icon: const Icon(Icons.keyboard_arrow_up, size: 18),
+                    ),
+                    IconButton(
+                      key: ValueKey('$keyPrefix-down-$i'),
+                      tooltip: '下移备用地址 ${i + 1}',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: i == entries.length - 1
+                          ? null
+                          : () => controller.moveBy(i, 1),
+                      icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+                    ),
+                    IconButton(
+                      key: ValueKey('$keyPrefix-remove-$i'),
+                      tooltip: '移除备用地址 ${i + 1}',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => controller.removeAt(i),
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// 编辑弹窗的返回值。
 class _EditResult {
-  const _EditResult({required this.name, required this.origin});
+  const _EditResult({
+    required this.name,
+    required this.origin,
+    required this.backupUrls,
+  });
 
   final String name;
   final String origin;
+  final List<String> backupUrls;
 }
 
 /// 配置编辑弹窗：名称 + 源地址。
@@ -1711,6 +2021,7 @@ class _EditConfigDialog extends StatefulWidget {
 class _EditConfigDialogState extends State<_EditConfigDialog> {
   late final TextEditingController _name;
   late final TextEditingController _origin;
+  late final _BackupAddressListController _backups;
 
   bool get _isBridge => widget.record.bridgeInterfaceKey.trim().isNotEmpty;
 
@@ -1719,18 +2030,26 @@ class _EditConfigDialogState extends State<_EditConfigDialog> {
     super.initState();
     _name = TextEditingController(text: widget.record.name);
     _origin = TextEditingController(text: widget.record.origin);
+    _backups = _BackupAddressListController(widget.record.backupUrls);
   }
 
   @override
   void dispose() {
     _name.dispose();
     _origin.dispose();
+    _backups.dispose();
     super.dispose();
   }
 
   void _submit() {
-    Navigator.of(context)
-        .pop(_EditResult(name: _name.text.trim(), origin: _origin.text.trim()));
+    final origin = _origin.text.trim();
+    Navigator.of(context).pop(
+      _EditResult(
+        name: _name.text.trim(),
+        origin: origin,
+        backupUrls: _backups.resolve(primary: origin),
+      ),
+    );
   }
 
   @override
@@ -1741,32 +2060,41 @@ class _EditConfigDialogState extends State<_EditConfigDialog> {
       title: const Text('编辑配置'),
       content: SizedBox(
         width: 520,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              key: const ValueKey('config-edit-name'),
-              controller: _name,
-              autofocus: true,
-              decoration: const InputDecoration(labelText: '配置名称'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('config-edit-origin'),
-              controller: _origin,
-              enabled: !_isBridge,
-              maxLines: 3,
-              minLines: 1,
-              decoration: InputDecoration(
-                labelText: '配置源地址',
-                helperText: _isBridge
-                    ? '地址由安卓设备决定，不能在这里修改'
-                    : '改地址会立即按新地址重新拉取，失败则保留原配置',
-                helperMaxLines: 2,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('config-edit-name'),
+                controller: _name,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: '配置名称'),
               ),
-            ),
-          ],
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('config-edit-origin'),
+                controller: _origin,
+                enabled: !_isBridge,
+                maxLines: 3,
+                minLines: 1,
+                decoration: InputDecoration(
+                  labelText: '配置源地址',
+                  helperText: _isBridge
+                      ? '地址由安卓设备决定，不能在这里修改'
+                      : '改地址会立即按新地址重新拉取，失败则保留原配置',
+                  helperMaxLines: 2,
+                ),
+              ),
+              const SizedBox(height: 12),
+              _BackupAddressEditor(
+                controller: _backups,
+                keyPrefix: 'config-edit-backups',
+                enabled: !_isBridge,
+                readOnlyHint: '备用地址由安卓设备管理。',
+              ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -1839,182 +2167,182 @@ class _SavedConfigs extends StatelessWidget {
     final records = state.savedConfigs;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (records.isEmpty) {
-      return const Align(
-        alignment: Alignment.centerLeft,
-        child: Text('还没有保存的配置。'),
+      return const SliverToBoxAdapter(
+        child: Align(alignment: Alignment.centerLeft, child: Text('还没有保存的配置。')),
       );
     }
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('已保存的配置', style: theme.textTheme.titleMedium),
-              const Spacer(),
-              TextButton.icon(
-                key: const ValueKey('config-refresh-all'),
-                onPressed: busyAll ? null : onRefreshAll,
-                icon: busyAll
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh, size: 18),
-                label: Text(busyAll ? '刷新中…' : '全部刷新'),
+              Row(
+                children: [
+                  Text('已保存的配置', style: theme.textTheme.titleMedium),
+                  const Spacer(),
+                  TextButton.icon(
+                    key: const ValueKey('config-refresh-all'),
+                    onPressed: busyAll ? null : onRefreshAll,
+                    icon: busyAll
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh, size: 18),
+                    label: Text(busyAll ? '刷新中…' : '全部刷新'),
+                  ),
+                ],
               ),
+              const SizedBox(height: 4),
+              Text(
+                '点击任意一行即可切换配置。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
             ],
           ),
-          const SizedBox(height: 4),
-          Text(
-            '点击任意一行即可切换配置。',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: ListView.builder(
-              itemCount: records.length,
-              itemBuilder: (context, index) {
-                final record = records[index];
-                final busy = busyIds.contains(record.id);
-                return ListTile(
-                  key: ValueKey('config-row-${record.id}'),
-                  dense: true,
-                  selected: record.isActive,
-                  // 当前生效项再点一次没有意义，置空让指针反馈也不出现。
-                  onTap: record.isActive ? null : () => onActivate(record.id),
-                  title: Row(
-                    children: [
-                      Flexible(child: Text(record.name)),
-                      if (state.androidExecutionLabelForRecord(record) !=
-                          '桌面运行') ...[
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: TagChip(
-                            keyValue: 'config-android-badge-${record.id}',
-                            label: state.androidExecutionLabelForRecord(record),
-                          ),
+        ),
+        SliverList.builder(
+          itemCount: records.length,
+          itemBuilder: (context, index) {
+            final record = records[index];
+            final busy = busyIds.contains(record.id);
+            return ListTile(
+              key: ValueKey('config-row-${record.id}'),
+              dense: true,
+              selected: record.isActive,
+              // 当前生效项再点一次没有意义，置空让指针反馈也不出现。
+              onTap: record.isActive ? null : () => onActivate(record.id),
+              title: Row(
+                children: [
+                  Flexible(child: Text(record.name)),
+                  if (state.androidExecutionLabelForRecord(record) !=
+                      '桌面运行') ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: TagChip(
+                        keyValue: 'config-android-badge-${record.id}',
+                        label: state.androidExecutionLabelForRecord(record),
+                      ),
+                    ),
+                  ],
+                  if (record.isActive) ...[
+                    const SizedBox(width: 8),
+                    TagChip(
+                      keyValue: 'config-active-badge-${record.id}',
+                      label: '使用中',
+                      emphasized: true,
+                    ),
+                  ],
+                ],
+              ),
+              // 用 Text 而不是 SelectableText：可选文本自带手势识别，
+              // 会和整行的 onTap 抢点击——实测点副标题区域切不动配置，
+              // 而那块正是用户抱怨「能点的区域太小」的地方。
+              subtitle: ConfigSourceStatusView(
+                key: ValueKey('config-list-source-${record.id}'),
+                record: record,
+                metadata: _configRowMetadata(record, nowMs: nowMs),
+              ),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (busy)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 26),
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  else ...[
+                    IconButton(
+                      key: ValueKey('config-edit-${record.id}'),
+                      tooltip: '编辑名称与地址',
+                      onPressed: () => onEdit(record.id),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
+                    IconButton(
+                      key: ValueKey('config-refresh-${record.id}'),
+                      tooltip: '重新拉取该配置的站点',
+                      onPressed: () => onRefresh(record.id),
+                      icon: const Icon(Icons.refresh, size: 18),
+                    ),
+                  ],
+                  MenuAnchor(
+                    style: const MenuStyle(
+                      backgroundColor: WidgetStatePropertyAll(
+                        Colors.transparent,
+                      ),
+                      surfaceTintColor: WidgetStatePropertyAll(
+                        Colors.transparent,
+                      ),
+                      elevation: WidgetStatePropertyAll(0),
+                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                    ),
+                    builder: (context, menu, _) => IconButton(
+                      key: ValueKey('config-menu-${record.id}'),
+                      tooltip: '更多',
+                      icon: const Icon(Icons.more_vert),
+                      onPressed: busy
+                          ? null
+                          : () {
+                              if (menu.isOpen) {
+                                menu.close();
+                              } else {
+                                menu.open();
+                              }
+                            },
+                    ),
+                    menuChildren: [
+                      GlassPane(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: AppSpace.xs,
                         ),
-                      ],
-                      if (record.isActive) ...[
-                        const SizedBox(width: 8),
-                        TagChip(
-                          keyValue: 'config-active-badge-${record.id}',
-                          label: '使用中',
-                          emphasized: true,
-                        ),
-                      ],
-                    ],
-                  ),
-                  // 用 Text 而不是 SelectableText：可选文本自带手势识别，
-                  // 会和整行的 onTap 抢点击——实测点副标题区域切不动配置，
-                  // 而那块正是用户抱怨「能点的区域太小」的地方。
-                  subtitle: ConfigSourceStatusView(
-                    key: ValueKey('config-list-source-${record.id}'),
-                    record: record,
-                    metadata: _configRowMetadata(record, nowMs: nowMs),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (busy)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 26),
-                          child: SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      else ...[
-                        IconButton(
-                          key: ValueKey('config-edit-${record.id}'),
-                          tooltip: '编辑名称与地址',
-                          onPressed: () => onEdit(record.id),
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                        ),
-                        IconButton(
-                          key: ValueKey('config-refresh-${record.id}'),
-                          tooltip: '重新拉取该配置的站点',
-                          onPressed: () => onRefresh(record.id),
-                          icon: const Icon(Icons.refresh, size: 18),
-                        ),
-                      ],
-                      MenuAnchor(
-                        style: const MenuStyle(
-                          backgroundColor: WidgetStatePropertyAll(
-                            Colors.transparent,
-                          ),
-                          surfaceTintColor: WidgetStatePropertyAll(
-                            Colors.transparent,
-                          ),
-                          elevation: WidgetStatePropertyAll(0),
-                          padding: WidgetStatePropertyAll(EdgeInsets.zero),
-                        ),
-                        builder: (context, menu, _) => IconButton(
-                          key: ValueKey('config-menu-${record.id}'),
-                          tooltip: '更多',
-                          icon: const Icon(Icons.more_vert),
-                          onPressed: busy
-                              ? null
-                              : () {
-                                  if (menu.isOpen) {
-                                    menu.close();
-                                  } else {
-                                    menu.open();
-                                  }
-                                },
-                        ),
-                        menuChildren: [
-                          GlassPane(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: AppSpace.xs,
-                            ),
-                            borderRadius: AppRadius.mdAll,
-                            child: Material(
-                              type: MaterialType.transparency,
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  MenuItemButton(
-                                    onPressed: () =>
-                                        onCopyOrigin(record.origin),
-                                    child: const Text('复制来源地址'),
-                                  ),
-                                  MenuItemButton(
-                                    onPressed: () => onDelete(record.id),
-                                    child: const Text('删除'),
-                                  ),
-                                  if (_canExecute(record))
-                                    MenuItemButton(
-                                      onPressed: () =>
-                                          onRunOnAndroid(record.id),
-                                      child: const Text('在安卓环境运行此配置'),
-                                    ),
-                                  if (state.androidExecutionForRecord(record) !=
-                                      null)
-                                    MenuItemButton(
-                                      onPressed: () => onRunOnPc(record.id),
-                                      child: const Text('切回桌面运行'),
-                                    ),
-                                ],
+                        borderRadius: AppRadius.mdAll,
+                        child: Material(
+                          type: MaterialType.transparency,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              MenuItemButton(
+                                onPressed: () => onCopyOrigin(record.origin),
+                                child: const Text('复制来源地址'),
                               ),
-                            ),
+                              MenuItemButton(
+                                onPressed: () => onDelete(record.id),
+                                child: const Text('删除'),
+                              ),
+                              if (_canExecute(record))
+                                MenuItemButton(
+                                  onPressed: () => onRunOnAndroid(record.id),
+                                  child: const Text('在安卓环境运行此配置'),
+                                ),
+                              if (state.androidExecutionForRecord(record) !=
+                                  null)
+                                MenuItemButton(
+                                  onPressed: () => onRunOnPc(record.id),
+                                  child: const Text('切回桌面运行'),
+                                ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
                     ],
                   ),
-                );
-              },
-            ),
-          ),
-        ],
-      ),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 }
@@ -3291,6 +3619,7 @@ String _configRowMetadata(ConfigRecord record, {required int nowMs}) {
   final parts = <String>[
     '站点 ${record.siteCount}',
     '直播 ${record.liveCount}',
+    if (record.backupUrls.isNotEmpty) '备用 ${record.backupUrls.length}',
     '更新 ${record.updatedAt.toLocal()}',
   ];
   final error = record.lastCheckError?.trim() ?? '';

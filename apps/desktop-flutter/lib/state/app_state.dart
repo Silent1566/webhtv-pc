@@ -111,6 +111,7 @@ import '../core/playback_lines.dart';
 import '../core/playback_platform.dart';
 import '../core/player_buttons.dart';
 import '../core/outbound_proxy.dart';
+import '../core/config_failover.dart';
 import '../core/parse_failover.dart';
 import '../core/player_options.dart';
 import '../core/edited_hls_timeline.dart';
@@ -322,6 +323,32 @@ enum _ConfigRefreshOutcome {
 
   /// 用户在这几秒里改过配置（导入/切换/编辑/删除）：本轮作废。
   skipped,
+}
+
+/// 配置抓取在一次候选尝试中的结局。
+class _ConfigFetchResult {
+  const _ConfigFetchResult({
+    required this.imported,
+    required this.attemptedAddress,
+    required this.failoverUsed,
+    required this.fromRepository,
+  });
+
+  final ImportedConfig imported;
+
+  /// 本次实际命中的候选地址（`imported.origin` 可能是其重定向后的最终地址）。
+  final String attemptedAddress;
+
+  /// 主地址失败后由备用地址命中。
+  final bool failoverUsed;
+
+  /// 命中的内容本身是配置仓库（校验值属于条目地址而非仓库地址）。
+  final bool fromRepository;
+}
+
+/// 配置抓取被更新一轮操作作废时抛出。
+class _ConfigFetchCancelled implements Exception {
+  const _ConfigFetchCancelled();
 }
 
 /// 管理型（ADB）记录的内部传输标记（`configs.bridge_transport`）。
@@ -6268,7 +6295,11 @@ class AppState extends ChangeNotifier
   /// 导入配置（URL / 文件路径 / JSON 文本）。
   ///
   /// 失败时**不覆盖**已有配置（§7.4.1、§7.5），并保留可定位错误。
-  Future<bool> importConfig(String input, {String? displayName}) async {
+  Future<bool> importConfig(
+    String input, {
+    String? displayName,
+    List<String> backupAddresses = const [],
+  }) async {
     _configPhase = LoadPhase.loading;
     _lastError = null;
     _importDiagnosticsSummary = null;
@@ -6282,19 +6313,31 @@ class AppState extends ChangeNotifier
       final mutationEpoch = ++_configMutationEpoch;
       // 这里**不再**做 Node 运行时门禁：缺 Node 只影响猫源 bundle，由
       // `ConfigImportService.import` 在猫源分支上单独报 configCatRuntimeMissing。
-      final importService = _importService;
-      final source = ConfigSource.parse(input);
-      var imported = await importService.import(source);
-      var repositoryIndex = 0;
-
-      if (imported.isRepository) {
-        // §7.4.2：默认第一项；切换条目时保留各条目独立配置记录。
-        log.info(
-          '导入配置仓库 entries=${imported.repositoryEntries.length} '
-          'origin=${redactUrl(imported.origin)}',
+      final normalizedBackups = normalizeConfigBackupAddresses(
+        input,
+        backupAddresses,
+      );
+      final _ConfigFetchResult fetched;
+      try {
+        fetched = await _fetchConfigWithFailover(
+          primary: input,
+          backups: normalizedBackups,
+          isCurrent: () => mutationEpoch == _configMutationEpoch,
         );
-        imported = await importService.expandRepository(imported);
+      } on _ConfigFetchCancelled {
+        throw _staleConfigMutation();
       }
+      final imported = fetched.imported;
+      const repositoryIndex = 0;
+      if (fetched.fromRepository) {
+        // §7.4.2：默认第一项；切换条目时保留各条目独立配置记录。
+        log.info('导入配置仓库 origin=${redactUrl(fetched.attemptedAddress)}');
+      }
+      final nextBackups = configBackupsAfterAddressSwitch(
+        currentPrimary: input,
+        backups: normalizedBackups,
+        nextPrimary: imported.origin,
+      );
 
       final config = imported.config;
       if (config == null) {
@@ -6318,7 +6361,10 @@ class AppState extends ChangeNotifier
       // 选当前站点时会按**记录 id** 取本配置的手动顺序/屏蔽集合（`siteListScopeKey`），
       // 记录还停在上一份时就会读到别人的屏蔽——表现为「刚导入的配置里，被屏蔽站点
       // 被选成当前站点」，而且本次会话不会自愈。
-      final name = displayName ?? config.name ?? source.displayName;
+      final name =
+          displayName ??
+          config.name ??
+          _configAddressDisplayName(fetched.attemptedAddress);
       final importSourceKey = LocalSourceKey.of(imported.origin);
       final recordId = _database?.saveConfig(
         name: name,
@@ -6329,6 +6375,7 @@ class AppState extends ChangeNotifier
         repositoryEntries: imported.repositoryEntries,
         siteCount: config.sites.length,
         liveCount: config.lives.length,
+        backupUrls: nextBackups,
         makeActive: true,
         // 本机源的身份必须在导入时就写进去：历史行一直按 `local|<origin>`
         // 记录来源，配置这边不带身份就永远查不到「这条记录属于哪份配置」，
@@ -6561,6 +6608,7 @@ class AppState extends ChangeNotifier
     int id, {
     required String name,
     required String origin,
+    List<String>? backupUrls,
   }) async {
     final database = _database;
     if (database == null) {
@@ -6578,6 +6626,10 @@ class AppState extends ChangeNotifier
     }
     final trimmedName = name.trim();
     final trimmedOrigin = origin.trim();
+    final requestedBackups = normalizeConfigBackupAddresses(
+      trimmedOrigin,
+      backupUrls ?? record.backupUrls,
+    );
     _lastError = null;
 
     final isBridge = record.bridgeInterfaceKey.trim().isNotEmpty;
@@ -6603,37 +6655,51 @@ class AppState extends ChangeNotifier
     final nextName = trimmedName.isEmpty ? record.name : trimmedName;
     final mutationEpoch = ++_configMutationEpoch;
     if (trimmedOrigin == record.origin.trim()) {
-      database.updateConfigIdentity(id, name: nextName);
+      database.updateConfigIdentity(
+        id,
+        name: nextName,
+        backupUrls: requestedBackups,
+      );
       _configs = database.listConfigs();
       if (_activeRecord?.id == id) _activeRecord = database.activeConfig();
       notifyListeners();
       return true;
     }
 
-    // 地址变了：先验证，验证通过才动库。
-    final imported = await _fetchConfigForRefresh(trimmedOrigin);
-    if (imported == null) return false;
+    // 地址变了：先验证（主地址失败时按备用地址回退），验证通过才动库。
+    final fetched = await _fetchConfigForRefresh(
+      trimmedOrigin,
+      backupAddresses: requestedBackups,
+    );
+    if (fetched == null) return false;
     if (mutationEpoch != _configMutationEpoch) {
       _lastError = _staleConfigMutation();
       _notifyIfAlive();
       return false;
     }
+    final imported = fetched.imported;
     final config = imported.config;
     if (config == null) {
       _lastError = AppError(
         AppErrorKind.configInvalid,
         '新地址没有可用配置',
-        detail: redactUrl(trimmedOrigin),
+        detail: redactUrl(fetched.attemptedAddress),
       );
       _notifyIfAlive();
       return false;
     }
     final sourceKey = LocalSourceKey.of(imported.origin);
+    final nextBackups = configBackupsAfterAddressSwitch(
+      currentPrimary: trimmedOrigin,
+      backups: requestedBackups,
+      nextPrimary: imported.origin,
+    );
     database.updateConfigIdentity(
       id,
       name: nextName,
       origin: imported.origin,
       sourceKey: sourceKey,
+      backupUrls: nextBackups,
     );
     database.refreshConfigContent(
       id,
@@ -6643,6 +6709,7 @@ class AppState extends ChangeNotifier
       contentType: imported.contentType,
       origin: imported.origin,
       sourceKey: sourceKey,
+      backupUrls: nextBackups,
       etag: imported.etag,
       lastModified: imported.lastModified,
     );
@@ -6659,19 +6726,120 @@ class AppState extends ChangeNotifier
     return true;
   }
 
-  /// 重新拉取一条配置的内容（不落库）。失败时把错误写进 [lastError] 并返回 null。
-  Future<ImportedConfig?> _fetchConfigForRefresh(
-    String input, {
+  String _configAddressDisplayName(String address) {
+    try {
+      return ConfigSource.parse(address).displayName;
+    } on AppError {
+      return redactUrl(address);
+    }
+  }
+
+  /// 拉取单个候选地址：解析 + 抓取 + 默认仓库展开（不写库）。
+  Future<_ConfigFetchResult> _fetchSingleConfigAddress(
+    String address, {
+    ConfigValidators? validators,
+    int repositoryIndex = 0,
+  }) async {
+    final source = ConfigSource.parse(address);
+    var imported = await _importService.import(source, validators: validators);
+    final fromRepository = imported.isRepository;
+    if (!imported.notModified && fromRepository) {
+      // §7.4.2：默认第一项；仓库记录按其保存的条目下标展开。
+      imported = await _importService.expandRepository(
+        imported,
+        index: repositoryIndex,
+      );
+    }
+    return _ConfigFetchResult(
+      imported: imported,
+      attemptedAddress: address,
+      failoverUsed: false,
+      fromRepository: fromRepository,
+    );
+  }
+
+  /// 依次尝试主地址与全部备用地址，成功即停止，遍历完仍失败则抛出最后错误。
+  ///
+  /// 条件请求校验值只送给原主地址，备用地址使用自己的响应校验值。
+  Future<_ConfigFetchResult> _fetchConfigWithFailover({
+    required String primary,
+    required Iterable<String> backups,
+    ConfigValidators? primaryValidators,
+    int repositoryIndex = 0,
     bool Function()? isCurrent,
   }) async {
-    try {
-      final source = ConfigSource.parse(input);
-      var imported = await _importService.import(source);
-      if (imported.isRepository) {
-        // 与导入路径一致：仓库默认用第一项（§7.4.2）。
-        imported = await _importService.expandRepository(imported);
+    final candidates = configFailoverCandidates(
+      primary: primary,
+      backups: backups,
+    );
+    if (candidates.isEmpty) {
+      throw AppError(AppErrorKind.configInvalid, '配置输入为空');
+    }
+    AppError? lastError;
+    for (var index = 0; index < candidates.length; index++) {
+      if (isCurrent != null && !isCurrent()) {
+        throw const _ConfigFetchCancelled();
       }
-      return imported;
+      final address = candidates[index];
+      try {
+        final result = await _fetchSingleConfigAddress(
+          address,
+          validators: index == 0 ? primaryValidators : null,
+          repositoryIndex: repositoryIndex,
+        );
+        if (index > 0) {
+          log.info(
+            '配置主地址失败，已回退备用地址：'
+            '${redactUrl(candidates.first)} → ${redactUrl(address)}',
+            scope: 'config',
+          );
+        }
+        return _ConfigFetchResult(
+          imported: result.imported,
+          attemptedAddress: address,
+          failoverUsed: index > 0,
+          fromRepository: result.fromRepository,
+        );
+      } catch (error) {
+        if (isCurrent != null && !isCurrent()) {
+          throw const _ConfigFetchCancelled();
+        }
+        final failure = error is AppError
+            ? error
+            : AppError(AppErrorKind.unknown, '$error', cause: error);
+        lastError = failure;
+        if (index + 1 < candidates.length) {
+          log.warning(
+            '配置地址拉取失败，尝试下一个地址（${index + 1}/${candidates.length}）：'
+            '${redactUrl(address)}（${failure.logLine}）',
+            scope: 'config',
+          );
+        }
+      }
+    }
+    throw lastError ?? AppError(AppErrorKind.configInvalid, '没有可用的配置地址');
+  }
+
+  /// 重新拉取一条配置的内容（不落库）。失败时把错误写进 [lastError] 并返回 null。
+  Future<_ConfigFetchResult?> _fetchConfigForRefresh(
+    String input, {
+    List<String> backupAddresses = const [],
+    bool Function()? isCurrent,
+    ConfigValidators? primaryValidators,
+    int repositoryIndex = 0,
+  }) async {
+    try {
+      final result = await _fetchConfigWithFailover(
+        primary: input,
+        backups: backupAddresses,
+        primaryValidators: primaryValidators,
+        repositoryIndex: repositoryIndex,
+        isCurrent: isCurrent,
+      );
+      if (isCurrent != null && !isCurrent()) return null;
+      return result;
+    } on _ConfigFetchCancelled {
+      return null;
     } catch (error) {
       if (isCurrent != null && !isCurrent()) return null;
       _lastError = error is AppError
@@ -6790,28 +6958,42 @@ class AppState extends ChangeNotifier
       return true;
     }
 
-    final imported = await _fetchConfigForRefresh(
+    final fetched = await _fetchConfigForRefresh(
       record.origin,
+      backupAddresses: record.backupUrls,
       isCurrent: placeholder ? isCurrent : null,
     );
     if (placeholder && !isCurrent()) return false;
-    if (imported == null) return false;
+    if (fetched == null) return false;
     if (_disposed || !identical(database, _database)) return false;
     if (mutationEpoch != _configMutationEpoch) {
       _lastError = _staleConfigMutation();
       _notifyIfAlive();
       return false;
     }
+    final imported = fetched.imported;
     final config = imported.config;
     if (config == null) {
       _lastError = AppError(
         AppErrorKind.configInvalid,
         '来源没有可用配置',
-        detail: redactUrl(record.origin),
+        detail: redactUrl(fetched.attemptedAddress),
       );
       _notifyIfAlive();
       return false;
     }
+    final nextBackups = configBackupsAfterAddressSwitch(
+      currentPrimary: record.origin,
+      backups: record.backupUrls,
+      nextPrimary: imported.origin,
+    );
+    // 备用地址切换必须保住原播放源身份，否则按源过滤的历史记录会在用户
+    // 无感知的自动回退后变成「其他来源」。与安卓版保持 interfaceKey 不变同义。
+    final sourceKey = fetched.failoverUsed || imported.origin == record.origin
+        ? (record.sourceKey.trim().isNotEmpty
+              ? record.sourceKey.trim()
+              : LocalSourceKey.of(record.origin))
+        : LocalSourceKey.of(imported.origin);
     database.refreshConfigContent(
       id,
       json: config.toJson(),
@@ -6819,7 +7001,8 @@ class AppState extends ChangeNotifier
       liveCount: config.lives.length,
       contentType: imported.contentType,
       origin: imported.origin,
-      sourceKey: LocalSourceKey.of(imported.origin),
+      sourceKey: sourceKey,
+      backupUrls: nextBackups,
       etag: imported.etag,
       lastModified: imported.lastModified,
     );
@@ -7324,15 +7507,18 @@ class AppState extends ChangeNotifier
         identical(database, _database) &&
         epoch == _configMutationEpoch;
     try {
-      final source = ConfigSource.parse(record.origin);
-      var imported = await _importService.import(
-        source,
-        validators: ConfigValidators(
+      final fetched = await _fetchConfigWithFailover(
+        primary: record.origin,
+        backups: record.backupUrls,
+        primaryValidators: ConfigValidators(
           etag: record.etag,
           lastModified: record.lastModified,
         ),
+        repositoryIndex: record.repositoryIndex ?? 0,
+        isCurrent: isCurrent,
       );
       if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
+      final imported = fetched.imported;
       if (imported.notModified) {
         _collectImportedAdRuleCandidates(
           parseConfigRecord(record.json),
@@ -7348,15 +7534,7 @@ class AppState extends ChangeNotifier
         );
         return _ConfigRefreshOutcome.unchanged;
       }
-      final fromRepository = imported.isRepository;
-      if (fromRepository) {
-        // 仓库记录要展开的是用户当初选的那一条，不是「永远第一项」。
-        imported = await _importService.expandRepository(
-          imported,
-          index: record.repositoryIndex ?? 0,
-        );
-        if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
-      }
+      final fromRepository = fetched.fromRepository;
       // 仓库记录的 origin 是**仓库**地址，而展开后的校验值属于**条目**地址；
       // 存回去等于下一轮拿条目 ETag 去问仓库，永远对不上。仓库记录只靠摘要判断。
       final etag = fromRepository ? '' : imported.etag;
@@ -7366,17 +7544,39 @@ class AppState extends ChangeNotifier
         throw AppError(
           AppErrorKind.configInvalid,
           '来源没有可用配置',
-          detail: redactUrl(record.origin),
+          detail: redactUrl(fetched.attemptedAddress),
         );
       }
       final hash = configRecordContentHash(config.toJson());
+      final nextBackups = configBackupsAfterAddressSwitch(
+        currentPrimary: record.origin,
+        backups: record.backupUrls,
+        nextPrimary: imported.origin,
+      );
+      final nextSourceKey = fetched.failoverUsed || imported.origin == record.origin
+          ? (record.sourceKey.trim().isNotEmpty
+                ? record.sourceKey.trim()
+                : LocalSourceKey.of(record.origin))
+          : LocalSourceKey.of(imported.origin);
       if (hash == record.contentHash) {
-        _collectImportedAdRuleCandidates(config, record.name, record.origin);
+        _collectImportedAdRuleCandidates(config, record.name, imported.origin);
+        if (fetched.failoverUsed) {
+          database.updateConfigIdentity(
+            record.id,
+            name: record.name,
+            origin: imported.origin,
+            sourceKey: nextSourceKey,
+            backupUrls: nextBackups,
+          );
+        }
         // 服务端没给校验值也能增量：内容摘要是最终判据。
+        // 备用地址命中时 etag/lastModified 属于新主地址，必须允许清空旧值。
         database.markConfigChecked(
           record.id,
-          etag: etag.isEmpty ? null : etag,
-          lastModified: lastModified.isEmpty ? null : lastModified,
+          etag: fetched.failoverUsed ? etag : (etag.isEmpty ? null : etag),
+          lastModified: fetched.failoverUsed
+              ? lastModified
+              : (lastModified.isEmpty ? null : lastModified),
           contentHash: hash,
         );
         return _ConfigRefreshOutcome.unchanged;
@@ -7392,7 +7592,8 @@ class AppState extends ChangeNotifier
         liveCount: config.lives.length,
         contentType: imported.contentType,
         origin: imported.origin,
-        sourceKey: LocalSourceKey.of(imported.origin),
+        sourceKey: nextSourceKey,
+        backupUrls: nextBackups,
         etag: etag,
         lastModified: lastModified,
       );
@@ -7416,6 +7617,8 @@ class AppState extends ChangeNotifier
         }
       }
       return _ConfigRefreshOutcome.changed;
+    } on _ConfigFetchCancelled {
+      return _ConfigRefreshOutcome.skipped;
     } on AppError catch (error) {
       if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       _recordConfigCheckFailure(database, record, error);
