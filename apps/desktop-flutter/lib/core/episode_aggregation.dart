@@ -402,8 +402,9 @@ String _episodeSourceText(String name) => EpisodeFileSize.strip(name)
     );
     if (number != null) seasons.add(number);
   }
-  if (RegExp(r'^\d{1,3}$').hasMatch(text)) {
-    final number = int.parse(text);
+  final numeric = _numericEpisode.firstMatch(text);
+  if (numeric != null) {
+    final number = int.parse(numeric.group(1)!);
     if (!const {480, 576, 720}.contains(number)) numbers.add(number);
   }
   if (numbers.length > 1 ||
@@ -442,6 +443,11 @@ int _explicitSeason(String name) {
   return seasons.length == 1 ? seasons.single : -1;
 }
 
+// 06_4K 和 06 是同一集。只允许明确的画质后缀，不能凭数字前缀合并范围或任意标题。
+final _numericEpisode = RegExp(
+  r'^(\d{1,3})(?:[._\s-]+(?:[48]k|(?:480|720|1080|2160|4320)p|1080i|[fu]hd))?$',
+  caseSensitive: false,
+);
 final _seasonEpisode = RegExp(
   r'(?<![a-z0-9])s(\d{1,2})[-._\s]*e(\d{1,3})(?!\d)',
   caseSensitive: false,
