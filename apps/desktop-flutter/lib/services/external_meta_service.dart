@@ -126,13 +126,21 @@ class ExternalMetaService {
     bool enrich = false,
   }) async {
     if (!isEnabled) return const [];
+    Future<List<MetaCandidate>> fetch(MetaQuery q) async => switch (source) {
+      MetaSourceKind.douban =>
+        await _douban?.searchMeta(q, enrich: enrich) ?? const [],
+      MetaSourceKind.bangumi => await _bangumi?.search(q) ?? const [],
+      MetaSourceKind.tmdb ||
+      MetaSourceKind.wikidata ||
+      MetaSourceKind.source ||
+      MetaSourceKind.imdb => const [],
+    };
     try {
-      return switch (source) {
-        MetaSourceKind.douban =>
-          await _douban?.searchMeta(query, enrich: enrich) ?? const [],
-        MetaSourceKind.bangumi => await _bangumi?.search(query) ?? const [],
-        MetaSourceKind.tmdb || MetaSourceKind.wikidata || MetaSourceKind.source || MetaSourceKind.imdb => const [],
-      };
+      final primary = await fetch(query);
+      if (primary.isNotEmpty || !isEnabled) return primary;
+      final split = query.splitYear();
+      if (split == null) return primary;
+      return await fetch(split);
     } catch (_) {
       _note('候选检索失败：${source.label}', warn: true);
       return const [];
@@ -529,6 +537,33 @@ class ExternalMetaService {
     return ExternalDetail(identity: identity, data: data);
   }
 
+  /// 在指定外部源中按 [query] 自动匹配唯一候选。
+  ///
+  /// 与 TMDB 的年份拆分机制一致：先按原始查询检索并裁决；未命中且标题含可拆分年份
+  /// （如 `爱我2025` → `爱我` + `2025`）时，再拆出年份重试一次。
+  Future<MetaCandidate?> _matchExternal(
+    MetaQuery query,
+    MetaSourceKind source, {
+    required bool Function() isCurrent,
+  }) async {
+    Future<List<MetaCandidate>> search(MetaQuery q) => switch (source) {
+      MetaSourceKind.douban =>
+        _douban?.searchMeta(q) ?? Future.value(const <MetaCandidate>[]),
+      MetaSourceKind.bangumi =>
+        _bangumi?.search(q) ?? Future.value(const <MetaCandidate>[]),
+      _ => Future.value(const <MetaCandidate>[]),
+    };
+    final candidates = await search(query);
+    if (!isCurrent()) return null;
+    final chosen = MetaMatchRules.choose(candidates, query: query);
+    if (chosen != null) return chosen;
+    final split = query.splitYear();
+    if (split == null) return null;
+    final retried = await search(split);
+    if (!isCurrent()) return null;
+    return MetaMatchRules.choose(retried, query: split);
+  }
+
   Future<ExternalDetail?> _doubanDetail(
     MetaQuery query,
     int generation, {
@@ -537,9 +572,11 @@ class ExternalMetaService {
     final douban = _douban;
     if (douban == null) return null;
     try {
-      final candidates = await douban.searchMeta(query);
-      if (!_current(generation)) return null;
-      final chosen = MetaMatchRules.choose(candidates, query: query);
+      final chosen = await _matchExternal(
+        query,
+        MetaSourceKind.douban,
+        isCurrent: () => _current(generation),
+      );
       if (chosen == null) return null;
       final subject = await douban.metaSubject(chosen.identity.id, isTv: chosen.identity.isTv);
       if (!_current(generation) || subject.isEmpty) return null;
@@ -576,20 +613,20 @@ class ExternalMetaService {
     try {
       switch (source) {
         case MetaSourceKind.douban:
-          final douban = _douban;
-          if (douban != null) {
-            resolved = MetaMatchRules.choose(
-              await douban.searchMeta(query),
-              query: query,
-            )?.identity;
+          if (_douban != null) {
+            resolved = (await _matchExternal(
+              query,
+              MetaSourceKind.douban,
+              isCurrent: () => _current(generation),
+            ))?.identity;
           }
         case MetaSourceKind.bangumi:
-          final bangumi = _bangumi;
-          if (bangumi != null) {
-            resolved = MetaMatchRules.choose(
-              await bangumi.search(query),
-              query: query,
-            )?.identity;
+          if (_bangumi != null) {
+            resolved = (await _matchExternal(
+              query,
+              MetaSourceKind.bangumi,
+              isCurrent: () => _current(generation),
+            ))?.identity;
           }
         case MetaSourceKind.tmdb:
           // 确定性映射：有 IMDb 编号就**只**用它，绝不退回按标题猜。
@@ -771,9 +808,11 @@ class ExternalMetaService {
     final bangumi = _bangumi;
     if (bangumi == null) return null;
     try {
-      final candidates = await bangumi.search(query);
-      if (!_current(generation)) return null;
-      final chosen = MetaMatchRules.choose(candidates, query: query);
+      final chosen = await _matchExternal(
+        query,
+        MetaSourceKind.bangumi,
+        isCurrent: () => _current(generation),
+      );
       if (chosen == null) return null;
       final subject = await bangumi.subject(chosen.identity.id);
       if (!_current(generation) || subject.isEmpty) return null;
@@ -854,9 +893,14 @@ class ExternalMetaService {
         final bangumi = _bangumi;
         if (bangumi == null) continue;
         try {
-          final candidates = await bangumi.search(query);
+          final chosen = await _matchExternal(
+            query,
+            MetaSourceKind.bangumi,
+            isCurrent: () =>
+                _current(generation) &&
+                pipeline.orderOf(MetaField.rating).contains(source),
+          );
           if (!_current(generation)) return {};
-          final chosen = MetaMatchRules.choose(candidates, query: query);
           if (chosen == null || !pipeline.orderOf(MetaField.rating).contains(source)) continue;
           final subject = await bangumi.subject(chosen.identity.id);
           if (!_current(generation)) return {};
@@ -873,9 +917,14 @@ class ExternalMetaService {
         final douban = _douban;
         if (douban == null) continue;
         try {
-          final candidates = await douban.searchMeta(query);
+          final chosen = await _matchExternal(
+            query,
+            MetaSourceKind.douban,
+            isCurrent: () =>
+                _current(generation) &&
+                pipeline.orderOf(MetaField.rating).contains(source),
+          );
           if (!_current(generation)) return {};
-          final chosen = MetaMatchRules.choose(candidates, query: query);
           if (chosen == null || !pipeline.orderOf(MetaField.rating).contains(source)) continue;
           final subject = await douban.metaSubject(
             chosen.identity.id,
@@ -946,8 +995,11 @@ class ExternalMetaService {
   ) async {
     try {
       final identity = pinned ??
-          MetaMatchRules.choose(await douban.searchMeta(query), query: query)
-              ?.identity;
+          (await _matchExternal(
+            query,
+            MetaSourceKind.douban,
+            isCurrent: () => _doubanVideosCurrent(epoch),
+          ))?.identity;
       if (identity == null || !_doubanVideosCurrent(epoch)) return const [];
 
       final subject = await douban.metaSubject(identity.id, isTv: identity.isTv);
@@ -985,9 +1037,12 @@ class ExternalMetaService {
     final douban = _douban;
     if (douban == null || !isEnabled) return const ExternalCommentPage();
     try {
-      final candidates = await douban.searchMeta(query);
+      final chosen = await _matchExternal(
+        query,
+        MetaSourceKind.douban,
+        isCurrent: () => _commentsCurrent(generation),
+      );
       if (!_commentsCurrent(generation)) return const ExternalCommentPage();
-      final chosen = MetaMatchRules.choose(candidates, query: query);
       if (chosen == null) {
         _note('短评：豆瓣未命中，跳过');
         return const ExternalCommentPage();
@@ -1058,9 +1113,12 @@ class ExternalMetaService {
     final douban = _douban;
     if (douban == null || !isEnabled) return const ExternalReviewPage();
     try {
-      final candidates = await douban.searchMeta(query);
+      final chosen = await _matchExternal(
+        query,
+        MetaSourceKind.douban,
+        isCurrent: () => _commentsCurrent(generation),
+      );
       if (!_commentsCurrent(generation)) return const ExternalReviewPage();
-      final chosen = MetaMatchRules.choose(candidates, query: query);
       if (chosen == null) {
         _note('影评：豆瓣未命中，跳过');
         return const ExternalReviewPage();

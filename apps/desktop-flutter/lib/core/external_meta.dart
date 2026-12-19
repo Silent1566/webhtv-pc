@@ -158,6 +158,66 @@ class MetaQuery {
     return result;
   }
 
+  /// 生成年份拆分重试查询（复用 TMDB `splitYearQuery` 口径）。
+  ///
+  /// 当标题夹带年份（如 `爱我2025`、`剧名 (2024)`）且首轮检索未命中时，
+  /// 拆出「去噪后的片名 + 年份」再次查询；无年份、纯年份片名（如 `1917`）
+  /// 或拆分结果与首轮查询等价时返回 `null`。
+  MetaQuery? splitYear() {
+    final candidates = queries;
+    final primary = candidates.isNotEmpty ? candidates.first : cleanTitle(title);
+    if (primary.isEmpty) return null;
+    final split =
+        splitYearQuery(
+          keyword: primary,
+          sourceTitle: title,
+          expectedYear: year,
+        ) ??
+        splitYearQuery(keyword: primary, sourceTitle: title);
+    if (split == null) return null;
+    if (normalizeTitle(split.query) == normalizeTitle(primary)) return null;
+
+    final resolvedKind = sourceKind != SourceKind.unknown
+        ? sourceKind
+        : detectSourceKind(title: title);
+    final explicitSeason = sourceSeasonNumber(title);
+    final baseEvidence = episodeEvidence;
+    final preservedEvidence = baseEvidence != null
+        ? (baseEvidence.explicitSeason > 0 || explicitSeason <= 0
+              ? baseEvidence
+              : SourceEpisodeEvidence(
+                  observedCount: baseEvidence.observedCount,
+                  maxEpisodeNumber: baseEvidence.maxEpisodeNumber,
+                  capacityRequired: baseEvidence.capacityRequired,
+                  explicitSeason: explicitSeason,
+                  ongoing: baseEvidence.ongoing,
+                  completed: baseEvidence.completed,
+                ))
+        : (explicitSeason > 0 || episodeCount >= 2
+              ? SourceEpisodeEvidence(
+                  observedCount: episodeCount,
+                  maxEpisodeNumber: episodeCount,
+                  capacityRequired: episodeCount,
+                  explicitSeason: explicitSeason,
+                )
+              : null);
+
+    return MetaQuery(
+      title: split.query,
+      year: split.year,
+      isTv: isTv,
+      episodeCount: episodeCount,
+      aliases: aliases,
+      imdbId: imdbId,
+      sourceKind: resolvedKind,
+      episodeEvidence: preservedEvidence,
+    );
+  }
+
+  /// 有效年份：显式 [year] 优先，缺省时从标题中可拆分的年份回退
+  /// （纯年份片名如 `1917`/`2012` 无法拆分，仍返回 `0` 避免误扣分）。
+  int get effectiveYear => year > 0 ? year : (splitYear()?.year ?? 0);
+
   /// 该查询的类型。
   TmdbMediaType? get mediaType => switch (isTv) {
     true => TmdbMediaType.tv,
@@ -342,9 +402,13 @@ abstract final class MetaMatchRules {
         ? query.sourceKind
         : detectSourceKind(title: query.title);
     final episodeEvidence = query.effectiveEpisodeEvidence;
+    final effectiveYear = query.effectiveYear;
     final scored = <({MetaCandidate candidate, int score, int index})>[];
     final seen = <String>{};
-    final season = sourceSeasonNumber(query.title);
+    final titleSeason = sourceSeasonNumber(query.title);
+    final season = titleSeason > 0
+        ? titleSeason
+        : episodeEvidence.explicitSeason;
     for (var index = 0; index < candidates.length; index++) {
       final candidate = candidates[index];
       // 类型不符的候选直接出局：电影不该顶替剧集，反之亦然。
@@ -374,7 +438,7 @@ abstract final class MetaMatchRules {
       final value = score(
         candidate,
         queries: queries,
-        year: query.year,
+        year: effectiveYear,
         sourceKind: effectiveKind,
         episodeEvidence: episodeEvidence,
       );
@@ -388,8 +452,8 @@ abstract final class MetaMatchRules {
       if (byScore != 0) return byScore;
       final byYear = yearDistance(
         a.candidate.year,
-        query.year,
-      ).compareTo(yearDistance(b.candidate.year, query.year));
+        effectiveYear,
+      ).compareTo(yearDistance(b.candidate.year, effectiveYear));
       if (byYear != 0) return byYear;
       return a.index.compareTo(b.index);
     });

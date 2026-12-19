@@ -792,4 +792,146 @@ void main() {
     // 开关关掉就不该再打豆瓣：额度、限流冷却都是真代价。
     expect(calls, 0);
   });
+
+  group('年份拆分重试机制（对齐 TMDB）', () {
+    const loveSuggestions = [
+      {'id': '1001', 'title': '爱我', 'year': '2010', 'episode': '20', 'type': 'movie'},
+      {'id': '2025', 'title': '爱我', 'year': '2025', 'episode': '24', 'type': 'movie'},
+    ];
+    const loveSubject = {
+      'id': '2025',
+      'title': '爱我',
+      'is_tv': true,
+      'type': 'tv',
+      'year': '2025',
+      'intro': '2025 版简介',
+      'episodes_count': 24,
+      'rating': {'value': 8.3, 'count': 100},
+      'trailers': [
+        {'id': '310001', 'title': '预告片', 'type_name': '预告片'},
+      ],
+    };
+
+    test('爱我2025 首轮未命中后拆分年份重查并命中 2025 版（详情/评分/短评/影评/剧照/视频/候选/Bangumi）', () async {
+      final doubanQueries = <String>[];
+      final bangumiKeywords = <String>[];
+      final service = ExternalMetaService(
+        douban: douban(MockClient((r) async {
+          if (r.url.path == '/j/subject_suggest') {
+            final q = r.url.queryParameters['q'] ?? '';
+            doubanQueries.add(q);
+            return response(q == '爱我' ? loveSuggestions : const []);
+          }
+          if (r.url.path.endsWith('/credits')) return response({'items': []});
+          if (r.url.path.endsWith('/photos')) {
+            return response({'photos': [{'image': {'large': {'url': 'https://img.example/love2025.jpg'}}}]});
+          }
+          if (r.url.path.endsWith('/interests')) {
+            return response({'total': 1, 'interests': [{'comment': '2025 短评'}]});
+          }
+          if (r.url.path.endsWith('/reviews')) {
+            return response({'total': 1, 'reviews': [{'id': '9', 'title': '2025 影评', 'abstract': '摘要'}]});
+          }
+          if (r.url.path.contains('/tv/2025')) return response(loveSubject);
+          return response({}, 404);
+        })),
+        bangumi: BangumiService(minInterval: Duration.zero, client: MockClient((r) async {
+          if (r.method == 'POST') {
+            final body = jsonDecode(r.body) as Map<String, Object?>;
+            final kw = '${body['keyword'] ?? ''}';
+            bangumiKeywords.add(kw);
+            if (kw == '爱我') {
+              return response({'data': [
+                {'id': 5010, 'name_cn': '爱我', 'platform': '国产剧', 'date': '2010-01-01'},
+                {'id': 5025, 'name_cn': '爱我', 'platform': '国产剧', 'date': '2025-03-01'},
+              ]});
+            }
+            return response({'data': []});
+          }
+          if (r.url.path.endsWith('/persons')) return response([]);
+          if (r.url.path.endsWith('/5025')) {
+            return response({'id': 5025, 'name_cn': '爱我', 'summary': 'BGM 2025', 'rating': {'score': 7.9}});
+          }
+          return response({}, 404);
+        })),
+      );
+      addTearDown(service.close);
+      const query = MetaQuery(title: '爱我2025', isTv: true);
+
+      final detail = await service.detail(query);
+      expect(detail?.identity, MetaIdentity.of(MetaSourceKind.douban, TmdbMediaType.tv, 2025));
+      expect(detail?.data.overview, '2025 版简介');
+      expect(detail?.data.photoUrls, contains('https://img.example/love2025.jpg'));
+      expect(doubanQueries, ['爱我2025', '爱我']);
+
+      final ratings = await service.ratingsByTitle(query);
+      expect(ratings, {MetaSourceKind.douban: 8.3, MetaSourceKind.bangumi: 7.9});
+      expect(bangumiKeywords, ['爱我2025', '爱我']);
+
+      final comments = await service.commentsByTitle(query);
+      expect(comments.comments.single.text, '2025 短评');
+
+      final reviews = await service.reviewsByTitle(query);
+      expect(reviews.reviews.single.title, '2025 影评');
+
+      final videos = await service.doubanVideos(query);
+      expect(videos.single.name, '预告片');
+
+      final cands = await service.candidates(query, MetaSourceKind.douban);
+      expect(cands.map((c) => c.identity.id), [1001, 2025]);
+    });
+
+    test('TMDB 已匹配时聚合剧照跨源映射也通过年份拆分命中豆瓣', () async {
+      final service = ExternalMetaService(
+        douban: douban(MockClient((r) async {
+          if (r.url.path == '/j/subject_suggest') {
+            final q = r.url.queryParameters['q'] ?? '';
+            return response(q == '爱我' ? loveSuggestions : const []);
+          }
+          if (r.url.path.endsWith('/photos')) {
+            return response({'photos': [{'image': {'large': {'url': 'https://img.example/agg2025.jpg'}}}]});
+          }
+          return response({}, 404);
+        })),
+      );
+      addTearDown(service.close);
+      final result = await service.resolveFields(
+        const MetaQuery(title: '爱我2025', isTv: true),
+        source: Vod(vodId: 'v1', vodName: '爱我2025'),
+        pipeline: MetaPipeline.defaults,
+        tmdb: const TmdbDetailData(mediaType: TmdbMediaType.tv, title: '爱我', overview: 'TMDB 简介'),
+        tmdbIdentity: MetaIdentity.of(MetaSourceKind.tmdb, TmdbMediaType.tv, 999),
+      );
+      expect(result.primary?.data.photoUrls, contains('https://img.example/agg2025.jpg'));
+    });
+
+    test('纯年份片名不触发拆分重试，且代际失效后取消第二轮拆分请求', () async {
+      final queries = <String>[];
+      final started = Completer<void>();
+      final pending = Completer<http.Response>();
+      final service = ExternalMetaService(
+        douban: douban(MockClient((r) async {
+          final q = r.url.queryParameters['q'] ?? '';
+          queries.add(q);
+          if (q == '爱我2025') {
+            started.complete();
+            return pending.future;
+          }
+          return response(const []);
+        })),
+      );
+      addTearDown(service.close);
+
+      expect(await service.detail(const MetaQuery(title: '1917')), isNull);
+      expect(queries, ['1917']);
+
+      queries.clear();
+      final stale = service.detail(const MetaQuery(title: '爱我2025', isTv: true));
+      await started.future;
+      service.clearCache();
+      pending.complete(response(const []));
+      expect(await stale, isNull);
+      expect(queries, ['爱我2025']);
+    });
+  });
 }
