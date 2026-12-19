@@ -603,6 +603,40 @@ void _pageTests() {
     expect(strip.cards.map((card) => card.sourceName), ['未知甲', '未知乙']);
     expect(strip.cards, hasLength(2));
   });
+  testWidgets('百度线路的数字集号带 4K 后缀时，两种名称模式都可聚合和展开', (tester) async {
+    final item = Vod(
+      vodId: 'numeric-4k',
+      vodName: '海岸线',
+      vodPlayFrom: 'baidu',
+      vodPlayUrl: [
+        r'[2.55GB] 06_4K$six-4k',
+        r'[643.14MB] 06$six',
+        r'[2.89GB] 07_4K$seven-4k',
+        r'[631.53MB] 07$seven',
+      ].join('#'),
+    );
+    await pump(tester, item);
+    final toggle = find.byKey(const ValueKey('tmdb-episode-aggregation'));
+    final strip = find.byKey(const ValueKey('tmdb-episode-strip-baidu'));
+    TmdbEpisodeStrip current() => tester.widget<TmdbEpisodeStrip>(strip);
+    expect(toggle, findsOneWidget);
+    expect(current().cards.map((c) => c.number), [6, 7]);
+    await tester.tap(toggle);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('tmdb-episode-name-mode')));
+    await tester.pump();
+    expect(current().showScrapedName, isFalse);
+    expect(current().cards.map((c) => c.sourceName), [
+      '06_4K',
+      '06',
+      '07_4K',
+      '07',
+    ]);
+    expect(toggle, findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(find.text('2 版本'), findsNWidgets(2));
+  });
   testWidgets(
     'numeric filename groups use recognized identity not representative raw position',
     (tester) async {
