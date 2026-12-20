@@ -75,6 +75,29 @@ void main() {
   });
 
   group('identity and conservation', () {
+    test('数字集号和同集的 4K 文件保留为两个可选版本', () {
+      final groups = EpisodeAggregation.build([
+        episode('06_4K'),
+        episode('06'),
+      ]);
+      expect(groups.map((g) => g.episodeNumber), [6]);
+      expect(groups.single.versions.map((v) => v.episode.url), ['06_4K', '06']);
+    });
+    test('只接受集号后的明确画质标记，不把其他数字或标题当作同集', () {
+      final groups = EpisodeAggregation.build([
+        episode('06'),
+        episode('[1GB] 06_4k.mp4'),
+        episode('06.1080p.mkv'),
+        episode('06-07_4K'),
+        episode('06_花絮_4K'),
+        episode('06_其他内容'),
+        episode('720_4K'),
+        episode('2026_4K'),
+        episode('4K'),
+      ]);
+      expect(groups.first.versions.map((v) => v.sourceIndex), [0, 1, 2]);
+      expect(groups.skip(1).map((g) => g.episodeNumber), [0, 0, 0, 0, 0, 0]);
+    });
     test('groups explicit season episode and reports a range not a total', () {
       final first = episode('S01E01.1080p [1GB]', url: 'original-a');
       final second = episode('S01E01.2160p [3GB]', url: 'original-b');

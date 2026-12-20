@@ -173,7 +173,30 @@ Future<String?> _tryOriginalSource(
   }
 
   try {
-    final episodeTarget = restoreHistoryPlaybackTarget(item.episodeId);
+    var episodeTarget = restoreHistoryPlaybackTarget(item.episodeId);
+    ReboundBridgeResumeTarget? reboundBridge;
+    if (isBridgeResumeVodId(item.vodId)) {
+      try {
+        reboundBridge = await resolveCurrentBridgeResumeTarget(
+          state,
+          item,
+          sourceKey: sourceContext.sourceKey,
+          isCurrent: () => context.mounted && feedback?.isCurrent == true,
+        );
+      } catch (error) {
+        if (!context.mounted || feedback?.isCurrent != true) return null;
+        feedback!.dismiss();
+        final failure = error is AppError
+            ? error
+            : AppError(AppErrorKind.unknown, '$error', cause: error);
+        if (!failure.isCancellation) {
+          _toast(context, failure.userMessage, kind: ToastKind.error);
+        }
+        return null;
+      }
+      if (!context.mounted || !feedback!.isCurrent) return null;
+      episodeTarget = reboundBridge.episodeTarget;
+    }
     // 与解析并行：目录记录（`atvp_detail:`）的线路展开要 2~15s，起播后再补
     // 会让用户先看到一个没有选集按钮的播放器。超时/失败都只是 null，不挡起播。
     final prefetch = prefetchFolderPlayLines(
@@ -186,7 +209,7 @@ Future<String?> _tryOriginalSource(
       sourceKey: sourceContext.sourceKey,
       siteKey: item.siteKey,
       episodeTarget: episodeTarget,
-      flag: item.flag,
+      flag: reboundBridge?.playbackFlag ?? item.flag,
       vodId: item.vodId,
     );
     if (decision == null || decision.url == null) {
@@ -213,14 +236,19 @@ Future<String?> _tryOriginalSource(
             siteKey: item.siteKey,
             vodId: item.vodId,
             vodName: item.vodName,
-            episodeName: item.episodeName,
+            episodeName: item.episodeName.isEmpty
+                ? reboundBridge?.episodeName ?? item.episodeName
+                : item.episodeName,
             // 预取命中才带线路：线路/路由/命中线路/集下标必须成对，缺路由时
             // 换集会拿父目录 id 去问站点（站源判为业务错误）。
-            flag: folderLines?.flag ?? item.flag,
-            playbackFlag: folderLines?.playbackFlag,
-            episodeIndex: folderLines?.episodeIndex ?? 0,
-            playLines: folderLines?.lines ?? const [],
-            lineRoutes: folderLines?.routes ?? const {},
+            flag: folderLines?.flag ?? reboundBridge?.flag ?? item.flag,
+            playbackFlag:
+                folderLines?.playbackFlag ?? reboundBridge?.playbackFlag,
+            episodeIndex:
+                folderLines?.episodeIndex ?? reboundBridge?.episodeIndex ?? 0,
+            playLines: folderLines?.lines ?? reboundBridge?.lines ?? const [],
+            lineRoutes:
+                folderLines?.routes ?? reboundBridge?.routes ?? const {},
             // 续播后再写进度必须保留同一个入口目标，否则这条历史会被刚解析出的
             // 可播地址覆盖（下一次续播又失败）。
             startPosition: Duration(milliseconds: item.positionMs),

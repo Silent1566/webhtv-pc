@@ -947,6 +947,12 @@ class VodFilterGroup {
 /// 拿这条 id 去 `ids=` 详情接口会被判为业务错误（真机实测 2026-10-20）。
 const String bridgeFolderVodIdPrefix = 'atvp_detail:';
 
+/// 网盘聚合源为历史续播生成的合成条目 id。
+const String bridgeResumeVodIdPrefix = 'atvp_resume:';
+
+bool isBridgeResumeVodId(String vodId) =>
+    vodId.startsWith(bridgeResumeVodIdPrefix);
+
 /// `vod_id` 是否为网盘聚合的目录条目（历史记录没有 `vod_tag`，只能认前缀）。
 bool isBridgeFolderVodId(String vodId) =>
     vodId.startsWith(bridgeFolderVodIdPrefix);

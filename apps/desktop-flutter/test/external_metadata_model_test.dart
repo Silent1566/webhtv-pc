@@ -373,4 +373,60 @@ void main() {
       );
     });
   });
+
+  group('外部源年份拆分重试与有效年份', () {
+    test('爱我2025 / 带括号年份可拆出片名与年份，脏年份冲突时回退标题年份', () {
+      final plain = const MetaQuery(title: '爱我2025', isTv: true).splitYear();
+      expect(plain?.title, '爱我');
+      expect(plain?.year, 2025);
+      expect(plain?.effectiveYear, 2025);
+      expect(const MetaQuery(title: '爱我2025').effectiveYear, 2025);
+
+      final bracket = const MetaQuery(title: '爱我 (2025)').splitYear();
+      expect(bracket?.title, '爱我');
+      expect(bracket?.year, 2025);
+
+      final dirtyYear = const MetaQuery(title: '爱我2025', year: 2026).splitYear();
+      expect(dirtyYear?.title, '爱我');
+      expect(dirtyYear?.year, 2025);
+    });
+
+    test('纯年份片名与无年份标题不拆分，且不把纯年份片名误当作上映年份', () {
+      for (final title in ['1917', '2012', '2046', '漫长的季节']) {
+        final query = MetaQuery(title: title);
+        expect(query.splitYear(), isNull, reason: title);
+        expect(query.effectiveYear, 0, reason: title);
+      }
+      expect(const MetaQuery(title: '漫长的季节', year: 2023).splitYear(), isNull);
+      // 2046 于 2004 年上映：effectiveYear 为 0 时不会触发 >=3 年扣分。
+      final picked = MetaMatchRules.choose(
+        [candidate(1, '2046', year: 2004)],
+        query: const MetaQuery(title: '2046'),
+      );
+      expect(picked?.identity.id, 1);
+    });
+
+    test('拆分后的查询保留原季号约束并能按拆出年份在同名候选中消歧', () {
+      final split = const MetaQuery(title: '怪奇物语 第二季 2024', isTv: true).splitYear();
+      expect(split?.title, '怪奇物语');
+      expect(split?.year, 2024);
+      expect(
+        MetaMatchRules.choose(
+          [candidate(1, '怪奇物语 第一季', year: 2024)],
+          query: split!,
+        ),
+        isNull,
+      );
+
+      final loveSplit = const MetaQuery(title: '爱我2025', isTv: true).splitYear()!;
+      final picked = MetaMatchRules.choose(
+        [
+          candidate(10, '爱我', year: 2010),
+          candidate(25, '爱我', year: 2025),
+        ],
+        query: loveSplit,
+      );
+      expect(picked?.identity.id, 25);
+    });
+  });
 }

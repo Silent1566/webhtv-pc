@@ -898,6 +898,33 @@ void main() {
     expect(result?.items, isEmpty);
   });
 
+  test('lookupRating 与相关推荐对带年份剧名（如 爱我2025）拆分年份重试并命中对应年份版本', () async {
+    fixture.suggestions['爱我2025'] = const [];
+    fixture.suggestions['爱我'] = [
+      subject('1001', '爱我', year: '2010', type: 'tv', rating: 6.1),
+      subject('2025', '爱我', year: '2025', type: 'tv', rating: 8.4),
+    ];
+    fixture.related['tv/2025'] = {
+      'items': [subject('3001', '2025相关剧', year: '2025', type: 'tv', rating: 8.2)],
+    };
+    final service = fixture.service();
+
+    final rating = await service.lookupRating(title: '爱我2025', mediaType: 'tv');
+    expect(rating, 8.4);
+
+    final page = await service.personal(
+      current: const RecommendationSeed(title: '爱我2025', mediaType: TmdbMediaType.tv),
+    );
+    expect(page.items.single.doubanId, '3001');
+    expect(page.items.single.item.title, '2025相关剧');
+
+    // 纯年份片名 1917 未命中时不发多余重试。
+    fixture.requests.clear();
+    fixture.suggestions['1917'] = const [];
+    expect(await service.lookupRating(title: '1917', mediaType: 'movie'), 0);
+    expect(fixture.requests.where((r) => r.url.path == '/j/subject_suggest'), hasLength(1));
+  });
+
   test(
     'unwritable disk cache still serves real network recommendations',
     () async {
