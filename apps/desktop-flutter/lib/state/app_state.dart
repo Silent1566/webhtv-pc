@@ -8429,6 +8429,19 @@ class AppState extends ChangeNotifier
   /// 「页面为空 / 没有新增条目」负责。
   static bool _hasNextPage(SiteResult result) => result.list.isNotEmpty;
 
+  /// 是否允许首屏自动静默补足下一页。
+  ///
+  /// 与 [_hasNextPage] 的差异：后者为了兼容“总是回报 `pagecount = 当前页 + 1`”
+  /// 的站点，只要列表非空就保留手动/滚动加载下一页的机会；但当站点明确回报
+  /// `pagecount == 1` 且当前在首屏（`page == 1`）时，说明该分类就是单页，
+  /// 无需在用户尚未滚动前主动多发一次第 2 页试探请求。
+  bool get categoryAllowsAutoFill {
+    if (!_categoryHasMore || _categoryAppendError != null) return false;
+    final count = _categoryResult?.pageCount;
+    if (count != null && count > 0 && _categoryPage >= count) return false;
+    return true;
+  }
+
   /// 合并两页列表，按 `vod_id` 去重（保序：旧页在前）。
   ///
   /// 为什么必须去重：部分站点忽略 `pg` 参数、或末页与前一页有重叠，直接拼接会

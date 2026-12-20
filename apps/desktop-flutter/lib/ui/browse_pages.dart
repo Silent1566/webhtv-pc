@@ -1042,7 +1042,8 @@ class _VodGridState extends State<_VodGrid> {
     if (vods.isEmpty) return;
 
     // 1) 首屏内容不足缓冲水位（含不足一屏 maxScrollExtent == 0）：自动静默补足。
-    if (position.maxScrollExtent < viewport * _VodGrid.autoFillViewportFactor) {
+    if (position.maxScrollExtent < viewport * _VodGrid.autoFillViewportFactor &&
+        state.categoryAllowsAutoFill) {
       _triggerLoadMore(isAutoFill: true);
       return;
     }
