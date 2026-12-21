@@ -1854,11 +1854,11 @@ class _PlayerPageState extends State<PlayerPage>
   /// 两者捆在一起会让「远端识别开着」这个开关在默认（模式 off）下形同虚设。
   /// 代价是每集一轮查询（进程内缓存按集去重，播放过程中不重发）。
   void _maybeStartSkipLookup() {
-    if (!_progressReady || _skipLookupStarted) return;
+    if (_skipLookupStarted) return;
     final durationMs = _controller.duration.inMilliseconds;
     final opening = _pendingPreloadedOpening;
     if (opening != null) {
-      if (durationMs <= 0) return;
+      if (!_progressReady || durationMs <= 0) return;
       _pendingPreloadedOpening = null;
       applyPreloadedOpeningHandoff(opening, durationMs);
       if (_skipLookupStarted) return;
@@ -3423,13 +3423,13 @@ class _PlayerPageState extends State<PlayerPage>
       } else {
         if (cached != null) _resolvedSubtitleCandidates.remove(candidateKey);
         // ASSRT 是两跳 + 可能 ZIP，落成本地文件后播放器才认得。
-        final asset = await _subtitleService(
-          timeout: const Duration(seconds: 15),
-        ).resolve(
-          candidate,
-          query: _subtitleQuery(),
-          settings: widget.state.subtitleSettings,
-        );
+        final asset =
+            await _subtitleService(timeout: const Duration(seconds: 15))
+                .resolve(
+                  candidate,
+                  query: _subtitleQuery(),
+                  settings: widget.state.subtitleSettings,
+                );
         if (!mounted || generation != _mediaGeneration) return false;
         if (asset == null) {
           _showSubtitleError(

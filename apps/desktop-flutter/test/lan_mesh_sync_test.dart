@@ -41,7 +41,8 @@ class _Dav implements WebDavSyncState {
 }
 
 class _State extends ChangeNotifier implements AppState {
-  _State({String device = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'}) : syncState = _Lan(device);
+  _State({String device = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'})
+    : syncState = _Lan(device);
   @override
   final AppDatabase database = AppDatabase.inMemory();
   @override
@@ -81,12 +82,14 @@ class _State extends ChangeNotifier implements AppState {
 
 class _ReadyState extends _State {
   _ReadyState(String root)
-      : _paths = AppPaths.resolve(overrides: {
+    : _paths = AppPaths.resolve(
+        overrides: {
           'config': '$root/config',
           'data': '$root/data',
           'cache': '$root/cache',
           'state': '$root/logs',
-        });
+        },
+      );
   final AppPaths _paths;
   @override
   AppPaths get paths => _paths;
@@ -97,9 +100,14 @@ class _Credentials implements MeshCredentialBackend {
   @override
   Future<String?> read(String key) async => values[key];
   @override
-  Future<void> write(String key, String value) async { values[key] = value; }
+  Future<void> write(String key, String value) async {
+    values[key] = value;
+  }
+
   @override
-  Future<void> delete(String key) async { values.remove(key); }
+  Future<void> delete(String key) async {
+    values.remove(key);
+  }
 }
 
 void main() {
@@ -132,7 +140,10 @@ void main() {
   test('production daemon preserves concrete callbacks and starts with all networking off', () async {
     final root = await Directory.systemTemp.createTemp('mesh-boot-');
     final ready = _ReadyState(root.path);
-    final mesh = LanMeshSync(ready, credentials: LanMeshCredentialStore(backend: _Credentials()));
+    final mesh = LanMeshSync(
+      ready,
+      credentials: LanMeshCredentialStore(backend: _Credentials()),
+    );
     try {
       final daemon = mesh.daemon!;
       expect(daemon.startServices, isNotNull);
@@ -155,69 +166,120 @@ void main() {
       await root.delete(recursive: true);
     }
   });
-  test('loopback daemon exposes authenticated management then closes on incognito', () async {
-    final root = await Directory.systemTemp.createTemp('mesh-loopback-');
-    final ready = _ReadyState(root.path);
-    ready.database.saveConfig(name: 'Fixture', origin: meshTestUrl, json: {}, sourceKey: ready.activeSourceKey);
-    final mesh = LanMeshSync.forTesting(ready, credentials: LanMeshCredentialStore(backend: _Credentials()));
-    final client = HttpClient();
-    try {
-      final daemon = mesh.daemon!;
-      await daemon.createGroup('Fixture');
-      await daemon.save(enabled: true, managementEnabled: true, modules: {MeshModule.keep});
-      expect(mesh.listeningPort, isNotNull);
-      final management = Uri.parse(daemon.managementUrl!);
-      final denied = await (await client.getUrl(management.replace(path: '/manage/lan-mesh'))).close();
-      expect(denied.statusCode, HttpStatus.forbidden);
-      await denied.drain<void>();
-      final request = await client.getUrl(management.replace(path: '/manage/lan-mesh'));
-      request.headers.set('x-mesh-admin', daemon.managementCode!);
-      request.headers.set('sec-fetch-site', 'same-origin');
-      final allowed = await request.close();
-      expect(allowed.statusCode, HttpStatus.ok);
-      await allowed.drain<void>();
-      final oldPort = mesh.listeningPort!;
-      await mesh.onIncognitoChanged(true);
-      expect(mesh.listeningPort, isNull);
-      expect(daemon.managementUrl, isNull);
-      expect(daemon.managementCode, isNull);
-      await expectLater(Socket.connect(InternetAddress.loopbackIPv4, oldPort), throwsA(isA<SocketException>()));
-    } finally {
-      client.close(force: true);
-      await mesh.stopDaemon();
+  test(
+    'loopback daemon exposes authenticated management then closes on incognito',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mesh-loopback-');
+      final ready = _ReadyState(root.path);
+      ready.database.saveConfig(
+        name: 'Fixture',
+        origin: meshTestUrl,
+        json: {},
+        sourceKey: ready.activeSourceKey,
+      );
+      final mesh = LanMeshSync.forTesting(
+        ready,
+        credentials: LanMeshCredentialStore(backend: _Credentials()),
+      );
+      final client = HttpClient();
+      try {
+        final daemon = mesh.daemon!;
+        await daemon.createGroup('Fixture');
+        await daemon.save(
+          enabled: true,
+          managementEnabled: true,
+          modules: {MeshModule.keep},
+        );
+        expect(mesh.listeningPort, isNotNull);
+        final management = Uri.parse(daemon.managementUrl!);
+        final denied = await (await client.getUrl(
+          management.replace(path: '/manage/lan-mesh'),
+        )).close();
+        expect(denied.statusCode, HttpStatus.forbidden);
+        await denied.drain<void>();
+        final request = await client.getUrl(
+          management.replace(path: '/manage/lan-mesh'),
+        );
+        request.headers.set('x-mesh-admin', daemon.managementCode!);
+        request.headers.set('sec-fetch-site', 'same-origin');
+        final allowed = await request.close();
+        expect(allowed.statusCode, HttpStatus.ok);
+        await allowed.drain<void>();
+        final oldPort = mesh.listeningPort!;
+        await mesh.onIncognitoChanged(true);
+        expect(mesh.listeningPort, isNull);
+        expect(daemon.managementUrl, isNull);
+        expect(daemon.managementCode, isNull);
+        await expectLater(
+          Socket.connect(InternetAddress.loopbackIPv4, oldPort),
+          throwsA(isA<SocketException>()),
+        );
+      } finally {
+        client.close(force: true);
+        await mesh.stopDaemon();
+        mesh.dispose();
+        ready.database.dispose();
+        ready.dispose();
+        await root.delete(recursive: true);
+      }
+    },
+  );
+  test(
+    'production facade is safe before bootstrap and with an AppState mock',
+    () async {
+      final unready = _State();
+      final mesh = LanMeshSync(unready);
+      expect(mesh.daemon, isNull);
+      await mesh.startDaemon(incognito: true);
       mesh.dispose();
-      ready.database.dispose();
-      ready.dispose();
-      await root.delete(recursive: true);
-    }
-  });
-  test('production facade is safe before bootstrap and with an AppState mock', () async {
-    final unready = _State();
-    final mesh = LanMeshSync(unready);
-    expect(mesh.daemon, isNull);
-    await mesh.startDaemon(incognito: true);
-    mesh.dispose();
-    unready.dispose();
-  });
+      unready.dispose();
+    },
+  );
   test('leave clears encrypted replica journal and secure group namespace', () async {
     final root = await Directory.systemTemp.createTemp('mesh-clear-group-');
     final ready = _ReadyState(root.path);
     final backend = _Credentials();
-    final mesh = LanMeshSync(ready, replicaCredentialBackend: backend, credentials: LanMeshCredentialStore(backend: backend));
+    final mesh = LanMeshSync(
+      ready,
+      replicaCredentialBackend: backend,
+      credentials: LanMeshCredentialStore(backend: backend),
+    );
     final secret = Uint8List.fromList(List.generate(32, (i) => i + 1));
     try {
       final daemon = mesh.daemon!;
-      await daemon.joinGroup(base64Url.encode(secret).replaceAll('=', ''), 'Fixture');
+      await daemon.joinGroup(
+        base64Url.encode(secret).replaceAll('=', ''),
+        'Fixture',
+      );
       final groupId = daemon.groupId!;
       final dataDir = p.join(ready.paths.dataDir, 'lan-mesh', groupId);
-      final store = LanMeshReplicaStore(dataDir: dataDir, groupSecret: secret, secureBackend: backend);
-      await store.saveJournal(MeshReplicaJournal(actorId: meshActorId(daemon.deviceId, secret), groupId: groupId, sequence: 0, clocks: const {}, completedModules: const {MeshModule.history}));
+      final store = LanMeshReplicaStore(
+        dataDir: dataDir,
+        groupSecret: secret,
+        secureBackend: backend,
+      );
+      await store.saveJournal(
+        MeshReplicaJournal(
+          actorId: meshActorId(daemon.deviceId, secret),
+          groupId: groupId,
+          sequence: 0,
+          clocks: const {},
+          completedModules: const {MeshModule.history},
+        ),
+      );
       final normalized = p.normalize(p.join(dataDir, 'lan_mesh'));
-      final namespace = 'lan_mesh.replica.login.v1.${sha256.convert(utf8.encode(p.absolute(ready.paths.configDir)))}.$groupId';
+      final namespace =
+          'lan_mesh.replica.login.v1.${sha256.convert(utf8.encode(p.normalize(p.absolute(ready.paths.configDir))))}.$groupId';
       backend.values[namespace] = 'sensitive fixture';
-      expect(File(p.join(normalized, 'lan-mesh-replica.json')).existsSync(), isTrue);
+      expect(
+        File(p.join(normalized, 'lan-mesh-replica.json')).existsSync(),
+        isTrue,
+      );
       await daemon.leaveGroup();
-      expect(File(p.join(normalized, 'lan-mesh-replica.json')).existsSync(), isFalse);
+      expect(
+        File(p.join(normalized, 'lan-mesh-replica.json')).existsSync(),
+        isFalse,
+      );
       expect(backend.values.containsKey(namespace), isFalse);
       expect(daemon.groupId, isNull);
       store.dispose();
