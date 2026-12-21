@@ -25,12 +25,14 @@ import '../services/realtime_sync_engine.dart';
 import '../services/storage.dart';
 import '../services/android_connection_store.dart';
 import '../state/app_state.dart';
+import '../state/lan_mesh_sync.dart';
 import '../state/sync_state.dart';
 import 'common.dart';
 import 'config_source_status_view.dart';
 import 'glass_dialog.dart';
 import 'glass_surface.dart';
 import 'glass_widgets.dart';
+import 'lan_mesh_section.dart';
 import 'lan_sync_pairing_dialog.dart';
 import 'settings_layout.dart';
 import 'tmdb_account_section.dart';
@@ -2379,6 +2381,7 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
   String? _adbNotice;
 
   SyncState get _sync => widget.state.syncState;
+  late final LanMeshSync _mesh = widget.state.lanMesh;
 
   @override
   void initState() {
@@ -2392,6 +2395,7 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
 
   @override
   void dispose() {
+    _mesh.cancel();
     _sync.removeListener(_onSyncChanged);
     _address.dispose();
     _adbTarget.dispose();
@@ -3190,6 +3194,12 @@ class _AndroidSettingsPageState extends State<AndroidSettingsPage> {
             children: _realtimeSection(theme, sync),
           ),
           SettingsSection(title: '手动操作', children: _manualSection(theme, sync)),
+          LanMeshSection(
+            state: widget.state,
+            mesh: _mesh,
+            synchronize: _mesh.synchronize,
+            cancel: _mesh.cancel,
+          ),
           SettingsSection(
             title: '已授权对端',
             children: [

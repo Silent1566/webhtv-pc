@@ -31,6 +31,9 @@ Future<PythonEnvironmentStatus> slowProbe(
       'Crypto': true,
       'lxml': true,
       'bs4': true,
+      'cryptography': true,
+      'pywasm': true,
+      'numpy': true,
     },
   );
 }

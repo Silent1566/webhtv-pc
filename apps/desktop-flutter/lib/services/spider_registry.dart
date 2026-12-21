@@ -683,7 +683,7 @@ class LocalSpiderCommand {
       if (python == null) {
         log?.warning(
           isCatVodShell
-              ? '未找到带 CatVod 依赖（requests/Crypto/lxml）的 Python 运行时，无法启动 sidecar'
+              ? '未找到带 CatVod 依赖（requests/Crypto/lxml/cryptography/pywasm/numpy）的 Python 运行时，无法启动 sidecar'
               : '未找到 Python 运行时，无法启动 sidecar',
           scope: 'spider',
         );

@@ -388,6 +388,7 @@ class SidecarServer {
     this.worker.on('message', (message) => this._onWorkerMessage(message));
     // 待处理请求：id → { resolve, reject }。
     this.pendingCalls = new Map();
+    this.callSignals = new Map();
     this.pendingLoad = null;
   }
 
@@ -505,6 +506,7 @@ class SidecarServer {
     return new Promise((resolve) => {
       const id = payload.id;
       const timer = setTimeout(() => {
+        if (payload.cancelSignal) Atomics.store(new Int32Array(payload.cancelSignal), 0, 2);
         this.pendingCalls.delete(id);
         this.inflight.delete(id);
         resolve({
@@ -523,7 +525,7 @@ class SidecarServer {
     });
   }
 
-  async initialize(params) {
+  async initialize(params, expiresAt = Date.now() + 30000) {
     const declared = params?.abi;
     if (declared && declared !== ABI_NAME) {
       throw new ProtocolError(`ABI 不兼容：宿主声明 ${declared}，sidecar 为 ${ABI_NAME}`);
@@ -531,7 +533,7 @@ class SidecarServer {
     const extend = String(params?.extend ?? this.manifest?.config?.extend ?? '');
     const outcome = await new Promise((resolve) => {
       this.pendingInit = resolve;
-      this.worker.postMessage({ type: 'init', extend });
+      this.worker.postMessage({ type: 'init', extend, expiresAt });
     });
     if (!outcome.ok) {
       throw new Error(`站源 init 失败：${outcome.error}`);
@@ -571,7 +573,7 @@ class SidecarServer {
 
     try {
       if (method === 'initialize' || method === 'init') {
-        const result = await this.initialize(params);
+        const result = await this.initialize(params, Date.now() + this._deadlineOf(message));
         this._respondSuccess(requestId, result);
         return;
       }
@@ -606,11 +608,14 @@ class SidecarServer {
       const callId = `${requestId}#${Date.now().toString(36)}`;
       this.inflight.add(callId);
       const remaining = this._deadlineOf(message);
+      const cancelSignal = this.tvbox ? new SharedArrayBuffer(4) : null;
+      if (cancelSignal) this.callSignals.set(callId, { requestId, state: new Int32Array(cancelSignal) });
       const outcome = await this._callWorker(
         'call',
-        { id: callId, method, params },
+        { id: callId, method, params, cancelSignal, expiresAt: Date.now() + remaining },
         { timeoutMs: remaining },
       );
+      this.callSignals.delete(callId);
       this.inflight.delete(callId);
 
       // 取消后不得再投递结果（§9.5）。
@@ -626,6 +631,10 @@ class SidecarServer {
       }
       if (outcome.timeout) {
         this._respondError(requestId, ERROR_TIMEOUT, outcome.error);
+        return;
+      }
+      if (outcome.resource) {
+        this._respondError(requestId, ERROR_RESOURCE_LIMIT, outcome.error, { details: outcome.details || {} });
         return;
       }
       // 站源自身的异常：判为解析/业务错误，具体原因进 details。
@@ -665,8 +674,12 @@ class SidecarServer {
       log('取消消息缺少 id，已忽略');
       return;
     }
-    // 沙箱线程可能正阻塞在 req 里，无法立刻中断；标记后由分发层丢弃结果。
+    // req 保持原来的丢弃结果语义；WASM 同时读取共享取消标记，并在最长 1s 的
+    // native 执行预算内让出线程（不把取消消息排在阻塞 worker 后面）。
     this.cancelled.add(target);
+    for (const entry of this.callSignals.values()) {
+      if (entry.requestId === target) Atomics.store(entry.state, 0, 1);
+    }
     log(`已标记取消 id=${target}`);
   }
 

@@ -16,6 +16,17 @@ part 'python_bundle_store.dart';
 
 enum PythonEnvironmentSource { bundled, custom, system, missing }
 
+/// Order is the locked bundle manifest contract shared with the packaging scripts.
+const List<String> pythonRuntimeProbeModules = <String>[
+  'requests',
+  'Crypto',
+  'lxml',
+  'bs4',
+  'cryptography',
+  'pywasm',
+  'numpy',
+];
+
 class PythonEnvironmentStatus {
   const PythonEnvironmentStatus({
     this.executable = '',
@@ -34,12 +45,7 @@ class PythonEnvironmentStatus {
       version.isNotEmpty &&
       source != PythonEnvironmentSource.missing &&
       error == null &&
-      const [
-        'requests',
-        'Crypto',
-        'lxml',
-        'bs4',
-      ].every((m) => dependencies[m] == true);
+      pythonRuntimeProbeModules.every((m) => dependencies[m] == true);
 }
 
 typedef PythonEnvironmentProbe = FutureOr<PythonEnvironmentStatus> Function(
@@ -340,7 +346,7 @@ Future<PythonEnvironmentStatus> _probePython(
         if (source == PythonEnvironmentSource.bundled) '-I',
         '-B',
         '-c',
-        'import sys,json,importlib; ms=["requests","Crypto","lxml","bs4"]; d={}; '
+        'import sys,json,importlib; ms=${jsonEncode(pythonRuntimeProbeModules)}; d={}; '
             '\nfor m in ms:\n try: importlib.import_module(m); d[m]=True\n except Exception: d[m]=False\n'
             'print(json.dumps({"version":".".join(map(str,sys.version_info[:3])),"dependencies":d}))',
       ],

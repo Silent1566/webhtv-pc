@@ -60,7 +60,7 @@ String fixtureBundle(
       'platform': Platform.isWindows ? 'windows-x64' : 'linux-x64',
       'archive': 'python-runtime.zip',
       'archiveSha256': sha256.convert(zip).toString(),
-      'probeModules': ['requests', 'Crypto', 'lxml', 'bs4'],
+      'probeModules': ['requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy'],
       'packages': [
         {'name': 'requests', 'version': '2.32.0'},
       ],
@@ -90,6 +90,9 @@ PythonEnvironmentStatus fixtureProbe(
     'Crypto': true,
     'lxml': true,
     'bs4': true,
+    'cryptography': true,
+    'pywasm': true,
+    'numpy': true,
   },
 );
 
@@ -794,10 +797,10 @@ void main() {
       fixtureBundle(root);
       final oversized =
           jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
-      (oversized['files'] as List).first['size'] = 128 * 1024 * 1024 + 1;
+      (oversized['files'] as List).first['size'] = 256 * 1024 * 1024 + 1;
       manifestFile.writeAsStringSync(jsonEncode(oversized));
       expect(await env.repair(), isFalse);
-      expect(env.error, contains('128MiB'));
+      expect(env.error, contains('256MiB'));
       fixtureBundle(root);
       final many =
           jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;

@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
+
 import 'package:webhtv_pc/core/proxy_policy.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -12,8 +14,26 @@ import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/proxy_server.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/player_controller.dart';
+import 'package:webhtv_pc/ui/player_page.dart';
 
+import 'player_core_switch_test.dart' show SwitchMedia;
+import 'player_live_controls_test.dart' show flush, unmount;
+import 'support/detail_test_seams.dart' show MemoryOnlyLogService;
 import 'support/libmpv_guard.dart';
+import 'support/player_page_harness.dart';
+
+class _HandoffMedia extends SwitchMedia {
+  _HandoffMedia(super.core, super.events);
+
+  void bufferAll() => bufferController.add(state.duration);
+
+  void finish() {
+    progress(state.duration);
+    state = state.copyWith(playing: false, completed: true);
+    playingController.add(false);
+    completedController.add(true);
+  }
+}
 
 class _LoopbackTestHttp extends HttpOverrides {}
 
@@ -75,6 +95,7 @@ void main() {
   final hostJar = File('../../sidecars/spider-host-jvm/host.jar').absolute;
   late bool headerless;
   late bool master;
+  late bool longTargetSegment;
   late bool stallNext;
   late Completer<void> playbackStalled;
   late _ObservedHttpClient siteClient;
@@ -88,6 +109,7 @@ void main() {
     media = null;
     headerless = false;
     master = false;
+    longTargetSegment = false;
     stallNext = false;
     playbackStalled = Completer<void>();
     siteClient = _ObservedHttpClient();
@@ -97,6 +119,8 @@ void main() {
     base = 'http://127.0.0.1:${server.port}';
     server.listen((request) async {
       final res = request.response;
+      // Do not leave a keep-alive expiration timer in the widget fake clock.
+      res.persistentConnection = false;
       final path = request.uri.path;
       hits.add(path);
       if (path == '/config-jvm') {
@@ -158,7 +182,7 @@ void main() {
               '#EXT-X-TARGETDURATION:5',
               '#EXTINF:5,',
               'first.ts',
-              '#EXTINF:5,',
+              '#EXTINF:${longTargetSegment ? 15 : 5},',
               'second.ts',
               '#EXTINF:5,',
               'third.ts',
@@ -182,7 +206,7 @@ void main() {
       }
       await res.close();
     });
-    log = LogService();
+    log = MemoryOnlyLogService();
     final proxy = LocalProxyServer(
       log: log,
       policy: const ProxyTargetPolicy(allowLoopback: true),
@@ -256,8 +280,26 @@ void main() {
     immediateNext: true,
     isCurrent: () => true,
     startAt: (lengthMs) async {
-      expect(lengthMs, 15000);
+      expect(lengthMs, longTargetSegment ? 25000 : 15000);
       return 5000;
+    },
+  );
+
+  test(
+    'offset warmup fetches the complete target segment and immediate successor',
+    () async {
+      longTargetSegment = true;
+      final active = (await app.resolvePlayback(episodeTarget: 'active'))!;
+      final warmed = log.stream.firstWhere(
+        (e) => e.message.startsWith('预取窗口完成'),
+      );
+      final lease = prepare('next')!;
+      await lease.prepared;
+      await warmed.timeout(const Duration(seconds: 3));
+      expect(hits.where((path) => path == '/second.ts'), hasLength(1));
+      expect(hits.where((path) => path == '/third.ts'), hasLength(1));
+      expect(app.episodePreloadReady(lease), isTrue);
+      expect(app.lastDecision, same(active));
     },
   );
 
@@ -399,6 +441,151 @@ void main() {
       expect(hits.where((path) => path == '/second.ts'), hasLength(before + 1));
     },
   );
+
+  testWidgets('PlayerPage keeps a warming candidate through natural EOF', (
+    tester,
+  ) async {
+    final active = await tester.runAsync(() async {
+      await app.setPlayerOptions(app.playerOptions.copyWith(autoNext: true));
+      return app.resolvePlayback(
+        episodeTarget: 'active',
+        flag: 'line',
+        vodId: 'series',
+      );
+    });
+    installWindowManagerMocks(tester);
+    late _HandoffMedia io;
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PlayerPage(
+            state: app,
+            playerFactory: (core) =>
+                Player(platformPlayer: io = _HandoffMedia(core, [])),
+            request: PlaybackRequest(
+              url: active!.url!,
+              title: '测试',
+              siteKey: 'fixture',
+              vodId: 'series',
+              vodName: '测试',
+              episodeName: '第1集',
+              episodeTarget: 'active',
+              flag: 'line',
+              playLines: [
+                VodPlayLine(
+                  flag: 'line',
+                  episodes: [
+                    VodEpisode(name: '第1集', url: 'active'),
+                    VodEpisode(name: '第2集', url: 'next'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await flush(tester);
+      io.progress(const Duration(seconds: 585));
+      io.bufferAll();
+      // A request at the loopback server does not guarantee the proxy has
+      // consumed the response. Drive frames until the proxy confirms it.
+      bool warmed() =>
+          log.entries.any((event) => event.message.startsWith('预取窗口完成'));
+      for (var frame = 0; !warmed() && frame < 50; frame++) {
+        await flush(tester);
+      }
+      String recent() => log.entries
+          .map((e) => e.message)
+          .toList()
+          .reversed
+          .take(12)
+          .join('\n');
+      expect(warmed(), isTrue, reason: recent());
+      expect(hits, contains('/second.ts'), reason: recent());
+      io.progress(const Duration(seconds: 599));
+      await flush(tester);
+      io.finish();
+      await flush(tester);
+      expect(
+        log.entries.any((e) => e.message.startsWith('下一集预载命中')),
+        isTrue,
+        reason: recent(),
+      );
+      expect(io.opens, hasLength(2));
+    } finally {
+      await unmount(tester);
+    }
+  });
+
+  test('zero-offset opening is tied to the promoted lease, not just the episode key', () async {
+    await app.resolvePlayback(episodeTarget: 'active');
+    final warmed = log.stream.firstWhere((e) => e.message.startsWith('预取窗口完成'));
+    final lease = app.prepareEpisodePreload(
+      currentMediaUrl: app.lastDecision!.url!,
+      siteKey: 'fixture',
+      episodeTarget: 'next',
+      flag: 'line',
+      vodId: 'series',
+      immediateNext: true,
+      isCurrent: () => true,
+      startAt: (_) async => 0,
+    )!;
+    await lease.prepared;
+    await warmed.timeout(const Duration(seconds: 3));
+    final identity = app.retainedEpisodePreloadIdentity(lease)!;
+    expect(identity.targetOffsetMs, 0);
+    app.attachEpisodeOpening(lease, segments: const [], lookupAttempted: true);
+    final promoted = app.takeEpisodePreload(lease)!;
+    final opening = promoted.opening!;
+    expect(opening.identity, identity);
+    expect(opening.lookupAttempted, isTrue);
+    expect(
+      opening.consume(
+        actualDurationMs: promoted.durationMs,
+        identity: app.retainedCurrentEpisodePreloadIdentity,
+      ),
+      0,
+    );
+    expect(opening.consume(actualDurationMs: promoted.durationMs), isNull);
+    expect(app.takeEpisodePreload(lease), isNull);
+    final nextWarmed = log.stream.firstWhere(
+      (e) => e.message.startsWith('预取窗口完成'),
+    );
+    final second = prepare('next')!;
+    await second.prepared;
+    await nextWarmed.timeout(const Duration(seconds: 3));
+    expect(app.takeEpisodePreload(second)!.opening, isNull);
+  });
+
+  test('promoted cache survives only exact resolved media refresh', () async {
+    await app.resolvePlayback(episodeTarget: 'active');
+    final warmed = log.stream.firstWhere((e) => e.message.startsWith('预取窗口完成'));
+    final lease = prepare('next')!;
+    await lease.prepared;
+    await warmed.timeout(const Duration(seconds: 3));
+    final identity = app.retainedEpisodePreloadIdentity(lease);
+    expect(identity?.url, '$base/next.m3u8');
+    expect(identity?.headers['user-agent'], 'fixture');
+    expect(identity?.targetOffsetMs, 5000);
+    final promoted = app.takeEpisodePreload(lease)!;
+    final active = app.proxySessionFingerprint;
+    final refreshed = await app.resolvePlayback(
+      episodeTarget: 'next',
+      flag: 'line',
+      vodId: 'series',
+    );
+    expect(refreshed?.url, promoted.decision.url);
+    expect(app.proxySessionFingerprint, active);
+    expect(app.retainedCurrentEpisodePreloadIdentity, identity);
+    headerless = true;
+    await app.resolvePlayback(
+      episodeTarget: 'next',
+      flag: 'line',
+      vodId: 'series',
+    );
+    expect(app.proxySessionFingerprint, isNot(active));
+    expect(app.retainedCurrentEpisodePreloadIdentity, isNull);
+  });
 
   test('a foreground resolution invalidates in-flight candidates', () async {
     await app.resolvePlayback(episodeTarget: 'active');

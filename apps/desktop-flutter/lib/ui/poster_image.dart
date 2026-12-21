@@ -9,6 +9,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../core/image_headers.dart';
+import '../core/protocol.dart';
 import '../services/tmdb_route_health.dart';
 import 'image_header_scope.dart';
 
@@ -29,10 +31,15 @@ ImageProvider<Object> posterImageProvider(
   Map<String, String>? headers,
   int? cacheWidth,
 }) {
-  final uri = Uri.tryParse(url);
+  final parsed = parseImageUrl(url);
+  final uri = Uri.tryParse(parsed.url);
+  final merged = HeaderMap.merge([
+    HeaderMap(parsed.headers),
+    if (headers != null) HeaderMap(headers),
+  ]).asRequestHeaders;
   final ImageProvider<Object> provider = uri?.scheme == 'file'
       ? FileImage(File.fromUri(uri!))
-      : NetworkImage(url, headers: headers);
+      : NetworkImage(parsed.url, headers: merged.isEmpty ? null : merged);
   return ResizeImage.resizeIfNeeded(cacheWidth, null, provider);
 }
 
@@ -128,7 +135,8 @@ class PosterImage extends StatelessWidget {
     final fallback = fallbackUrl?.trim() ?? '';
     final resolved = target.isEmpty ? fallback : target;
     final canFallback = fallback.isNotEmpty && fallback != resolved;
-    final headers = imageHeadersOrNull(context, resolved);
+    final parsed = parseImageUrl(resolved);
+    final headers = imageHeadersOrNull(context, parsed.url);
     final image = resolved.isEmpty
         ? null
         : posterImageProvider(

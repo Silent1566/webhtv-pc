@@ -374,4 +374,48 @@ void main() {
     expect(db.allHistory(), hasLength(1));
     expect(db.listFavorites(), hasLength(1));
   });
+
+  test(
+    'v3 favorite source binding is applied without changing the v2 wire schema',
+    () async {
+      final db = AppDatabase.inMemory();
+      addTearDown(db.dispose);
+      db.upsertFavorite(
+        kind: 'vod',
+        siteKey: 'site',
+        targetId: 'vod',
+        title: 'Movie',
+        updatedAt: 100,
+      );
+      final store = StorageWebDavSyncStore(
+        db,
+        selection: const WebDavSyncSelection(
+          history: false,
+          favorites: true,
+          subscriptions: false,
+        ),
+      );
+      final before = await store.snapshot();
+      const digest =
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      final favorite = WebDavFavoriteItem(
+        kind: 'vod',
+        siteKey: 'site',
+        targetId: 'vod',
+        title: 'Movie',
+        sourceDigest: digest,
+        updatedAt: 100,
+      );
+      final result = await store.apply(
+        WebDavSyncDocument(favorites: {favorite.matchKey: favorite}),
+        before,
+      );
+      expect(db.listFavorites().single.sourceDigest, digest);
+      expect(result.settledKeys, contains('f:${favorite.matchKey}'));
+      expect(
+        WebDavSyncDocument(favorites: {favorite.matchKey: favorite}).encode(),
+        isNot(contains('sourceDigest')),
+      );
+    },
+  );
 }

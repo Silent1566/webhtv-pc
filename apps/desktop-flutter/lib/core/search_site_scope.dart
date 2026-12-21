@@ -1,3 +1,19 @@
+import 'protocol.dart';
+
+/// Explicit scope wins; disabling all-site search defaults to a usable home site.
+String defaultSearchSiteKey({
+  String? explicitSiteKey,
+  required bool aggregate,
+  Site? homeSite,
+}) {
+  final explicit = explicitSiteKey?.trim() ?? '';
+  if (explicit.isNotEmpty) return explicit;
+  if (aggregate || homeSite == null || homeSite.hide || !homeSite.searchable) {
+    return '';
+  }
+  return homeSite.key.trim();
+}
+
 /// 单次搜索的站点范围：null 不限站点，空集合不搜索任何站点。
 ///
 /// 显式选择在提交时去重并保存为不可变快照。

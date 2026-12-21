@@ -3,15 +3,14 @@ import 'dart:io';
 import 'dart:math';
 
 import '../core/source_key.dart';
+import '../core/sync_coordinator.dart';
 import '../core/webdav_sync.dart';
 import 'storage.dart';
 import 'webdav_transport.dart';
 
 String _sourceDigestForKey(String sourceKey) {
   final parsed = parseSourceKey(sourceKey);
-  return parsed.isWebDav
-      ? parsed.webDavDigest
-      : webDavSourceDigest(sourceKey);
+  return parsed.isWebDav ? parsed.webDavDigest : webDavSourceDigest(sourceKey);
 }
 
 abstract interface class WebDavPreferencesStore {
@@ -265,6 +264,7 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
                 title: row.title,
                 subtitle: row.subtitle,
                 vodPic: row.vodPic,
+                sourceDigest: row.sourceDigest,
                 updatedAt: row.updatedAt,
               ),
             )
@@ -279,6 +279,30 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
       }
     }
     final historyDeletions = <String, int>{};
+    final safeSourceUrls = <String, String>{};
+    final safeClearTimes = <String, int>{};
+    final clearTimes = storage.portableHistoryClearTimes();
+    for (final config in storage.listConfigs()) {
+      final url = config.origin.trim();
+      if (!isSafeWebDavSubscriptionUrl(url)) continue;
+      final key = config.sourceKey.isEmpty
+          ? LocalSourceKey.of(url)
+          : config.sourceKey;
+      if (!parseSourceKey(key).isLocal ||
+          key != LocalSourceKey.of(url) ||
+          config.bridgeDevice.isNotEmpty ||
+          config.bridgeInterfaceKey.isNotEmpty ||
+          config.bridgeConfigUrl.isNotEmpty ||
+          config.bridgeTransport.isNotEmpty) {
+        continue;
+      }
+      final digest = webDavSourceDigest(key);
+      safeSourceUrls.putIfAbsent(digest, () => url);
+      final clearedAt = clearTimes[key];
+      if (clearedAt != null && clearedAt > 0) {
+        safeClearTimes[digest] = clearedAt;
+      }
+    }
     if (selection.history) {
       for (final row in storage.webDavHistoryDeletions()) {
         final digest = mappings[row['source_key'] as String];
@@ -310,6 +334,10 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
                 if (!parseSourceKey(entry.value).isWebDav) entry.key,
             }
           : const {},
+      knownHistorySourceUrls: safeSourceUrls,
+      knownHistorySourceClearTimes: selection.history
+          ? safeClearTimes
+          : const {},
       historyRowIds: ids,
       historyRowFingerprints: rowFingerprints,
       historyDeletions: historyDeletions,
@@ -322,245 +350,257 @@ class StorageWebDavSyncStore implements WebDavSyncStore {
     WebDavSyncSnapshot before,
   ) async {
     _checkCancelled();
-    merged = WebDavSyncEngine.replaceSelected(
-      WebDavSyncDocument.empty(),
-      merged,
-      selection: selection,
-    );
-    final beforeSubscriptions = {
-      for (final item in before.subscriptions) item.matchKey: item,
-    };
-    final beforeHistory = <String, WebDavHistoryItem>{
-      for (final item in before.history) item.matchKey: item,
-    };
-    final beforeFavorites = <String, WebDavFavoriteItem>{
-      for (final item in before.favorites) item.matchKey: item,
-    };
-    final beforeIds = before.historyRowIds;
-    final settled = <String>{};
-    _checkCancelled();
-    storage.runInTransaction(() {
-      if (selection.subscriptions) {
-        final currentRecords = _subscriptionRecords();
-        for (final entry in merged.subscriptions.entries) {
-          final incoming = WebDavSubscriptionItem.fromJson(
-            entry.value.toJson(),
-          );
-          final row = currentRecords[entry.key];
-          final previous = beforeSubscriptions[entry.key];
-          final current = row == null ? null : _subscriptionItem(row);
-          final concurrent = previous == null
+    return SyncCoordinator.applying(SyncCoordinator.channelWebDav, () async {
+      merged = WebDavSyncEngine.replaceSelected(
+        WebDavSyncDocument.empty(),
+        merged,
+        selection: selection,
+      );
+      final beforeSubscriptions = {
+        for (final item in before.subscriptions) item.matchKey: item,
+      };
+      final beforeHistory = <String, WebDavHistoryItem>{
+        for (final item in before.history) item.matchKey: item,
+      };
+      final beforeFavorites = <String, WebDavFavoriteItem>{
+        for (final item in before.favorites) item.matchKey: item,
+      };
+      final beforeIds = before.historyRowIds;
+      final settled = <String>{};
+      _checkCancelled();
+      storage.runInTransaction(() {
+        if (selection.subscriptions) {
+          final currentRecords = _subscriptionRecords();
+          for (final entry in merged.subscriptions.entries) {
+            final incoming = WebDavSubscriptionItem.fromJson(
+              entry.value.toJson(),
+            );
+            final row = currentRecords[entry.key];
+            final previous = beforeSubscriptions[entry.key];
+            final current = row == null ? null : _subscriptionItem(row);
+            final concurrent = previous == null
+                ? row != null
+                : current == null ||
+                      row!.id != before.subscriptionRowIds[entry.key] ||
+                      WebDavSyncEngine.subscriptionFingerprint(current) !=
+                          WebDavSyncEngine.subscriptionFingerprint(previous);
+            if (concurrent) continue;
+            storage.writeWebDavSubscription(
+              id: row?.id,
+              url: incoming.url,
+              name: incoming.name,
+              updatedAt: incoming.updatedAt,
+              contentType: webDavSubscriptionContentType,
+            );
+            settled.add('s:${entry.key}');
+          }
+        }
+        if (selection.history) _sourceMappings();
+        final groups = selection.history
+            ? _historyGroups()
+            : <String, List<PlaybackHistory>>{};
+        final currentHistory = {
+          for (final entry in groups.entries) entry.key: _winner(entry.value),
+        };
+        bool unchangedAliases(String key) {
+          final rows = groups[key] ?? const <PlaybackHistory>[];
+          for (final row in rows) {
+            if (before.historyRowFingerprints[row.id] !=
+                WebDavSyncEngine.historyFingerprint(
+                  _toItem(row, _sourceDigestForKey(row.sourceKey)),
+                )) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        for (final entry in merged.historyTombstones.entries) {
+          if (entry.value <= 0) continue;
+          final prev = beforeHistory[entry.key];
+          final row = currentHistory[entry.key];
+          final id = beforeIds[entry.key];
+          if (prev == null ||
+              row == null ||
+              id == null ||
+              row.id != id ||
+              row.updatedAt > entry.value) {
+            continue;
+          }
+          final current = _toItem(row, _sourceDigestForKey(row.sourceKey));
+          if (WebDavSyncEngine.historyFingerprint(current) !=
+              WebDavSyncEngine.historyFingerprint(prev)) {
+            continue;
+          }
+          if (!unchangedAliases(entry.key)) continue;
+          for (final alias in groups[entry.key]!) {
+            storage.deleteHistoryForWebDav(alias.id, deletedAt: entry.value);
+          }
+          currentHistory.remove(entry.key);
+          settled.add('h:${entry.key}');
+        }
+        for (final entry in merged.history.entries) {
+          final item = entry.value;
+          var sourceKey = _sourceKeyByDigest[item.sourceDigest];
+          if (sourceKey == null) {
+            sourceKey = WebDavSourceKey.of(item.sourceDigest);
+            if (sourceKey.isEmpty) continue;
+            _sourceKeyByDigest[item.sourceDigest] = sourceKey;
+            _digestBySourceKey[sourceKey] = item.sourceDigest;
+          }
+          final localTomb = before.historyDeletions[entry.key];
+          if (localTomb != null && item.updatedAt <= localTomb) continue;
+          final prev = beforeHistory[entry.key];
+          final row = currentHistory[entry.key];
+          final current = row == null ? null : _toItem(row, item.sourceDigest);
+          if (row != null &&
+              beforeIds[entry.key] != null &&
+              row.id != beforeIds[entry.key]) {
+            continue;
+          }
+          final concurrent = prev == null
               ? row != null
               : current == null ||
-                    row!.id != before.subscriptionRowIds[entry.key] ||
-                    WebDavSyncEngine.subscriptionFingerprint(current) !=
-                        WebDavSyncEngine.subscriptionFingerprint(previous);
-          if (concurrent) continue;
-          storage.writeWebDavSubscription(
-            id: row?.id,
-            url: incoming.url,
-            name: incoming.name,
-            updatedAt: incoming.updatedAt,
-            contentType: webDavSubscriptionContentType,
-          );
-          settled.add('s:${entry.key}');
-        }
-      }
-      if (selection.history) _sourceMappings();
-      final groups = selection.history
-          ? _historyGroups()
-          : <String, List<PlaybackHistory>>{};
-      final currentHistory = {
-        for (final entry in groups.entries) entry.key: _winner(entry.value),
-      };
-      bool unchangedAliases(String key) {
-        final rows = groups[key] ?? const <PlaybackHistory>[];
-        for (final row in rows) {
-          if (before.historyRowFingerprints[row.id] !=
-              WebDavSyncEngine.historyFingerprint(
-                _toItem(row, _sourceDigestForKey(row.sourceKey)),
-              )) {
-            return false;
+                    WebDavSyncEngine.historyFingerprint(current) !=
+                        WebDavSyncEngine.historyFingerprint(prev);
+          if (concurrent || !unchangedAliases(entry.key)) continue;
+          final migratedSource = row != null && row.sourceKey != sourceKey;
+          if (current == null ||
+              migratedSource ||
+              WebDavSyncEngine.historyFingerprint(current) !=
+                  WebDavSyncEngine.historyFingerprint(item)) {
+            storage.upsertHistory(
+              sourceKey: sourceKey,
+              adoptLegacySourceRows: false,
+              siteKey: item.siteKey,
+              vodId: item.vodId,
+              vodName: item.vodName,
+              vodPic: (item.vodPic?.isNotEmpty ?? false)
+                  ? item.vodPic
+                  : row?.vodPic,
+              flag: item.flag,
+              episodeName: item.episodeName,
+              episodeId:
+                  row?.episodeId ?? webDavEpisodeIdDigest(item.episodeId),
+              positionMs: item.positionMs,
+              durationMs: item.durationMs,
+              completed: item.isCompleted,
+              updatedAt: item.updatedAt,
+              vodYear: item.vodYear,
+              tmdbId: item.tmdbId,
+              mediaType: item.mediaType,
+            );
           }
-        }
-        return true;
-      }
-
-      for (final entry in merged.historyTombstones.entries) {
-        if (entry.value <= 0) continue;
-        final prev = beforeHistory[entry.key];
-        final row = currentHistory[entry.key];
-        final id = beforeIds[entry.key];
-        if (prev == null ||
-            row == null ||
-            id == null ||
-            row.id != id ||
-            row.updatedAt > entry.value) {
-          continue;
-        }
-        final current = _toItem(row, _sourceDigestForKey(row.sourceKey));
-        if (WebDavSyncEngine.historyFingerprint(current) !=
-            WebDavSyncEngine.historyFingerprint(prev)) {
-          continue;
-        }
-        if (!unchangedAliases(entry.key)) continue;
-        for (final alias in groups[entry.key]!) {
-          storage.deleteHistoryForWebDav(alias.id, deletedAt: entry.value);
-        }
-        currentHistory.remove(entry.key);
-        settled.add('h:${entry.key}');
-      }
-      for (final entry in merged.history.entries) {
-        final item = entry.value;
-        var sourceKey = _sourceKeyByDigest[item.sourceDigest];
-        if (sourceKey == null) {
-          sourceKey = WebDavSourceKey.of(item.sourceDigest);
-          if (sourceKey.isEmpty) continue;
-          _sourceKeyByDigest[item.sourceDigest] = sourceKey;
-          _digestBySourceKey[sourceKey] = item.sourceDigest;
-        }
-        final localTomb = before.historyDeletions[entry.key];
-        if (localTomb != null && item.updatedAt <= localTomb) continue;
-        final prev = beforeHistory[entry.key];
-        final row = currentHistory[entry.key];
-        final current = row == null ? null : _toItem(row, item.sourceDigest);
-        if (row != null &&
-            beforeIds[entry.key] != null &&
-            row.id != beforeIds[entry.key]) {
-          continue;
-        }
-        final concurrent = prev == null
-            ? row != null
-            : current == null ||
-                  WebDavSyncEngine.historyFingerprint(current) !=
-                      WebDavSyncEngine.historyFingerprint(prev);
-        if (concurrent || !unchangedAliases(entry.key)) continue;
-        final migratedSource = row != null && row.sourceKey != sourceKey;
-        if (current == null ||
-            migratedSource ||
-            WebDavSyncEngine.historyFingerprint(current) !=
-                WebDavSyncEngine.historyFingerprint(item)) {
-          storage.upsertHistory(
-            sourceKey: sourceKey,
-            adoptLegacySourceRows: false,
-            siteKey: item.siteKey,
-            vodId: item.vodId,
-            vodName: item.vodName,
-            vodPic: (item.vodPic?.isNotEmpty ?? false)
-                ? item.vodPic
-                : row?.vodPic,
-            flag: item.flag,
-            episodeName: item.episodeName,
-            episodeId: row?.episodeId ?? webDavEpisodeIdDigest(item.episodeId),
-            positionMs: item.positionMs,
-            durationMs: item.durationMs,
-            completed: item.isCompleted,
-            updatedAt: item.updatedAt,
-            vodYear: item.vodYear,
-            tmdbId: item.tmdbId,
-            mediaType: item.mediaType,
-          );
-        }
-        for (final alias in groups[entry.key] ?? const <PlaybackHistory>[]) {
-          final keep = !migratedSource
-              ? alias.id == row?.id
-              : alias.sourceKey == sourceKey &&
-                    alias.episodeId == row.episodeId;
-          if (!keep) {
-            storage.removeDuplicateHistoryForWebDav(alias.id);
+          for (final alias in groups[entry.key] ?? const <PlaybackHistory>[]) {
+            final keep = !migratedSource
+                ? alias.id == row?.id
+                : alias.sourceKey == sourceKey &&
+                      alias.episodeId == row.episodeId;
+            if (!keep) {
+              storage.removeDuplicateHistoryForWebDav(alias.id);
+            }
           }
+          settled.add('h:${entry.key}');
         }
-        settled.add('h:${entry.key}');
-      }
-      final currentFavorites = <String, FavoriteEntry>{
-        for (final row
-            in selection.favorites
-                ? storage.listFavorites()
-                : const <FavoriteEntry>[])
-          buildWebDavFavoriteMatchKey(
+        final currentFavorites = <String, FavoriteEntry>{
+          for (final row
+              in selection.favorites
+                  ? storage.listFavorites()
+                  : const <FavoriteEntry>[])
+            buildWebDavFavoriteMatchKey(
+              kind: row.kind,
+              siteKey: row.siteKey,
+              targetId: row.targetId,
+            ): row,
+        };
+        for (final entry in merged.favoriteTombstones.entries) {
+          final row = currentFavorites[entry.key];
+          final prev = beforeFavorites[entry.key];
+          if (row == null || prev == null || row.updatedAt > entry.value) {
+            continue;
+          }
+          final current = WebDavFavoriteItem(
             kind: row.kind,
             siteKey: row.siteKey,
             targetId: row.targetId,
-          ): row,
-      };
-      for (final entry in merged.favoriteTombstones.entries) {
-        final row = currentFavorites[entry.key];
-        final prev = beforeFavorites[entry.key];
-        if (row == null || prev == null || row.updatedAt > entry.value) {
-          continue;
-        }
-        final current = WebDavFavoriteItem(
-          kind: row.kind,
-          siteKey: row.siteKey,
-          targetId: row.targetId,
-          title: row.title,
-          subtitle: row.subtitle,
-          vodPic: row.vodPic,
-          updatedAt: row.updatedAt,
-        );
-        if (WebDavSyncEngine.favoriteFingerprint(current) !=
-            WebDavSyncEngine.favoriteFingerprint(prev)) {
-          continue;
-        }
-        storage.removeFavorite(
-          kind: row.kind,
-          siteKey: row.siteKey,
-          targetId: row.targetId,
-        );
-        currentFavorites.remove(entry.key);
-        settled.add('f:${entry.key}');
-      }
-      for (final entry in merged.favorites.entries) {
-        final item = entry.value;
-        final prev = beforeFavorites[entry.key];
-        final row = currentFavorites[entry.key];
-        final current = row == null
-            ? null
-            : WebDavFavoriteItem(
-                kind: row.kind,
-                siteKey: row.siteKey,
-                targetId: row.targetId,
-                title: row.title,
-                subtitle: row.subtitle,
-                vodPic: row.vodPic,
-                updatedAt: row.updatedAt,
-              );
-        final concurrent = prev == null
-            ? row != null
-            : current == null ||
-                  WebDavSyncEngine.favoriteFingerprint(current) !=
-                      WebDavSyncEngine.favoriteFingerprint(prev);
-        if (concurrent) continue;
-        if (current == null ||
-            WebDavSyncEngine.favoriteFingerprint(current) !=
-                WebDavSyncEngine.favoriteFingerprint(item)) {
-          storage.upsertFavorite(
-            kind: item.kind,
-            siteKey: item.siteKey,
-            targetId: item.targetId,
-            title: item.title,
-            subtitle: item.subtitle,
-            vodPic: item.vodPic,
-            updatedAt: item.updatedAt,
+            title: row.title,
+            subtitle: row.subtitle,
+            vodPic: row.vodPic,
+            sourceDigest: row.sourceDigest,
+            updatedAt: row.updatedAt,
           );
+          if (WebDavSyncEngine.favoriteFingerprint(current) !=
+              WebDavSyncEngine.favoriteFingerprint(prev)) {
+            continue;
+          }
+          storage.removeFavorite(
+            kind: row.kind,
+            siteKey: row.siteKey,
+            targetId: row.targetId,
+          );
+          currentFavorites.remove(entry.key);
+          settled.add('f:${entry.key}');
         }
-        settled.add('f:${entry.key}');
+        for (final entry in merged.favorites.entries) {
+          final item = entry.value;
+          final prev = beforeFavorites[entry.key];
+          final row = currentFavorites[entry.key];
+          final current = row == null
+              ? null
+              : WebDavFavoriteItem(
+                  kind: row.kind,
+                  siteKey: row.siteKey,
+                  targetId: row.targetId,
+                  title: row.title,
+                  subtitle: row.subtitle,
+                  vodPic: row.vodPic,
+                  sourceDigest: row.sourceDigest,
+                  updatedAt: row.updatedAt,
+                );
+          final concurrent = prev == null
+              ? row != null
+              : current == null ||
+                    WebDavSyncEngine.favoriteFingerprint(current) !=
+                        WebDavSyncEngine.favoriteFingerprint(prev);
+          if (concurrent) continue;
+          if (current == null ||
+              WebDavSyncEngine.favoriteFingerprint(current) !=
+                  WebDavSyncEngine.favoriteFingerprint(item) ||
+              (item.sourceDigest.isNotEmpty &&
+                  current.sourceDigest != item.sourceDigest)) {
+            storage.upsertFavorite(
+              kind: item.kind,
+              siteKey: item.siteKey,
+              targetId: item.targetId,
+              title: item.title,
+              subtitle: item.subtitle,
+              vodPic: item.vodPic,
+              sourceDigest: item.sourceDigest.isEmpty
+                  ? row?.sourceDigest ?? ''
+                  : item.sourceDigest,
+              updatedAt: item.updatedAt,
+            );
+          }
+          settled.add('f:${entry.key}');
+        }
+      });
+      if (selection.preferences &&
+          merged.preferences != null &&
+          preferencesStore != null) {
+        final incoming = WebDavPreferences.fromJson(
+          merged.preferences!.toJson(),
+        );
+        if (await preferencesStore!.apply(
+          incoming,
+          before.preferences,
+          isCancelled: isCancelled,
+        )) {
+          settled.add('p');
+        }
+        _checkCancelled();
       }
+      return WebDavApplyResult(after: await snapshot(), settledKeys: settled);
     });
-    if (selection.preferences &&
-        merged.preferences != null &&
-        preferencesStore != null) {
-      final incoming = WebDavPreferences.fromJson(merged.preferences!.toJson());
-      if (await preferencesStore!.apply(
-        incoming,
-        before.preferences,
-        isCancelled: isCancelled,
-      )) {
-        settled.add('p');
-      }
-      _checkCancelled();
-    }
-    return WebDavApplyResult(after: await snapshot(), settledKeys: settled);
   }
 }
 

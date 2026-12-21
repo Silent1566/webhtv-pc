@@ -32,7 +32,15 @@ const String pythonDependencyProbeScript =
     "print('MISSING:'+','.join(ms) if ms else 'OK')";
 
 /// CatVod 站源需要的探测模块（宿主侧探测与托管安装共用同一份清单）。
-const List<String> catVodPythonProbeModules = <String>['requests', 'Crypto', 'lxml'];
+const List<String> catVodPythonProbeModules = <String>[
+  'requests',
+  'Crypto',
+  'lxml',
+  'bs4',
+  'cryptography',
+  'pywasm',
+  'numpy',
+];
 
 /// 先看本机已有解释器是否已经带齐依赖；不带才建托管 venv。
 ///
@@ -88,13 +96,18 @@ bool isManagedPythonExecutable(String executable, String runtimeRoot) {
 ///   `mgfunc=lambda seed,size: PKCS1_OAEP.MGF1(seed,size,SHA256)` →
 ///   4.x 上必然 AttributeError；3.24.1 有该类属性。
 /// - lxml：_FallbackSpider.html() 的兜底解析；
-/// - beautifulsoup4：少数插件（实测 SeedHub[采][广]）把它当硬依赖。
-///   只在**安装**清单里：本机解释器带齐前三个即视为可用，不为一个站付建 venv 的代价。
+/// - beautifulsoup4：少数插件（实测 SeedHub[采][广]）把它当硬依赖（模块 bs4）。
+/// - cryptography：AESGCM/TLS 加密链，pywasm 与站源脚本可直接调用；
+/// - pywasm：纯 Python WebAssembly 解释器（sdist-pure 锁定 1.0.8）；
+/// - numpy：pywasm 的数值数组/float32 运算必需依赖。
 const List<String> catVodPythonPackages = <String>[
   'requests',
   'pycryptodome<4',
   'lxml',
   'beautifulsoup4',
+  'cryptography',
+  'pywasm',
+  'numpy',
 ];
 
 /// 探测用模块名 → 安装用包名（Crypto 属于 pycryptodome，两者不同名，必须显式映射）。
@@ -102,6 +115,10 @@ const Map<String, String> pythonModuleToPackage = <String, String>{
   'Crypto': 'pycryptodome',
   'requests': 'requests',
   'lxml': 'lxml',
+  'bs4': 'beautifulsoup4',
+  'cryptography': 'cryptography',
+  'pywasm': 'pywasm',
+  'numpy': 'numpy',
 };
 
 /// 一次外部命令的结果。
@@ -266,7 +283,7 @@ ProvisionResult provisionPythonRuntimeSync({
   required String runtimeRoot,
   required List<PythonBaseCandidate> baseCandidates,
   List<String> packages = catVodPythonPackages,
-  List<String> probeModules = const <String>['requests', 'Crypto', 'lxml'],
+  List<String> probeModules = catVodPythonProbeModules,
   String? pipIndexUrl,
   ProvisionCommandRunner runner = defaultProvisionCommandRunner,
   ProvisionDependencyProbe? probe,

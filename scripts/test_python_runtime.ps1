@@ -52,6 +52,21 @@ Check 'lock refuses missing wheel and incompatible platform wheel' {
     $lock | ConvertTo-Json -Depth 12 | Set-Content $path
     Must-Fail { Read-RuntimeLock $path } 'wheel'
 }
+Check 'lock validates sdist-pure source inventory and rejects fabricated pending assembly' {
+    $lock = Get-Content (Join-Path $PSScriptRoot 'python-runtime.lock.json') -Raw | ConvertFrom-Json
+    $pywasm = $lock.packages | Where-Object name -eq 'pywasm'
+    if (-not $pywasm -or $pywasm.packaging -ne 'sdist-pure' -or -not $pywasm.sourceFiles.'pywasm/__init__.py') { throw 'Missing pinned sdist-pure pywasm' }
+    $valid = Read-RuntimeLock (Join-Path $PSScriptRoot 'python-runtime.lock.json')
+    if ($valid.assembled.status -eq 'pending-windows-ci-build' -and $null -ne $valid.assembled.archiveSha256) { throw 'Pending Windows assembly contains fabricated digest' }
+    $path = Join-Path $testRoot 'sdist.lock.json'
+    $pywasm.PSObject.Properties.Remove('sourceFiles')
+    $lock | ConvertTo-Json -Depth 12 | Set-Content $path
+    Must-Fail { Read-RuntimeLock $path } 'sdist-pure'
+    $lock = Get-Content (Join-Path $PSScriptRoot 'python-runtime.lock.json') -Raw | ConvertFrom-Json
+    $lock.assembled.status = 'pending-windows-ci-build'; $lock.assembled.archiveSha256 = '0' * 64
+    $lock | ConvertTo-Json -Depth 12 | Set-Content $path
+    Must-Fail { Read-RuntimeLock $path } 'fabricated'
+}
 Check 'ZIP traversal rejected before any extraction' {
     $zipPath = Join-Path $testRoot 'unsafe.zip'
     $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
@@ -153,7 +168,7 @@ if ($Review) {
         $dir=Join-Path $testRoot 'oversized-archive'; New-Item -ItemType Directory $dir | Out-Null
         Copy-Item (Join-Path $repo 'runtime/python/bundle.json') (Join-Path $dir 'bundle.json')
         $file=[IO.File]::Open((Join-Path $dir 'python-runtime.zip'),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-        try {$file.SetLength(128MB+1); Must-Fail {Test-PythonRuntimeBundle $dir $reviewLock} 'archive size cap'} finally {$file.Dispose()}
+        try {$file.SetLength(64MB+1); Must-Fail {Test-PythonRuntimeBundle $dir $reviewLock} 'archive size cap'} finally {$file.Dispose()}
         $dir=New-ReviewBundle 'entry-size' {param($z) $e=$z.CreateEntry('oversized.bin'); $s=$e.Open(); $s.Write([byte[]]::new(1MB)); $s.Dispose()} {param($b) ($b.files | Where-Object path -eq 'oversized.bin').size=0}
         Must-Fail {Test-PythonRuntimeBundle $dir $reviewLock} 'declared size'
     }
@@ -297,8 +312,8 @@ if ($Integration) {
         Write-Host ($log -join "`n")
         if (($log -join "`n") -notmatch 'expanded=\d+ bytes') { throw 'Missing measured expanded runtime size' }
         $bundle = Test-PythonRuntimeBundle $output (Read-RuntimeLock (Join-Path $PSScriptRoot 'python-runtime.lock.json'))
-        if ($bundle.files.Count -gt 10000 -or ($bundle.files | Measure-Object size -Sum).Sum -gt 128MB) { throw 'Exceeded expanded budget' }
-        if ($bundle.probeModules -join ',' -ne 'requests,Crypto,lxml,bs4') { throw 'Wrong probe contract' }
+        if ($bundle.files.Count -gt 10000 -or ($bundle.files | Measure-Object size -Sum).Sum -gt 256MB) { throw 'Exceeded expanded budget' }
+        if ($bundle.probeModules -join ',' -ne 'requests,Crypto,lxml,bs4,cryptography,pywasm,numpy') { throw 'Wrong probe contract' }
         if (($bundle.PSObject.Properties.Name | Sort-Object) -join ',' -ne 'archive,archiveSha256,files,packages,platform,probeModules,pythonVersion,schemaVersion') { throw 'Unexpected schema keys' }
         $paths = $bundle.files.path
         if ('LICENSE.txt' -notin $paths -or 'python314._pth' -notin $paths) { throw 'Missing Python license/config' }

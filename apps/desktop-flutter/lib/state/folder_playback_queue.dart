@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../core/app_error.dart';
+import '../core/explicit_episode.dart';
 import '../core/playback.dart';
 import '../core/playback_queue.dart';
 import '../core/playback_request.dart';
@@ -157,11 +158,52 @@ class FolderPlaybackQueue extends ChangeNotifier implements PlaybackQueue {
         .where((line) => line.episodes.isNotEmpty)
         .map((line) => state.applyAiMappingsToLine(vod, line))
         .toList();
+    final explicitPlayId =
+        asNonEmptyString(item.vodPlayId) ?? asNonEmptyString(vod.vodPlayId);
+    if (explicitPlayId != null && lines.isEmpty) {
+      throw AppError(
+        AppErrorKind.playbackUrlMissing,
+        '指定的剧集不存在：$explicitPlayId',
+        detail: 'explicit episode target has no available lines',
+      );
+    }
     if (lines.isEmpty) {
       throw AppError(AppErrorKind.playbackUrlMissing, '此文件没有可播放的视频');
     }
-    final line = lines.first;
-    final episode = line.episodes.first;
+    final history = explicitPlayId == null
+        ? null
+        : state.findHistory(
+            siteKey: browser.site.key,
+            vodId: vod.vodId,
+            sourceKey: sourceKey.isEmpty ? null : sourceKey,
+          );
+    final explicit = explicitPlayId == null
+        ? null
+        : resolveExplicitEpisode(
+            lines,
+            explicitPlayId,
+            preferredFlag: history?.flag,
+          );
+    if (explicitPlayId != null && explicit == null) {
+      throw AppError(
+        AppErrorKind.playbackUrlMissing,
+        '指定的剧集不存在：$explicitPlayId',
+        detail: 'explicit episode target did not match any line',
+      );
+    }
+    final line = explicit?.line ?? lines.first;
+    final episodeIndex = explicit?.episodeIndex ?? 0;
+    final episode = line.episodes[episodeIndex];
+    final preserveExplicitHistory =
+        explicit == null ||
+        (history != null &&
+            matchesExplicitHistoryEpisode(
+              historyEpisodeUrl: history.episodeId,
+              historyEpisodeName: history.episodeName,
+              episodeUrl: episode.url,
+              episodeName: episode.name,
+              matchById: true,
+            ));
     checkCurrent();
     final decision = await state.resolvePlayback(
       episodeTarget: episode.url,
@@ -175,7 +217,8 @@ class FolderPlaybackQueue extends ChangeNotifier implements PlaybackQueue {
     if (decision?.url == null || decision!.url!.isEmpty) {
       throw AppError(AppErrorKind.playbackUrlMissing, '播放决策没有返回可用地址');
     }
-    final resume = !_resumed && itemKey == resumeItemKey
+    final resume =
+        preserveExplicitHistory && !_resumed && itemKey == resumeItemKey
         ? state.resumePositionFor(
             siteKey: browser.site.key,
             vodId: vod.vodId,
@@ -193,7 +236,7 @@ class FolderPlaybackQueue extends ChangeNotifier implements PlaybackQueue {
       sourceKey: sourceKey,
       vodId: vod.vodId,
       vodName: vod.vodName.isEmpty ? item.vodName : vod.vodName,
-      episodeName: item.vodName,
+      episodeName: explicit == null ? item.vodName : episode.name,
       episodeTarget: episode.url,
       flag: line.flag,
       playbackFlag: line.playbackFlag,
@@ -201,7 +244,7 @@ class FolderPlaybackQueue extends ChangeNotifier implements PlaybackQueue {
       qualities: decision.qualities,
       qualityIndex: decision.qualityIndex,
       playLines: lines,
-      episodeIndex: 0,
+      episodeIndex: episodeIndex,
       vodPic: vod.vodPic ?? item.vodPic,
       startPosition: resume,
       subtitles: decision.subs,

@@ -253,6 +253,7 @@ class SyncState extends ChangeNotifier {
     this.settingsExporter,
     this.beginConfigMutation,
     this.onBridgeConfigSaved,
+    this.meshHandler,
     AndroidBridgeService? bridgeService,
     SyncClient? client,
     SyncServer Function(SyncServerHost host)? serverFactory,
@@ -276,6 +277,7 @@ class SyncState extends ChangeNotifier {
   /// 可选宿主配置代际门禁；既有独立同步宿主无需实现新接口。
   final bool Function() Function()? beginConfigMutation;
   final void Function(int recordId, String candidate)? onBridgeConfigSaved;
+  final Future<bool> Function(HttpRequest)? meshHandler;
 
   /// `<configDir>/settings.json`（`sync` 段所在文件，与 TMDB 同一份）。
   final String settingsPath;
@@ -1962,6 +1964,7 @@ class SyncState extends ChangeNotifier {
   // ------------------------------------------------------------- 服务端装配
 
   SyncServerHost _buildServerHost() => SyncServerHost(
+    meshHandler: meshHandler,
     deviceUuid: _deviceUuid,
     deviceName: _deviceName,
     isEnabled: () => _serverEnabled,

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
 import '../core/app_error.dart';
@@ -107,6 +108,27 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
   );
 
   Future<void> _loadEpisodePage() => _playbackQueue().loadMore();
+
+  Future<void> _editFilters() async {
+    final browser = _browser;
+    if (browser == null || browser.filterGroups.isEmpty) return;
+    final selected = await showFolderFilterSelector(
+      context,
+      groups: browser.filterGroups,
+      initialFilters: browser.filters,
+    );
+    if (!mounted || selected == null || mapEquals(selected, browser.filters)) {
+      return;
+    }
+    final next = browser.withFilters(Map<String, String>.from(selected));
+    next.addListener(_changed);
+    browser.removeListener(_changed);
+    _queue?.dispose();
+    _queue = null;
+    setState(() => _browser = next);
+    browser.dispose();
+    await next.load();
+  }
 
   Future<void> _open(Vod item) async {
     if (_openingKey != null) return;
@@ -319,6 +341,19 @@ class _FolderBrowserPageState extends State<FolderBrowserPage> {
                 Text(
                   browser.hasMore ? '已加载 $count 项' : '$count 项',
                   style: note,
+                ),
+              ],
+              if (browser.filterGroups.isNotEmpty && !widget.selectionOnly) ...[
+                const SizedBox(width: AppSpace.xs),
+                IconButton(
+                  key: const ValueKey('folder-filter-button'),
+                  tooltip: '筛选目录',
+                  onPressed: browser.loading ? null : _editFilters,
+                  icon: Badge(
+                    isLabelVisible: browser.filters.isNotEmpty,
+                    label: Text('${browser.filters.length}'),
+                    child: const Icon(Icons.filter_list),
+                  ),
                 ),
               ],
             ],

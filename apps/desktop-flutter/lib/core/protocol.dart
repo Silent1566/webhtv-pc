@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 
 import 'live_catchup.dart';
+import 'live_timeshift.dart';
 import 'tmdb_identity.dart';
 import 'tmdb_source_payload.dart';
 
@@ -79,6 +80,57 @@ Map<String, Object?> asMap(Object? value) {
     return value.map((key, item) => MapEntry(key.toString(), item));
   }
   return const {};
+}
+
+final RegExp _vodHtmlBreak = RegExp(
+  r'<\s*(?:br\s*/?|/\s*(?:p|div|li|tr|h[1-6]))\s*>',
+  caseSensitive: false,
+);
+final RegExp _vodHtmlTag = RegExp(r'<[^>]*>');
+final RegExp _vodHtmlEntity = RegExp(
+  r'&#(?:x([0-9a-fA-F]+)|([0-9]+));|&(nbsp|amp|lt|gt|quot|apos);',
+  caseSensitive: false,
+);
+
+/// Removes station-supplied HTML and normalizes VOD description whitespace.
+String? cleanVodContentText(String? value) {
+  if (value == null) return null;
+  var text = value.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+  if (text.contains('<')) {
+    text = text
+        .replaceAllMapped(_vodHtmlBreak, (_) => '\n')
+        .replaceAll(_vodHtmlTag, '');
+  }
+  if (text.contains('&')) {
+    text = text.replaceAllMapped(_vodHtmlEntity, (match) {
+      final hex = match.group(1);
+      final decimal = match.group(2);
+      final code = hex != null
+          ? int.tryParse(hex, radix: 16)
+          : decimal != null
+          ? int.tryParse(decimal)
+          : const {
+              'nbsp': 0xA0,
+              'amp': 0x26,
+              'lt': 0x3C,
+              'gt': 0x3E,
+              'quot': 0x22,
+              'apos': 0x27,
+            }[match.group(3)?.toLowerCase()];
+      if (hex != null || decimal != null) {
+        if (code == null ||
+            code < 0 ||
+            code > 0x10FFFF ||
+            (code >= 0xD800 && code <= 0xDFFF)) {
+          return String.fromCharCode(0xFFFD);
+        }
+      }
+      return code == null ? match.group(0)! : String.fromCharCode(code);
+    });
+  }
+  text = text.replaceAll('\u00A0', ' ').replaceAll('\u3000', ' ');
+  final cleaned = text.split('\n').map((line) => line.trim()).join('\n').trim();
+  return cleaned.isEmpty ? null : cleaned;
 }
 
 /// 头部字段名大小写不敏感，输出时保留首次出现的原始键名（设计要求 §7.4.6）。
@@ -388,6 +440,7 @@ class LiveChannel {
     this.group = '未分组',
     HeaderMap? header,
     this.catchup = CatchupSpec.none,
+    this.timeshift,
     Map<String, Object?> extra = const {},
   }) : urls = List.unmodifiable(urls),
        header = header ?? HeaderMap(),
@@ -410,6 +463,9 @@ class LiveChannel {
   /// 频道级回看参数；空表示该频道不支持回看。
   final CatchupSpec catchup;
 
+  /// 仅 JSON 频道显式声明；与 EPG catchup 独立，使用前还须按当前时刻校验。
+  final LiveTimeshiftSpec? timeshift;
+
   final Map<String, Object?> extra;
 
   static LiveChannel fromJson(Object? value) {
@@ -423,6 +479,7 @@ class LiveChannel {
       group: asNonEmptyString(map['group']) ?? '未分组',
       header: HeaderMap(asMap(map['header'])),
       catchup: CatchupSpec.fromJson(map['catchup']),
+      timeshift: LiveTimeshiftSpec.fromJson(map['timeshift']),
       extra: {
         for (final entry in map.entries)
           if (!{
@@ -434,6 +491,7 @@ class LiveChannel {
             'group',
             'header',
             'catchup',
+            'timeshift',
           }.contains(entry.key))
             entry.key: entry.value,
       },
@@ -450,6 +508,7 @@ class LiveChannel {
     'group': group,
     if (header.isNotEmpty) 'header': header.toJson(),
     if (!catchup.isEmpty) 'catchup': catchup.toJson(),
+    if (timeshift != null) 'timeshift': timeshift!.toJson(),
   };
 }
 
@@ -1014,6 +1073,7 @@ class Vod {
     this.vodActor,
     this.vodPlayFrom,
     this.vodPlayUrl,
+    this.vodPlayId,
     this.vodTag,
     this.verifiedHistoryIdentity,
     Map<String, Object?> extra = const {},
@@ -1034,6 +1094,9 @@ class Vod {
 
   /// 剧集地址，`$$$` 分隔线路，`#` 分隔剧集，`剧集名$地址` 组成一部剧集。
   final String? vodPlayUrl;
+
+  /// 爬虫列表显式指定要进入的剧集原始入口；缺失或空串时不启用显式选集。
+  final String? vodPlayId;
 
   /// 条目类型（TVBox 约定，见 [Vod.isFolder]）：`folder` = 目录（需用
   /// `t=<vod_id>` 展开）、
@@ -1086,6 +1149,7 @@ class Vod {
       'vod_actor',
       'vod_play_from',
       'vod_play_url',
+      'vod_play_id',
       'vod_tag',
       'vodTag',
     };
@@ -1098,13 +1162,14 @@ class Vod {
       vodName: name,
       vodPic: asNonEmptyString(map['vod_pic']),
       vodRemarks: asNonEmptyString(map['vod_remarks']),
-      vodContent: asNonEmptyString(map['vod_content']),
+      vodContent: cleanVodContentText(asString(map['vod_content'])),
       vodArea: asNonEmptyString(map['vod_area']),
       vodYear: asNonEmptyString(map['vod_year']),
       vodDirector: asNonEmptyString(map['vod_director']),
       vodActor: asNonEmptyString(map['vod_actor']),
       vodPlayFrom: asNonEmptyString(map['vod_play_from']),
       vodPlayUrl: asNonEmptyString(map['vod_play_url']),
+      vodPlayId: asNonEmptyString(map['vod_play_id']),
       vodTag:
           asNonEmptyString(map['vod_tag']) ?? asNonEmptyString(map['vodTag']),
       extra: extra,
@@ -1124,6 +1189,7 @@ class Vod {
     if (vodActor != null) 'vod_actor': vodActor,
     if (vodPlayFrom != null) 'vod_play_from': vodPlayFrom,
     if (vodPlayUrl != null) 'vod_play_url': vodPlayUrl,
+    if (vodPlayId != null) 'vod_play_id': vodPlayId,
     if (vodTag != null) 'vod_tag': vodTag,
   };
 }

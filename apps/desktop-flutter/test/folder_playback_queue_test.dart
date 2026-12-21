@@ -454,6 +454,169 @@ void main() {
     expect(queue.snapshot.items.single.key, 'f2');
   });
 
+  test('explicit vod_play_id selects exact URL/name and never defaults to episode zero', () async {
+    respond = (uri) async {
+      if (uri.queryParameters['t'] != null) {
+        return body(
+          page([
+            {
+              'vod_id': 'f2',
+              'vod_name': '文件',
+              'vod_tag': 'file',
+              'vod_play_id': 'u2',
+            },
+          ], count: 1),
+        );
+      }
+      if (uri.queryParameters['ids'] != null) {
+        return body({
+          'list': [
+            {
+              'vod_id': 'f2',
+              'vod_name': '文件',
+              'vod_play_from': '线路',
+              'vod_play_url': r'正片$u1#第二集$u2',
+            },
+          ],
+        });
+      }
+      return body({'url': 'http://127.0.0.1/video.mp4'});
+    };
+    await browser.load();
+    final request = await queue.resolve('f2');
+    expect(request.episodeTarget, 'u2');
+    expect(request.episodeName, '第二集');
+    expect(request.episodeIndex, 1);
+  });
+
+  test(
+    'explicit vod_play_id miss fails without auto-switching to episode zero',
+    () async {
+      respond = (uri) async {
+        if (uri.queryParameters['t'] != null) {
+          return body(
+            page([
+              {
+                'vod_id': 'f2',
+                'vod_name': '文件',
+                'vod_tag': 'file',
+                'vod_play_id': 'missing',
+              },
+            ], count: 1),
+          );
+        }
+        if (uri.queryParameters['ids'] != null) {
+          return body({
+            'list': [
+              {
+                'vod_id': 'f2',
+                'vod_name': '文件',
+                'vod_play_from': '线路',
+                'vod_play_url': r'正片$u1#第二集$u2',
+              },
+            ],
+          });
+        }
+        return body({'url': 'http://127.0.0.1/video.mp4'});
+      };
+      await browser.load();
+      await expectLater(queue.resolve('f2'), throwsA(isA<AppError>()));
+      expect(calls.where((u) => u.queryParameters['play'] != null), isEmpty);
+    },
+  );
+
+  test('explicit target change resets saved episode progress', () async {
+    respond = (uri) async {
+      if (uri.queryParameters['t'] != null) {
+        return body(
+          page([
+            {
+              'vod_id': 'f2',
+              'vod_name': '文件',
+              'vod_tag': 'file',
+              'vod_play_id': 'u2',
+            },
+          ], count: 1),
+        );
+      }
+      if (uri.queryParameters['ids'] != null) {
+        return body({
+          'list': [
+            {
+              'vod_id': 'f2',
+              'vod_name': '文件',
+              'vod_play_from': '线路',
+              'vod_play_url': r'正片$u1#第二集$u2',
+            },
+          ],
+        });
+      }
+      return body({'url': 'http://127.0.0.1/video.mp4'});
+    };
+    state.recordProgress(
+      vod: Vod(vodId: 'f2', vodName: '文件'),
+      flag: '线路',
+      episodeName: '正片',
+      episodeId: 'u1',
+      position: const Duration(seconds: 35),
+      duration: const Duration(minutes: 5),
+      siteKey: 'fixture',
+      sourceKey: state.activeSourceKey,
+    );
+    await browser.load();
+    final request = await queue.resolve('f2');
+    expect(request.episodeTarget, 'u2');
+    expect(request.startPosition, isNull);
+    expect(request.resumeSeed, isNull);
+  });
+
+  test(
+    'matching explicit history episode still resumes saved progress',
+    () async {
+      respond = (uri) async {
+        if (uri.queryParameters['t'] != null) {
+          return body(
+            page([
+              {
+                'vod_id': 'f2',
+                'vod_name': '文件',
+                'vod_tag': 'file',
+                'vod_play_id': 'u2',
+              },
+            ], count: 1),
+          );
+        }
+        if (uri.queryParameters['ids'] != null) {
+          return body({
+            'list': [
+              {
+                'vod_id': 'f2',
+                'vod_name': '文件',
+                'vod_play_from': '线路',
+                'vod_play_url': r'正片$u1#第二集$u2',
+              },
+            ],
+          });
+        }
+        return body({'url': 'http://127.0.0.1/video.mp4'});
+      };
+      state.recordProgress(
+        vod: Vod(vodId: 'f2', vodName: '文件'),
+        flag: '线路',
+        episodeName: '第二集',
+        episodeId: 'u2',
+        position: const Duration(seconds: 35),
+        duration: const Duration(minutes: 5),
+        siteKey: 'fixture',
+        sourceKey: state.activeSourceKey,
+      );
+      await browser.load();
+      final request = await queue.resolve('f2');
+      expect(request.episodeTarget, 'u2');
+      expect(request.startPosition, const Duration(seconds: 35));
+    },
+  );
+
   test('stale selected detail never enters player resolution or overwrites decision', () async {
     final pending = Completer<http.Response>();
     respond = (uri) async => uri.queryParameters['t'] != null

@@ -37,13 +37,16 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
   final _endpoint = TextEditingController();
   final _username = TextEditingController();
   final _password = TextEditingController();
+  final _encryptionPassphrase = TextEditingController();
   bool _anonymous = false;
   bool _allowInsecureHttp = false;
   bool _identityEdited = false;
   WebDavSyncSelection _selection = const WebDavSyncSelection();
+  WebDavProtocolMode _protocolMode = WebDavProtocolMode.v2Plain;
   final _endpointFocus = FocusNode();
   final _usernameFocus = FocusNode();
   final _passwordFocus = FocusNode();
+  final _passphraseFocus = FocusNode();
   late _DraftWriter _writer;
   bool _syncing = false;
   bool _clearing = false;
@@ -59,6 +62,7 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     _endpointFocus.addListener(_endpointFocusChanged);
     _usernameFocus.addListener(_usernameFocusChanged);
     _passwordFocus.addListener(_passwordFocusChanged);
+    _passphraseFocus.addListener(_passphraseFocusChanged);
   }
 
   void _attach() {
@@ -76,7 +80,9 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     _allowInsecureHttp = state.configuration.allowInsecureHttp;
     _identityEdited = false;
     _selection = state.configuration.selection;
+    _protocolMode = state.configuration.protocolMode;
     _password.clear();
+    _encryptionPassphrase.clear();
     final draft = _writer.pending;
     if (draft != null) {
       _endpoint.text = draft.endpoint;
@@ -85,6 +91,8 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
       _anonymous = draft.anonymous;
       _allowInsecureHttp = draft.allowHttp;
       _selection = draft.selection;
+      _protocolMode = draft.protocolMode;
+      _encryptionPassphrase.text = draft.encryptionPassphrase;
       _identityEdited = true;
     }
   }
@@ -123,6 +131,7 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
   void _endpointFocusChanged() => _flushOnBlur(_endpointFocus);
   void _usernameFocusChanged() => _flushOnBlur(_usernameFocus);
   void _passwordFocusChanged() => _flushOnBlur(_passwordFocus);
+  void _passphraseFocusChanged() => _flushOnBlur(_passphraseFocus);
 
   @override
   void didUpdateWidget(covariant WebDavSyncSection oldWidget) {
@@ -142,12 +151,18 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     _endpointFocus.removeListener(_endpointFocusChanged);
     _usernameFocus.removeListener(_usernameFocusChanged);
     _passwordFocus.removeListener(_passwordFocusChanged);
-    for (final focus in [_endpointFocus, _usernameFocus, _passwordFocus]) {
+    for (final focus in [
+      _endpointFocus,
+      _usernameFocus,
+      _passwordFocus,
+      _passphraseFocus,
+    ]) {
       focus.dispose();
     }
     _endpoint.dispose();
     _username.dispose();
     _password.dispose();
+    _encryptionPassphrase.dispose();
     super.dispose();
   }
 
@@ -160,6 +175,8 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
         anonymous: _anonymous,
         allowHttp: _allowInsecureHttp,
         selection: _selection,
+        protocolMode: _protocolMode,
+        encryptionPassphrase: _encryptionPassphrase.text,
       ),
       immediate: immediate,
     );
@@ -219,6 +236,7 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     required String description,
     required bool selected,
     required WebDavSyncSelection Function(bool) update,
+    bool disabled = false,
   }) => CheckboxListTile(
     key: ValueKey('webdav-scope-$key'),
     contentPadding: EdgeInsets.zero,
@@ -226,7 +244,7 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     title: Text(title),
     subtitle: Text(description),
     value: selected,
-    onChanged: _locked
+    onChanged: _locked || disabled
         ? null
         : (value) => setState(() {
             _selection = update(value ?? false);
@@ -239,9 +257,86 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
     final theme = Theme.of(context);
     return SettingsSection(
       title: 'WebHTV-PC 多设备同步',
-      description:
-          '选择这台 PC 的同步范围，手动与自动共用。密码、登录态不参与同步；不上传播放地址，单集ID不可逆摘要。不兼容安卓同步文件。',
+      description: _protocolMode.isV3
+          ? 'PC 不上传本机播放地址和登录凭据。更新进度时保留 Android 原有的播放地址和其他字段。'
+          : '选择这台 PC 的同步范围，手动与自动共用。密码、登录态不参与同步；不上传播放地址，单集ID不可逆摘要。PC v2 使用独立于 Android 的数据集。',
       children: [
+        DropdownButtonFormField<WebDavProtocolMode>(
+          key: const ValueKey('webdav-protocol-mode'),
+          initialValue: _protocolMode,
+          decoration: const InputDecoration(labelText: '同步协议与云端数据集'),
+          items: [
+            for (final mode in WebDavProtocolMode.values)
+              DropdownMenuItem(value: mode, child: Text(mode.label)),
+          ],
+          onChanged: _locked
+              ? null
+              : (mode) {
+                  if (mode == null) return;
+                  setState(() {
+                    if (mode.isV3 &&
+                        !_protocolMode.isV3 &&
+                        _endpoint.text.endsWith(
+                          '/${HttpWebDavTransport.defaultFileName}',
+                        )) {
+                      _endpoint.text = _endpoint.text.substring(
+                        0,
+                        _endpoint.text.length -
+                            HttpWebDavTransport.defaultFileName.length,
+                      );
+                    }
+                    _protocolMode = mode;
+                    if (mode.isV3) {
+                      _selection = _selection.copyWith(preferences: false);
+                    }
+                    _edited('', immediate: true);
+                  });
+                },
+        ),
+        if (_protocolMode.isV3) ...[
+          const SizedBox(height: AppSpace.sm),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.tertiaryContainer,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpace.sm),
+              child: Text(
+                'v3 不会迁移或删除 PC v2 数据。各设备请选择相同协议和目录。明文模式下，服务端可读取同步内容。',
+                key: const ValueKey('webdav-v3-dataset-warning'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onTertiaryContainer,
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (_protocolMode.isEncrypted) ...[
+          const SizedBox(height: AppSpace.md),
+          TextField(
+            key: const ValueKey('webdav-encryption-passphrase'),
+            controller: _encryptionPassphrase,
+            focusNode: _passphraseFocus,
+            enabled: !_locked,
+            onSubmitted: (_) => unawaited(_writer.flush()),
+            onChanged: _edited,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'v3 加密口令',
+              hintText: state.encryptionPassphraseConfigured
+                  ? '已保存 v3 加密口令；留空保留'
+                  : state.encryptionPassphraseStatusKnown
+                  ? '首次使用请输入 v3 加密口令（PC 应用密码不代替此口令）'
+                  : '留空可保留已保存口令；首次使用需输入 v3 加密口令',
+              helperText: '各设备必须使用相同口令；丢失后无法恢复云端内容。口令仅存于系统安全存储。',
+              helperMaxLines: 3,
+            ),
+          ),
+        ],
+        const SizedBox(height: AppSpace.md),
         TextField(
           key: const ValueKey('webdav-endpoint'),
           controller: _endpoint,
@@ -251,10 +346,14 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
           onChanged: _editedIdentity,
           keyboardType: TextInputType.url,
           autocorrect: false,
-          decoration: const InputDecoration(
-            labelText: 'WebDAV 文件地址或目录（推荐 HTTPS）',
+          decoration: InputDecoration(
+            labelText: _protocolMode.isV3
+                ? 'WebDAV 目录（推荐 HTTPS）'
+                : 'WebDAV 文件地址或目录（推荐 HTTPS）',
             hintText: 'https://cloud.example/dav/',
-            helperText: '两台 PC 填写同一地址；目录以 / 结尾，自动使用 webhtv-pc-sync-v1.json。',
+            helperText: _protocolMode.isV3
+                ? 'PC 与 Android 选择相同 v3 模式和地址；明文 v3 与加密 v3 使用独立数据集。'
+                : '两台 PC 填写同一地址；目录以 / 结尾，自动使用 webhtv-pc-sync-v1.json。',
             helperMaxLines: 3,
           ),
         ),
@@ -332,14 +431,18 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
         _scopeOption(
           key: 'history',
           title: '观看进度',
-          description: '观看历史与进度，含删除记录',
+          description: _protocolMode.isV3
+              ? '更新已匹配的剧集进度；仅明确清空来源时同步整源删除'
+              : '观看历史与进度，含删除记录',
           selected: _selection.history,
           update: (value) => _selection.copyWith(history: value),
         ),
         _scopeOption(
           key: 'favorites',
           title: '收藏',
-          description: '收藏列表，含删除记录',
+          description: _protocolMode.isV3
+              ? '仅同步来源明确的点播收藏，不同步收藏删除'
+              : '收藏列表，含删除记录',
           selected: _selection.favorites,
           update: (value) => _selection.copyWith(favorites: value),
         ),
@@ -352,10 +455,13 @@ class _WebDavSyncSectionState extends State<WebDavSyncSection> {
         ),
         _scopeOption(
           key: 'preferences',
-          title: '安全偏好',
-          description: '仅弹幕显示、字号、透明度',
+          title: _protocolMode.isV3 ? '安全偏好（仅 PC v2）' : '安全偏好',
+          description: _protocolMode.isV3
+              ? 'Android v3 不同步偏好设置'
+              : '仅弹幕显示、字号、透明度',
           selected: _selection.preferences,
           update: (value) => _selection.copyWith(preferences: value),
+          disabled: _locked || _protocolMode.isV3,
         ),
         if (!_selection.any)
           Padding(
@@ -462,6 +568,8 @@ class _ConfigurationDraft {
     required this.anonymous,
     required this.allowHttp,
     required this.selection,
+    required this.protocolMode,
+    required this.encryptionPassphrase,
   });
 
   final String endpoint;
@@ -470,11 +578,27 @@ class _ConfigurationDraft {
   final bool anonymous;
   final bool allowHttp;
   final WebDavSyncSelection selection;
+  final WebDavProtocolMode protocolMode;
+  final String encryptionPassphrase;
 
-  String get normalizedEndpoint => HttpWebDavTransport.normalizeEndpoint(
-    endpoint,
-    allowInsecureHttp: true,
-  ).toString();
+  _ConfigurationDraft withoutPassphrase() => _ConfigurationDraft(
+    endpoint: endpoint,
+    username: username,
+    password: password,
+    anonymous: anonymous,
+    allowHttp: allowHttp,
+    selection: selection,
+    protocolMode: protocolMode,
+    encryptionPassphrase: '',
+  );
+
+  String get normalizedEndpoint => HttpWebDavTransport.credentialEndpoint(
+    HttpWebDavTransport.normalizeEndpoint(
+      endpoint,
+      allowInsecureHttp: true,
+      collection: protocolMode.isV3,
+    ).toString(),
+  );
 
   bool sameIdentity(_ConfigurationDraft other) =>
       normalizedEndpoint == other.normalizedEndpoint &&
@@ -485,7 +609,7 @@ class _ConfigurationDraft {
     final url = normalizedEndpoint;
     final configuration = state.configuration;
     final same =
-        url == configuration.endpointUrl &&
+        url == configuration.credentialEndpoint &&
         (anonymous ? '' : username.trim()) == configuration.username &&
         anonymous == configuration.anonymous;
     if (url.startsWith('http:') && !allowHttp && !same) {
@@ -499,6 +623,12 @@ class _ConfigurationDraft {
     if (username.contains(':') ||
         RegExp(r'[\x00-\x1f\x7f]').hasMatch(username + password)) {
       throw const WebDavSyncException('INVALID_WEBDAV_CREDENTIALS');
+    }
+    if (protocolMode.isEncrypted &&
+        encryptionPassphrase.isNotEmpty &&
+        (encryptionPassphrase.trim().isEmpty ||
+            encryptionPassphrase.length > 1024)) {
+      throw const WebDavSyncException('INVALID_WEBDAV_PASSPHRASE');
     }
   }
 }
@@ -591,6 +721,8 @@ class _DraftWriter {
         anonymous: draft.anonymous,
         allowInsecureHttp: draft.allowHttp,
         selection: draft.selection,
+        protocolMode: draft.protocolMode,
+        encryptionPassphrase: draft.encryptionPassphrase,
       );
       if (_clearing) return false;
       if (!saved) {
@@ -598,7 +730,7 @@ class _DraftWriter {
         if (identical(_pending, draft)) return false;
         continue;
       }
-      applied = draft;
+      applied = draft.withoutPassphrase();
       appliedRevision = state.configurationRevision;
       if (identical(_pending, draft)) {
         _pending = null;

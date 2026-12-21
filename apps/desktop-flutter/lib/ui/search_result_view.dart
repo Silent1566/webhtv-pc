@@ -20,7 +20,9 @@ import 'package:flutter/material.dart';
 import '../core/hot_rank_layout.dart';
 import '../core/protocol.dart';
 import '../core/search_result_filter.dart';
+import '../core/search_result_aggregator.dart';
 import '../state/search_state.dart';
+import 'aggregate_search_source_dialog.dart';
 import 'poster_image.dart';
 import 'common.dart';
 import 'shell_dock_insets.dart';
@@ -332,6 +334,8 @@ class SearchResultView extends StatefulWidget {
     this.initialSimilarity = 0,
     this.showSimilarity = true,
     this.showSummary = true,
+    this.mergeResults = false,
+    this.onMergeChanged,
     this.emptyState,
     this.contentPadding,
     this.underlapViewportBottom,
@@ -396,6 +400,10 @@ class SearchResultView extends StatefulWidget {
 
   final bool showSummary;
 
+  /// Opt-in only for search; source-swap keeps its original selection semantics.
+  final bool mergeResults;
+  final Future<void> Function(bool value)? onMergeChanged;
+
   /// 没有可见结果时的空态（浮层要区分「这个分组没有结果」与「没有找到其它来源」）。
   final Widget? emptyState;
 
@@ -411,6 +419,19 @@ class _SearchResultViewState extends State<SearchResultView> {
   bool _autoPaging = false;
   final ScrollController _resultScroll = ScrollController();
   final ScrollController _groupScroll = ScrollController();
+  ValueNotifier<List<AggregateSearchSource>>? _sourceChoices;
+  AggregateSearchSource? _sourceAnchor;
+  int? _sourceRun;
+
+  @override
+  void didUpdateWidget(covariant SearchResultView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_sourceChoices != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshSourceChoices();
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -497,6 +518,69 @@ class _SearchResultViewState extends State<SearchResultView> {
     for (final entry in _rawEntries)
       for (final vod in _visibleOf(entry)) (entry.siteKey, vod),
   ];
+
+  bool get _canMerge =>
+      widget.onMergeChanged != null &&
+      _activeSiteKey == _allSitesKey &&
+      _outcome.siteKey.isEmpty &&
+      (_outcome.totalSites > 1 || _outcome.results.length > 1);
+
+  List<AggregateSearchGroup> get _aggregateGroups => aggregateSearchResults([
+    for (final (siteKey, vod) in _allViewItems)
+      AggregateSearchSource(
+        siteKey: siteKey,
+        siteName: _outcome.entryOf(siteKey)?.siteName ?? siteKey,
+        vod: vod,
+      ),
+  ]);
+
+  void _refreshSourceChoices() {
+    final anchor = _sourceAnchor;
+    final choices = _sourceChoices;
+    if (anchor == null || choices == null) return;
+    if (_outcome.cancelled || _outcome.runId != _sourceRun) {
+      choices.value = const [];
+      return;
+    }
+    choices.value = [
+      for (final group in _aggregateGroups)
+        if (group.sources.any(
+          (item) =>
+              item.siteKey == anchor.siteKey &&
+              item.vod.vodId == anchor.vod.vodId,
+        ))
+          ...group.sources,
+    ];
+  }
+
+  Future<void> _chooseAggregateSource(AggregateSearchGroup group) async {
+    final choices = ValueNotifier(group.sources);
+    _sourceChoices = choices;
+    _sourceAnchor = group.sources.first;
+    _sourceRun = _outcome.runId;
+    try {
+      final selected = await showAggregateSearchSourceDialog(
+        context: context,
+        sources: choices,
+        title: group.representative.vod.vodName,
+      );
+      if (!mounted ||
+          selected == null ||
+          _outcome.cancelled ||
+          _outcome.runId != _sourceRun) {
+        return;
+      }
+      // The actual source object goes back to the existing folder/detail callback.
+      widget.onTapItem(selected.siteKey, selected.vod);
+    } finally {
+      if (identical(_sourceChoices, choices)) {
+        _sourceChoices = null;
+        _sourceAnchor = null;
+        _sourceRun = null;
+      }
+      choices.dispose();
+    }
+  }
 
   List<(String, Vod)> get _visibleCandidates {
     final active = _activeEntry;
@@ -661,7 +745,10 @@ class _SearchResultViewState extends State<SearchResultView> {
               widget.isSelected?.call(candidate.$1, candidate.$2) ?? false,
         );
     final showBulkToggle = widget.showBulkSelection && candidates.isNotEmpty;
-    if (!showGroups && !widget.showSimilarity && !showBulkToggle) {
+    if (!showGroups &&
+        !widget.showSimilarity &&
+        !showBulkToggle &&
+        !_canMerge) {
       return null;
     }
     return Padding(
@@ -672,6 +759,18 @@ class _SearchResultViewState extends State<SearchResultView> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (_canMerge)
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilterChip(
+                  key: ValueKey('${widget.keyPrefix}-merge-results'),
+                  selected: widget.mergeResults,
+                  avatar: const Icon(Icons.merge_outlined, size: 18),
+                  label: Text(widget.mergeResults ? '已聚合' : '聚合'),
+                  tooltip: '合并同名跨站结果，点击卡片选择原站点',
+                  onSelected: (value) => widget.onMergeChanged?.call(value),
+                ),
+              ),
             if (showGroups)
               ConstrainedBox(
                 key: ValueKey('${widget.keyPrefix}-filter-groups'),
@@ -900,7 +999,11 @@ class _SearchResultViewState extends State<SearchResultView> {
     if (active == null) {
       final items = _allViewItems;
       if (items.isEmpty) return _buildNoVisibleResults();
-      return _buildResultPane(items, footer: _buildAllViewPagingHint());
+      return _buildResultPane(
+        items,
+        footer: _buildAllViewPagingHint(),
+        aggregates: _canMerge && widget.mergeResults ? _aggregateGroups : null,
+      );
     }
     final visible = _visibleOf(active);
     final footer = _buildPagingFooter(active);
@@ -926,7 +1029,11 @@ class _SearchResultViewState extends State<SearchResultView> {
     List<(String, Vod)> items, {
     required Widget footer,
     Widget? placeholder,
+    List<AggregateSearchGroup>? aggregates,
   }) {
+    final cards = aggregates == null
+        ? [for (final (siteKey, vod) in items) _buildResultCard(vod, siteKey)]
+        : [for (final group in aggregates) _buildAggregateCard(group)];
     if (shellDockBottomInsetOf(context) > 0) {
       return ShellScrollUnderlap(
         viewportBottom: widget.underlapViewportBottom,
@@ -944,10 +1051,7 @@ class _SearchResultViewState extends State<SearchResultView> {
                   Wrap(
                     spacing: AppSpace.md,
                     runSpacing: AppSpace.md,
-                    children: [
-                      for (final (siteKey, vod) in items)
-                        _buildResultCard(vod, siteKey),
-                    ],
+                    children: [...cards],
                   ),
                 Center(child: footer),
               ],
@@ -977,10 +1081,7 @@ class _SearchResultViewState extends State<SearchResultView> {
                 Wrap(
                   spacing: AppSpace.md,
                   runSpacing: AppSpace.md,
-                  children: [
-                    for (final (siteKey, vod) in items)
-                      _buildResultCard(vod, siteKey),
-                  ],
+                  children: [...cards],
                 ),
               ],
             ),
@@ -1002,6 +1103,30 @@ class _SearchResultViewState extends State<SearchResultView> {
           ? padding.top
           : padding.top + leading - kShellContentTopInset,
       bottom: padding.bottom + bottom,
+    );
+  }
+
+  Widget _buildAggregateCard(AggregateSearchGroup group) {
+    if (group.sources.length == 1) {
+      final source = group.sources.single;
+      return _buildResultCard(source.vod, source.siteKey);
+    }
+    return PosterCard(
+      key: ValueKey(group.key),
+      title: group.representative.vod.vodName,
+      imageUrl: group.imageUrl,
+      subtitle: [
+        group.year,
+        group.remarks ?? '',
+      ].where((value) => value.isNotEmpty).join(' · '),
+      overlay: Align(
+        alignment: Alignment.topRight,
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpace.xs),
+          child: _CornerBadge(text: '${group.sourceCount}个源', highlight: true),
+        ),
+      ),
+      onTap: () => unawaited(_chooseAggregateSource(group)),
     );
   }
 

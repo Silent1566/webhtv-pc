@@ -1,9 +1,9 @@
 # 第三方依赖许可登记（sidecars/spider-host-jvm/lib/）
 
-本目录的 18 个 jar **随仓库入库、随发行包分发**，构建与运行都不下载任何东西。
+本目录的 19 个 jar **随仓库入库、随发行包分发**，构建与运行都不下载任何东西。
 清单与 `build.ps1` 里的 `$Dependencies` 一一对应：字节数不符会让构建失败，升级版本时两处同步改。
 
-合计 18 个 jar，约 14.77 MiB。
+合计 19 个 jar，约 15.07 MiB。
 
 ## 用什么、为什么
 
@@ -38,6 +38,7 @@
 | 16 | `okhttp-3.14.9.jar` | 3.14.9 | 430488 | Apache-2.0 | https://github.com/square/okhttp | 部分（见下） |
 | 17 | `okio-1.17.6.jar` | 1.17.6 | 92255 | Apache-2.0 | https://github.com/square/okio | 否 |
 | 18 | `sqlite-jdbc-3.41.2.2.jar` | 3.41.2.2 | 12851127 | Apache-2.0（含 LICENSE.zentus） | https://github.com/xerial/sqlite-jdbc | 是（`META-INF/maven/org.xerial/sqlite-jdbc/LICENSE`、`LICENSE.zentus`） |
+| 19 | `chicory-runtime-android.jar` | FongMi/chicory `6bc7cf8` | 361606 | Apache-2.0 | https://github.com/FongMi/chicory | 否（随包附 `LICENSE-Chicory.txt`） |
 
 许可判定依据：dex2jar 2.4.28（`de.femtopedia.dex2jar`）、gson 2.11.0、okhttp 3.14.9、okio 1.17.6
 的 Maven Central POM 均带 `<licenses>` 声明；org.json（`json-20240303`）在其 README 声明
@@ -61,3 +62,13 @@ Apache-2.0 要求分发时给出许可副本，本项目在仓库根 `LICENSE` �
 `src-android-shim/src/org/json/` 下的 6 个源文件源自 Android Open Source Project
 （`Copyright (C) 2010 The Android Open Source Project`，Apache-2.0），用于在桌面 JVM
 上保持与 Android 一致的宽松 JSON 数值/字符串转换行为，并保留原文件头许可声明。
+
+## WASM runtime and API source licenses
+
+`chicory-runtime-android.jar` (361606 bytes, SHA-256
+`48d61c7a0a7830eddbf20f3cd5fd14862b030260d7f4814a450b5afdbd143d90`) is Apache-2.0;
+`LICENSE-Chicory.txt` is distributed alongside the jar.
+
+The eight adapted `com.github.catvod.wasm` API source files, originally from FongMi/quickjs-wrapper
+`158870281180f7dff4ec7da925cad4fe2d6a412b`, are MIT-licensed. `LICENSE-FongMi.txt` is distributed
+alongside those sources.

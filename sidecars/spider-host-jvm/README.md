@@ -29,13 +29,19 @@
 
 ```powershell
 pwsh -File sidecars/spider-host-jvm/build.ps1
-# 产物：sidecars/spider-host-jvm/host.jar（约 46 KiB）+ sidecars/spider-host-jvm/lib/（17 个 jar，约 2.47 MiB）
+# 产物：sidecars/spider-host-jvm/host.jar（约 495 KiB）+ sidecars/spider-host-jvm/lib/（19 个 jar，约 15.07 MiB）
 ```
 
-- **依赖已入库，构建仍不需要联网**：`lib/` 下 17 个 jar（dex2jar 2.4.28 闭包 13 个 +
-  asm 9.x + gson + org.json + okhttp + okio）随仓库入库，构建只用 JDK 自带的
+Linux 下用等价的便携脚本（同样 `--release 17`、同一份依赖清单与 WASM 固定校验）：
+
+```bash
+./sidecars/spider-host-jvm/build.sh
+```
+
+- **依赖已入库，构建仍不需要联网**：`lib/` 下 19 个 jar（dex2jar 2.4.28 闭包 13 个 +
+  asm 9.x + gson + org.json + okhttp + okio + sqlite-jdbc + Chicory WASM 运行时）随仓库入库，构建只用 JDK 自带的
   `javac` / `jar`，不下载 Gradle/Maven 依赖（§20.5）。许可与来源逐项登记在
-  `lib/THIRD-PARTY-NOTICES.md`（均为 Apache-2.0 / Public Domain，可随包分发）。
+  `lib/THIRD-PARTY-NOTICES.md`（含 Apache-2.0 / MIT / Public Domain，可随包分发）。
   `lib/` 缺件时构建会失败，而不是自动联网补。
 - **`host.jar` 必须与 `lib/` 一起分发**：`host.jar` 的 MANIFEST 用 `Class-Path` 指向
   `lib/*.jar`（相对路径），单个 `host.jar` 拷走会缺少 dex2jar/asm 而无法转译。
@@ -45,6 +51,16 @@ pwsh -File sidecars/spider-host-jvm/build.ps1
 - 中间产物落在 `.build/`，构建结束自动清理，仓库里只留 `host.jar` 与 `lib/`。
 - 编译输入是**三个**源目录：`src/`（宿主）、`src-android-shim/src/`（手写垫片）、
   `src-android-typeface/`（Android 类型面，自动生成、勿手改；见 §7.1）。
+- **WASM 运行时**：`src/com/github/catvod/wasm/` 的 8 个纯 Java 类与
+  `lib/chicory-runtime-android.jar`（固定 SHA-256 `48d61c7a0a7830eddbf20f3cd5fd14862b030260d7f4814a450b5afdbd143d90`）
+  移植自 Android 参考实现；CatVod shim `Spider` 提供 owner-bound `wasm()` / `closeWasm()`，
+  `CatVodSpiderAdapter` 在 `close()` 的 `finally` 与 `init()` 失败路径强制回收，不依赖站源调用
+  `super.destroy()`。`build.sh` / `build.ps1` 都会核验 jar 大小与哈希，并自检 `host.jar` 含
+  `webhtv.spider.Host`、`com.github.catvod.wasm.WasmRuntime` 以及 Chicory 的
+  `com.dylibso.chicory.runtime.Instance`。
+- WASM 运行时回归：`bash scripts/test_jvm_wasm.sh`（standalone Java，覆盖预算、trap、超时、
+  取消以及 Spider owner 的 failed-init retry / close 清理）；现有初始化重入门禁仍可单独用
+  `bash scripts/test_jvm_reentrant_init.sh`。
 - 构建自检：`lib/` 每个 jar 存在、字节数符合清单、能被当 jar 打开、
   `THIRD-PARTY-NOTICES.md` 已登记；`host.jar` 的 `Main-Class` 与 `Class-Path` 逐条核对
   （`Class-Path` 里的每个 jar 在磁盘上必须存在）。

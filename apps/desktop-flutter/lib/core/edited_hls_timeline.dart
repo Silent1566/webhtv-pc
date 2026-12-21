@@ -5,10 +5,24 @@ typedef EditedHlsTimelineLookup = EditedHlsTimeline? Function();
 
 /// Joins a served VOD playlist's edit clock to observed MPEG-TS packet PTS.
 class EditedHlsTimeline {
-  EditedHlsTimeline(List<EditedHlsSegment> segments, {this.wasEdited = true})
-    : _source = List.of(segments, growable: false),
-      _segments = _uniqueSegments(segments),
-      durationMs = segments.last.startMs + segments.last.durationMs;
+  EditedHlsTimeline(
+    List<EditedHlsSegment> segments, {
+    this.wasEdited = true,
+    List<int> editCutBoundariesMs = const [],
+  }) : _source = List.of(segments, growable: false),
+       _segments = _uniqueSegments(segments),
+       durationMs = segments.last.startMs + segments.last.durationMs,
+       _editCutBoundariesMs = List.unmodifiable(
+         editCutBoundariesMs
+             .where(
+               (boundary) =>
+                   boundary > 0 &&
+                   boundary < segments.last.startMs + segments.last.durationMs,
+             )
+             .toSet()
+             .toList()
+           ..sort(),
+       );
 
   static const _clockRate = 90;
   static const _wrap = 1 << 33;
@@ -18,7 +32,26 @@ class EditedHlsTimeline {
   final bool wasEdited;
   final List<EditedHlsSegment> _source;
   final Map<Uri, EditedHlsSegment> _segments;
+  final List<int> _editCutBoundariesMs;
   final Map<Uri, int> _clockStarts = {};
+
+  /// Source-order segment ranges on the served (edited) media clock.
+  List<EditedHlsSegment> get segments => _source;
+
+  /// Interior segment edges of an ad-edited timeline. These are only candidate
+  /// cut positions; media callbacks still confirm that playback is at the edge.
+  List<int> get editCutBoundariesMs {
+    return wasEdited ? _editCutBoundariesMs : const [];
+  }
+
+  bool hasSameEditCutBoundaries(Iterable<int> boundaries) {
+    final next = boundaries.toSet().toList()..sort();
+    if (next.length != _editCutBoundariesMs.length) return false;
+    for (var i = 0; i < next.length; i++) {
+      if (next[i] != _editCutBoundariesMs[i]) return false;
+    }
+    return true;
+  }
 
   bool hasSameSegments(List<EditedHlsSegment> segments) {
     if (_source.length != segments.length) return false;

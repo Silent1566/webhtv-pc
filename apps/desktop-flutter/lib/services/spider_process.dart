@@ -2572,6 +2572,10 @@ class SidecarRuntimeResolver {
     'requests',
     'Crypto',
     'lxml',
+    'bs4',
+    'cryptography',
+    'pywasm',
+    'numpy',
   ];
 
   /// 依赖探测脚本：只在有缺失时输出 MISSING:a,b，否则输出 OK。

@@ -56,6 +56,7 @@ class TestHost {
 
   bool enabled;
   bool authorizeAll;
+  Future<bool> Function(HttpRequest)? mesh;
 
   final Map<String, Object?> backupFixture = {
     'keep': [],
@@ -65,10 +66,12 @@ class TestHost {
   };
 
   SyncServerHost get host => SyncServerHost(
+    meshHandler: mesh,
     deviceUuid: 'pc-fixture-uuid-0001',
     deviceName: 'WebHTV PC（测试）',
     isEnabled: () => enabled,
-    isPeerAuthorized: (identity) => authorizeAll || authorized.contains(identity),
+    isPeerAuthorized: (identity) =>
+        authorizeAll || authorized.contains(identity),
     onHistory: (parsed, {String sourceKey = ''}) async {
       final plan = buildHistoryMergePlan(
         parsed: parsed,
@@ -139,8 +142,9 @@ Future<HttpClientResponse> postAction(
       '?${query.entries.map((e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&')}',
     );
     final request = await client.postUrl(uri);
-    request.headers.contentType =
-        ContentType.parse(contentType ?? 'application/x-www-form-urlencoded');
+    request.headers.contentType = ContentType.parse(
+      contentType ?? 'application/x-www-form-urlencoded',
+    );
     final body =
         rawBody ??
         utf8.encode(
@@ -159,8 +163,9 @@ Future<HttpClientResponse> postAction(
   }
 }
 
-Future<String> readBody(HttpClientResponse response) async =>
-    utf8.decode(await response.toList().then((chunks) => chunks.expand((c) => c).toList()));
+Future<String> readBody(HttpClientResponse response) async => utf8.decode(
+  await response.toList().then((chunks) => chunks.expand((c) => c).toList()),
+);
 
 Map<String, String> historyQuery({String mode = '1'}) => {
   'do': 'sync',
@@ -169,6 +174,47 @@ Map<String, String> historyQuery({String mode = '1'}) => {
 };
 
 void main() {
+  test('Mesh 请求只分流到显式启用的处理器，不截获旧推送与其他路径', () async {
+    final routed = <String>[];
+    final host = TestHost();
+    var enabled = false;
+    host.mesh = (request) async {
+      routed.add(request.uri.path);
+      if (!enabled) return false;
+      request.response.statusCode = HttpStatus.noContent;
+      await request.response.close();
+      return true;
+    };
+    final server = await startServer(host);
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<int> status(String path) async {
+      final req = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}$path'),
+      );
+      final res = await req.close();
+      await res.drain<void>();
+      return res.statusCode;
+    }
+
+    expect(await status('/p2p/v1/hello'), 404);
+    enabled = true;
+    expect(await status('/p2p/v1/index'), 204);
+    expect(await status('/manage.html?view=lanMesh'), 204);
+    expect(await status('/manage/lan-mesh/state'), 204);
+    host.enabled = false;
+    expect(await status('/manage/lan-mesh/state'), 404);
+    host.enabled = true;
+    expect(await status('/manage/lan-mesh-other'), 404);
+    expect(await status('/device'), 200);
+    expect(routed, [
+      '/p2p/v1/hello',
+      '/p2p/v1/index',
+      '/manage.html',
+      '/manage/lan-mesh/state',
+    ]);
+  });
+
   group('设备契约（design/02 §4.2）', () {
     test('1 · GET /device 返回完整 Device JSON 且 type=1', () async {
       final testHost = TestHost();
@@ -181,7 +227,8 @@ void main() {
       );
       final response = await request.close();
       expect(response.statusCode, 200);
-      final payload = jsonDecode(await readBody(response)) as Map<String, dynamic>;
+      final payload =
+          jsonDecode(await readBody(response)) as Map<String, dynamic>;
 
       // 8 个字段齐全（design/03 §4.1 用例 6）。
       for (final key in const [
@@ -271,7 +318,11 @@ void main() {
 
     test('3 · stop() 后端口立即可再次绑定', () async {
       final testHost = TestHost();
-      final server = await startServer(testHost, startPort: 18522, endPort: 18522);
+      final server = await startServer(
+        testHost,
+        startPort: 18522,
+        endPort: 18522,
+      );
       expect(server.port, 18522);
       await server.stop();
       expect(server.isRunning, isFalse);
@@ -445,11 +496,7 @@ void main() {
       expect(testHost.db.count('history'), 2);
       final row = testHost.db.recentHistory().first;
       expect(row.positionMs, 754000);
-      expect(
-        row.updatedAt,
-        1791450000000,
-        reason: '必须落远端 createTime（毫秒直传）',
-      );
+      expect(row.updatedAt, 1791450000000, reason: '必须落远端 createTime（毫秒直传）');
     });
 
     test('mode=0 也落库（安卓 Action.post 投递用的就是 mode=0）', () async {
@@ -485,11 +532,7 @@ void main() {
       expect(response.statusCode, 200);
       expect(testHost.pullRequests, hasLength(1));
       expect(await readBody(response), contains('mode=2'));
-      expect(
-        testHost.db.count('history'),
-        0,
-        reason: 'mode=2 只发送，不得写入请求体载荷',
-      );
+      expect(testHost.db.count('history'), 0, reason: 'mode=2 只发送，不得写入请求体载荷');
     });
 
     test('mode=0 + device → 既落库又回推（双向）', () async {

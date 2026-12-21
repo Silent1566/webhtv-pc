@@ -495,6 +495,11 @@ jobs:
           python-version: '3.12'
       - name: Install workflow test dependencies
         run: python3 -m pip install PyYAML==6.0.2
+      - name: Build and verify JVM sidecar (Java 17 target)
+        run: |-
+          bash sidecars/spider-host-jvm/build.sh
+          bash scripts/test_jvm_wasm.sh
+          bash scripts/test_jvm_reentrant_init.sh
       - name: Verify tracked JVM jars
         run: |-
           test -s sidecars/spider-host-jvm/host.jar
@@ -630,7 +635,10 @@ jobs:
           for payload in payloads:
               for relative in ('webhtv_pc', 'lib', 'data', 'runtime/node/node',
                                'sidecars/spider-host-python/host.py', 'sidecars/spider-host-js/host.js',
-                               'sidecars/spider-host-jvm/host.jar'):
+                               'sidecars/spider-host-jvm/host.jar',
+                               'sidecars/spider-host-jvm/lib/chicory-runtime-android.jar',
+                               'sidecars/spider-host-jvm/lib/LICENSE-Chicory.txt',
+                               'sidecars/spider-host-jvm/lib/LICENSE-FongMi.txt'):
                   if not (payload / relative).exists():
                       raise SystemExit(f'Missing packaged runtime: {payload / relative}')
               subprocess.run([str(payload / 'runtime/node/node'), '--version'], check=True)
@@ -647,9 +655,9 @@ jobs:
                   if key.startswith('PYTHON') or key in ('LD_LIBRARY_PATH', 'LD_PRELOAD'):
                       env.pop(key)
               probe = subprocess.run([str(executable), '-I', '-B', '-c',
-                  "import sys,json,requests,Crypto,lxml.etree,bs4; "
+                  "import sys,json,requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm; "
                   "print(json.dumps({'version':sys.version.split()[0], 'prefix':sys.prefix, "
-                  "'modules':[m.__file__ for m in (requests,Crypto,lxml.etree,bs4)]}))"],
+                  "'modules':[m.__file__ for m in (requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm)]}))"],
                   cwd=isolated, env=env, capture_output=True, text=True, timeout=30, check=True)
               result = json.loads(probe.stdout)
               if result['version'] != '3.14.10' or not Path(result['prefix']).resolve().is_relative_to(isolated.resolve()):

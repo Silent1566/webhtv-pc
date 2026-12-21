@@ -25,6 +25,7 @@ import '../services/app_paths.dart';
 import '../services/csp_jar_probe.dart' show ShellUnpackTick;
 import '../services/last_config_store.dart';
 import '../services/log_service.dart';
+import '../services/lan_mesh_engine.dart';
 import '../services/session_recovery_store.dart';
 import '../services/startup_trace.dart';
 import '../services/storage.dart';
@@ -269,6 +270,14 @@ class _WebHtvAppState extends State<WebHtvApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_bootstrapped) {
       _state.webDavSyncState.setForeground(state == AppLifecycleState.resumed);
+      final lifecycle = switch (state) {
+        AppLifecycleState.resumed => MeshEngineLifecycle.resumed,
+        AppLifecycleState.inactive => MeshEngineLifecycle.inactive,
+        AppLifecycleState.detached => MeshEngineLifecycle.detached,
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused => MeshEngineLifecycle.paused,
+      };
+      unawaited(_state.lanMesh.onAppLifecycleChanged(lifecycle));
     }
   }
 
@@ -346,6 +355,8 @@ class _WebHtvAppState extends State<WebHtvApp>
   void onWindowClose() {
     _state.webDavSyncState.setForeground(false);
     _state.webDavSyncState.cancel();
+    _state.lanMesh.cancel();
+    unawaited(_state.lanMesh.stopDaemon());
     // 窗口关闭路径不一定会走到 `dispose`，这里必须再标一次。
     _state.endSessionCleanly();
   }

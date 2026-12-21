@@ -54,6 +54,7 @@ public final class SidecarServer {
     private final ExecutorService pool;
     private final Semaphore concurrency;
     private volatile SpiderProxyHttpServer proxyHttp;
+    private boolean initialized;
     private final CountDownLatch finished = new CountDownLatch(1);
 
     /** 已提交但尚未结束的任务数；主循环在 stdin EOF 后用它等完在途请求。 */
@@ -383,8 +384,10 @@ public final class SidecarServer {
                     throw new IllegalStateException("代理 HTTP 初始化失败", error);
                 }
             }
-            spider.init(extend);
+            // 重复握手仍返回能力描述，但成功的站源初始化只做一次；失败不发布成功状态。
+            if (!initialized) spider.init(extend);
             if (proxyHttp != null) proxyHttp.markReady();
+            initialized = true;
         } catch (RuntimeException | Error error) {
             SpiderProxyHttpServer failed = proxyHttp;
             proxyHttp = null;

@@ -81,7 +81,7 @@ void main() {
       final sources = Directory(p.join(root.path, 'sources'))..createSync();
       File(p.join(sources.path, 'local.py')).writeAsStringSync(
         'from base.spider import Spider as Base\n'
-        'import os,shutil,requests,Crypto,lxml.etree,bs4\n'
+        'import os,shutil,requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm\n'
         'assert os.environ.get("PATH")==""\n'
         'assert all(shutil.which(x) is None for x in ("python","python3","py"))\n'
         'class Spider(Base):\n'
@@ -146,12 +146,56 @@ void main() {
       expect(
         (await Process.run(
           executable,
-          ['-B', '-c', 'import requests,Crypto,lxml.etree,bs4;print("OK")'],
+          ['-B', '-c', 'import requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm;print("OK")'],
           environment: {'PATH': ''},
           includeParentEnvironment: false,
         )).exitCode,
         0,
       );
+      final extensionProbe = r'''
+import json,pathlib,tempfile
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+import numpy,pywasm
+aead=AESGCM(bytes(range(32)))
+nonce=bytes(range(12))
+data=b'WebHTV runtime extension fixture'
+aad=b'site=fixture'
+sealed=aead.encrypt(nonce,data,aad)
+assert aead.decrypt(nonce,sealed,aad)==data
+try:
+ aead.decrypt(nonce,sealed[:-1]+bytes([sealed[-1]^1]),aad)
+ raise AssertionError('tampered AESGCM payload accepted')
+except InvalidTag:
+ pass
+wasm_import=bytes.fromhex('0061736d010000000108026000006000017f020c0103656e76047a65726f000003020101070a0106616e7377657200010a080106001000412a0b')
+wasm_float=bytes.fromhex('0061736d010000000105016000017d03020100070a0106616e7377657200000a0a0108004300001041910b')
+with tempfile.TemporaryDirectory() as work:
+ directory=pathlib.Path(work)
+ path=directory/'answer.wasm'; path.write_bytes(wasm_import); calls=[]
+ runtime=pywasm.load(str(path),{'env':{'zero':lambda context:calls.append('called')}})
+ assert runtime.exec('answer',[])==42 and calls==['called']
+ path=directory/'f32sqrt.wasm'; path.write_bytes(wasm_float)
+ result=pywasm.load(str(path),{}).exec('answer',[])
+ assert float(result)==3.0 and type(result).__module__+'.'+type(result).__name__=='numpy.float32'
+ path=directory/'truncated.wasm'; path.write_bytes(b'\0asm')
+ try:
+  pywasm.load(str(path),{}); raise AssertionError('truncated wasm accepted')
+ except AssertionError:
+  raise
+ except Exception:
+  pass
+print(json.dumps({'cryptography':True,'pywasm':True,'numpy':type(result).__module__}))
+''';
+      final extension = await Process.run(
+        executable,
+        ['-I', '-B', '-c', extensionProbe],
+        environment: {'PATH': ''},
+        includeParentEnvironment: false,
+      );
+      expect(extension.exitCode, 0, reason: '${extension.stdout}${extension.stderr}');
+      expect(extension.stdout, contains('"cryptography": true'));
+      expect(extension.stdout, contains('"numpy": "numpy"'));
       expect(
         (await Process.run('/bin/chmod', [
           '644',
