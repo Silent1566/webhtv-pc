@@ -378,7 +378,7 @@ function Test-PythonRuntimeBundle([string]$Directory, $Lock) {
         foreach ($required in @('python.exe','python3.dll',"python$suffix.dll", "python$suffix.zip", "python$suffix._pth", 'LICENSE.txt','Lib/site-packages/requests/__init__.py','Lib/site-packages/Crypto/__init__.py','Lib/site-packages/lxml/__init__.py','Lib/site-packages/bs4/__init__.py','Lib/site-packages/cryptography/__init__.py','Lib/site-packages/numpy/__init__.py','Lib/site-packages/pywasm/__init__.py')) {
             if (-not $map.ContainsKey($required) -or $map[$required].size -eq 0) { throw "Bundle missing required implementation: $required" }
         }
-        foreach ($native in @('^Lib/site-packages/lxml/etree\..*\.pyd$','^Lib/site-packages/cryptography/hazmat/bindings/_rust\..*\.pyd$','^Lib/site-packages/numpy/_core/_multiarray_umath\..*\.pyd$')) {
+        foreach ($native in @('^Lib/site-packages/lxml/etree\..*\.pyd$','^Lib/site-packages/cryptography/hazmat/bindings/_rust(?:\.[^/]+)?\.pyd$','^Lib/site-packages/numpy/_core/_multiarray_umath\..*\.pyd$')) {
             if (-not @($map.Keys | Where-Object {$_ -cmatch $native}).Count) { throw "Bundle missing native implementation: $native" }
         }
         $wheelTags = @{}
