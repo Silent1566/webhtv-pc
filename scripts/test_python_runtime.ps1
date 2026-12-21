@@ -63,7 +63,7 @@ Check 'lock validates sdist-pure source inventory and rejects fabricated pending
     $lock | ConvertTo-Json -Depth 12 | Set-Content $path
     Must-Fail { Read-RuntimeLock $path } 'sdist-pure'
     $lock = Get-Content (Join-Path $PSScriptRoot 'python-runtime.lock.json') -Raw | ConvertFrom-Json
-    $lock.assembled.status = 'pending-windows-ci-build'; $lock.assembled.archiveSha256 = '0' * 64
+    $lock.assembled | Add-Member -NotePropertyName status -NotePropertyValue 'pending-windows-ci-build' -Force; $lock.assembled.archiveSha256 = '0' * 64
     $lock | ConvertTo-Json -Depth 12 | Set-Content $path
     Must-Fail { Read-RuntimeLock $path } 'fabricated'
 }

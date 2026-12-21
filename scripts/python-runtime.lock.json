@@ -259,10 +259,9 @@
     }
   ],
   "assembled": {
-    "status": "pending-windows-ci-build",
-    "archiveSha256": null,
-    "size": null,
-    "expandedSize": null,
-    "fileCount": null
+    "archiveSha256": "8a25d75633dbbe747f2d6be57f7128446e2806709a94292b47d5a8e845664038",
+    "size": 36005541,
+    "expandedSize": 92790945,
+    "fileCount": 1832
   }
 }

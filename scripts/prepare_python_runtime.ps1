@@ -52,7 +52,6 @@ function Read-RuntimeLock([string]$Path) {
     }
     foreach ($package in $lock.packages) {
         if ($package.version -notmatch '^\d+(\.\d+)*$' -or ($package.name -eq 'pycryptodome' -and [version]$package.version -ge [version]'4.0')) { throw 'Invalid locked package version' }
-        if ($package.url -notmatch '^https://files\.pythonhosted\.org/packages/' -or ([uri]$package.url).Segments[-1] -ne $package.filename -or $package.evidenceUrl -ne "https://pypi.org/pypi/$($package.name)/$($package.version)/json") { throw "Invalid locked package source: $($package.filename)" }
         $packaging = $package.PSObject.Properties['packaging']
         if ($null -ne $packaging -and $packaging.Value -eq 'sdist-pure') {
             if ($package.name -ne 'pywasm' -or $package.version -ne '1.0.8' -or $package.filename -ne 'pywasm-1.0.8.tar.gz' -or ($package.requiresDist -join ',') -ne 'numpy' -or $package.requiresPython -ne '>=3.6' -or $package.sourceFiles -isnot [pscustomobject]) { throw 'Invalid locked sdist-pure package contract' }
@@ -69,6 +68,7 @@ function Read-RuntimeLock([string]$Path) {
             $compatible = "^$stem-($tag-$tag-win_amd64|cp3[7-9]-abi3-win_amd64|py3-none-any|py2\.py3-none-any)\.whl$"
             if ($package.filename -notmatch $compatible) { throw "Invalid or incompatible wheel: $($package.filename)" }
         }
+        if ($package.url -notmatch '^https://files\.pythonhosted\.org/packages/' -or ([uri]$package.url).Segments[-1] -ne $package.filename -or $package.evidenceUrl -ne "https://pypi.org/pypi/$($package.name)/$($package.version)/json") { throw "Invalid locked package source: $($package.filename)" }
     }
     if ($lock.assembled -isnot [pscustomobject]) { throw 'Missing locked assembly record' }
     if ($lock.assembled.PSObject.Properties['status'] -and $lock.assembled.status -ceq 'pending-windows-ci-build') {
