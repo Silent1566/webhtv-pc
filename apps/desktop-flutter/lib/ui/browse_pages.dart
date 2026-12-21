@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/scheduler.dart';
 
 import '../core/app_error.dart';
@@ -976,19 +977,226 @@ class _FilterChip extends StatelessWidget {
 }
 
 /// 海报网格及滚动加载页脚，视口从分类和筛选区下方开始。
-class _VodGrid extends StatelessWidget {
+class _VodGrid extends StatefulWidget {
   const _VodGrid({required this.state});
 
   final AppState state;
 
-  /// 距底部多少像素时提前触发下一页。
+  /// 距底部提前预载的最小像素阈值，并随视口高度按比例放大（约 1.8 屏）。
   ///
-  /// 提前量而不是“贴底”：桥接的网盘聚合站一次请求实测 0.3~2s，等滚到最后一排
-  /// 才发请求会让底部出现明显的空窗。
-  static const double _prefetchExtent = 700;
+  /// 桥接/爬虫站单页实测 0.3~2s；固定 700px 在 1440p 下不足两行，滚轮快滑
+  /// 仍会撞到底部 spinner。按视口高度缩放后，大小窗口都能保留约 1.5~2 屏缓冲。
+  static const double minPrefetchExtent = 1200;
+  static const double prefetchViewportFactor = 1.8;
+
+  /// 首屏进入分类时，若可滚余量不足 1.2 屏（即总高度不足 ~2.2 屏，含不足一屏），
+  /// 自动在后台补足下一页；最多连续自动补足 [maxAutoFillPages] 页，避免极短
+  /// 分页站点或慢站无上限刷请求。
+  static const double autoFillViewportFactor = 1.2;
+  static const int maxAutoFillPages = 2;
+
+  static double prefetchExtentFor(double viewportDimension) =>
+      math.max(minPrefetchExtent, viewportDimension * prefetchViewportFactor);
+
+  /// 列表视口外预构建高度（1 屏）：提前触发下方海报卡片拉图与解码，
+  /// 配合按实际列宽计算的 `posterCacheWidth`，单屏约占 ~6MB（远低于全局 64MB 预算）。
+  static const ScrollCacheExtent scrollCacheExtent =
+      ScrollCacheExtent.viewport(1.0);
+
+  /// 取当前分类的筛选维度。
+  ///
+  /// 三个来源按优先级：分类结果 → 首页结果。
+  /// 首页的 `filters` 是按 `type_id` 分组的 map，所以必须用当前 `type_id` 取子集；
+  /// 分类请求返回的 `filters` 已经是**该分类自己的**一组（`map` 只有一个键或
+  /// 直接就是列表），因此优先用它，拿不到再回退首页。
+  /// 当前分类可用的筛选维度（分类结果优先，其次首页）。
+  ///
+  /// 公开而不是私有：分类条上的筛选入口按钮也要用它来决定**是否渲染**
+  /// （没有维度就不该有按钮）。
+  static List<VodFilterGroup> filtersFor(AppState state, String? typeId) {
+    if (typeId == null) return const [];
+    final fromCategory = _groupFor(state.categoryResult, typeId);
+    if (fromCategory.isNotEmpty) return fromCategory;
+    return _groupFor(state.homeResult, typeId);
+  }
+
+  static List<VodFilterGroup> _groupFor(SiteResult? result, String typeId) {
+    final filters = result?.filters;
+    if (filters == null || filters.isEmpty) return const [];
+    final direct = filters[typeId];
+    if (direct != null && direct.isNotEmpty) return direct;
+    // 某些站点把全部维度放在单个键下（或键名与 type_id 不一致）：
+    // 此时只要只有一组就直接用它。
+    if (filters.length == 1) return filters.values.first;
+    // 多组且没有一组对应当前 type_id：合并全部，但**按维度 key 去重**
+    // （去重的原因与取舍见 `mergeFilterGroups` 的文档）。
+    return mergeFilterGroups(filters.values);
+  }
+
+  @override
+  State<_VodGrid> createState() => _VodGridState();
+}
+
+class _VodGridState extends State<_VodGrid> {
+  final ScrollController _scrollController = ScrollController();
+  String _contextKey = '';
+  int _lastVodCount = 0;
+  int _autoFillCount = 0;
+  bool _autoFillBlocked = false;
+  bool _triggerInFlight = false;
+  bool _prefetchCheckScheduled = false;
+  bool _pendingScrollReset = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _contextKey = _computeFullContextKey();
+    _lastVodCount = _currentVodCount();
+    widget.state.addListener(_onStateChanged);
+    _schedulePrefetchCheck();
+  }
+
+  @override
+  void didUpdateWidget(covariant _VodGrid oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.state, widget.state)) {
+      oldWidget.state.removeListener(_onStateChanged);
+      widget.state.addListener(_onStateChanged);
+    }
+    _syncContext(allowScrollReset: true);
+    _schedulePrefetchCheck();
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_onStateChanged);
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _onStateChanged() {
+    _syncContext(allowScrollReset: true);
+    _schedulePrefetchCheck();
+  }
+
+  int _currentVodCount() {
+    final state = widget.state;
+    final result = state.selectedTypeId == null
+        ? state.homeResult
+        : state.categoryResult;
+    return result?.list.length ?? 0;
+  }
+
+  String _computeContextKey() {
+    final state = widget.state;
+    final filters = state.categoryFilters;
+    final filterPart = filters.isEmpty
+        ? ''
+        : (filters.entries.toList()..sort((a, b) => a.key.compareTo(b.key)))
+              .map((entry) => '${entry.key}=${entry.value}')
+              .join('&');
+    return '${state.selectedSite?.key ?? ''}|${state.selectedTypeId ?? ''}|$filterPart';
+  }
+
+  String _computeFullContextKey() =>
+      '${_computeContextKey()}|gen=${widget.state.categoryLoadGeneration}';
+
+  void _syncContext({required bool allowScrollReset}) {
+    final nextKey = _computeFullContextKey();
+    final nextCount = _currentVodCount();
+    if (nextKey != _contextKey) {
+      _contextKey = nextKey;
+      _autoFillCount = 0;
+      _autoFillBlocked = false;
+      if (allowScrollReset) _pendingScrollReset = true;
+    } else if (nextCount > _lastVodCount) {
+      _autoFillBlocked = false;
+    }
+    _lastVodCount = nextCount;
+  }
+
+  void _schedulePrefetchCheck() {
+    if (_prefetchCheckScheduled || !mounted) return;
+    _prefetchCheckScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _prefetchCheckScheduled = false;
+      if (!mounted) return;
+      if (_pendingScrollReset) {
+        _pendingScrollReset = false;
+        if (_scrollController.hasClients && _scrollController.offset > 0) {
+          _scrollController.jumpTo(0);
+        }
+      }
+      _evaluatePrefetch();
+    });
+  }
+
+  void _evaluatePrefetch() {
+    if (!mounted || !_scrollController.hasClients) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions || !position.hasViewportDimension) {
+      return;
+    }
+    final viewport = position.viewportDimension;
+    if (viewport <= 0) return;
+    final state = widget.state;
+    if (state.selectedTypeId == null) return;
+    final vods = state.categoryResult?.list ?? const <Vod>[];
+    if (vods.isEmpty) return;
+
+    // 1) 首屏内容不足缓冲水位（含不足一屏 maxScrollExtent == 0）：自动静默补足。
+    if (position.maxScrollExtent < viewport * _VodGrid.autoFillViewportFactor &&
+        state.categoryAllowsAutoFill) {
+      _triggerLoadMore(isAutoFill: true);
+      return;
+    }
+    // 2) 用户已经滚入动态预载水位线内（例如追加后仍离底很近，或从详情页返回）。
+    if (position.pixels > 0 &&
+        position.extentAfter <= _VodGrid.prefetchExtentFor(viewport)) {
+      _triggerLoadMore(isAutoFill: false);
+    }
+  }
+
+  void _triggerLoadMore({required bool isAutoFill}) {
+    final state = widget.state;
+    if (!mounted || _triggerInFlight) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    if (state.selectedTypeId == null) return;
+    if (state.contentPhase == LoadPhase.loading) return;
+    if (!state.categoryHasMore ||
+        state.categoryLoadingMore ||
+        state.categoryAppendError != null) {
+      return;
+    }
+    if (_autoFillBlocked) return;
+    if (isAutoFill && _autoFillCount >= _VodGrid.maxAutoFillPages) return;
+
+    final contextBefore = _contextKey;
+    final countBefore = _currentVodCount();
+    final pageBefore = state.categoryPage;
+    if (isAutoFill) _autoFillCount++;
+    _triggerInFlight = true;
+    unawaited(
+      state.loadMoreCategory().whenComplete(() {
+        _triggerInFlight = false;
+        if (!mounted || _contextKey != contextBefore) return;
+        final progressed =
+            _currentVodCount() > countBefore || state.categoryPage != pageBefore;
+        if (!progressed) {
+          // 列表未推进（被取消、空返回或测试 stub）：停止本轮自动续拉，
+          // 直到新条目进入或用户再次向下滚动。
+          _autoFillBlocked = true;
+          return;
+        }
+        _schedulePrefetchCheck();
+      }),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final result = state.selectedTypeId == null
         ? state.homeResult
         : state.categoryResult;
@@ -1004,13 +1212,17 @@ class _VodGrid extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final metrics = _gridMetrics(context, constraints.maxWidth, vods);
+        final metrics = _gridMetrics(context, constraints.maxWidth);
         return Stack(
           children: [
-            NotificationListener<ScrollNotification>(
-              onNotification: _onScroll,
-              child: CustomScrollView(
-                slivers: [
+            NotificationListener<ScrollMetricsNotification>(
+              onNotification: _onScrollMetrics,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onScroll,
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  scrollCacheExtent: _VodGrid.scrollCacheExtent,
+                  slivers: [
                   if (vods.isEmpty)
                     SliverFillRemaining(
                       hasScrollBody: false,
@@ -1045,7 +1257,8 @@ class _VodGrid extends StatelessWidget {
                   SliverToBoxAdapter(
                     child: SizedBox(height: shellDockBottomInsetOf(context)),
                   ),
-                ],
+                  ],
+                ),
               ),
             ),
             if (loading && vods.isNotEmpty)
@@ -1061,6 +1274,13 @@ class _VodGrid extends StatelessWidget {
     );
   }
 
+  bool _onScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification.metrics.axis != Axis.vertical) return false;
+    _schedulePrefetchCheck();
+    return false;
+  }
+
   /// 滚动到底自动加载下一页。
   ///
   /// 重入靠**状态层**拦（`categoryLoadingMore` / `categoryHasMore`），这里不自己
@@ -1068,14 +1288,22 @@ class _VodGrid extends StatelessWidget {
   bool _onScroll(ScrollNotification notification) {
     // 只认最外层列表；嵌套滚动（如筛选条内部）不参与触发。
     if (notification.depth != 0) return false;
-    if (notification.metrics.maxScrollExtent - notification.metrics.pixels >
-        _prefetchExtent) {
+    final metrics = notification.metrics;
+    if (metrics.axis != Axis.vertical) return false;
+    final scrolledDown =
+        (notification is ScrollUpdateNotification &&
+            (notification.scrollDelta ?? 0) > 0) ||
+        (notification is OverscrollNotification && notification.overscroll > 0);
+    if (scrolledDown) {
+      _autoFillBlocked = false;
+    }
+    final threshold = _VodGrid.prefetchExtentFor(metrics.viewportDimension);
+    if (metrics.extentAfter > threshold) {
       return false;
     }
-    if (state.selectedTypeId == null) return false;
-    if (state.contentPhase == LoadPhase.loading) return false;
-    if (!state.categoryHasMore || state.categoryLoadingMore) return false;
-    unawaited(state.loadMoreCategory());
+    if (scrolledDown || notification is ScrollEndNotification) {
+      _triggerLoadMore(isAutoFill: false);
+    }
     return false;
   }
 
@@ -1104,21 +1332,17 @@ class _VodGrid extends StatelessWidget {
   static ({SliverGridDelegate delegate, int posterCacheWidth}) _gridMetrics(
     BuildContext context,
     double maxWidth,
-    List<Vod> vods,
   ) {
     final target = LayoutScale.cardWidth(context);
     final spacing = LayoutScale.gutter(context);
     final usable = maxWidth - _posterGridPadding * 2;
     final columns = LayoutScale.columnsFor(usable, target, spacing);
     final cellWidth = (usable - (columns - 1) * spacing) / columns;
-    final caption = posterCaptionExtent(
+    final caption = posterCaptionFixedExtent(
       context,
       width: cellWidth,
       minimum: LayoutScale.caption(context, _posterCaptionHeight),
       lineGap: _VodCard.captionLineGap,
-      captions: vods.map(
-        (vod) => (title: vod.vodName, subtitle: PosterBadge.textRemarkOf(vod)),
-      ),
     );
     // cacheWidth 是物理像素：跟随当前 DPR，不照搬固定 2 倍，避免 1 倍屏多解码、
     // 高 DPI 屏欠采样。用 LayoutScale 推出的实际列宽，而非近似的目标卡宽。
@@ -1137,37 +1361,10 @@ class _VodGrid extends StatelessWidget {
     );
   }
 
-  /// 取当前分类的筛选维度。
-  ///
-  /// 三个来源按优先级：分类结果 → 首页结果。
-  /// 首页的 `filters` 是按 `type_id` 分组的 map，所以必须用当前 `type_id` 取子集；
-  /// 分类请求返回的 `filters` 已经是**该分类自己的**一组（`map` 只有一个键或
-  /// 直接就是列表），因此优先用它，拿不到再回退首页。
-  /// 当前分类可用的筛选维度（分类结果优先，其次首页）。
-  ///
-  /// 公开而不是私有：分类条上的筛选入口按钮也要用它来决定**是否渲染**
-  /// （没有维度就不该有按钮）。
-  static List<VodFilterGroup> filtersFor(AppState state, String? typeId) {
-    if (typeId == null) return const [];
-    final fromCategory = _groupFor(state.categoryResult, typeId);
-    if (fromCategory.isNotEmpty) return fromCategory;
-    return _groupFor(state.homeResult, typeId);
-  }
-
-  static List<VodFilterGroup> _groupFor(SiteResult? result, String typeId) {
-    final filters = result?.filters;
-    if (filters == null || filters.isEmpty) return const [];
-    final direct = filters[typeId];
-    if (direct != null && direct.isNotEmpty) return direct;
-    // 某些站点把全部维度放在单个键下（或键名与 type_id 不一致）：
-    // 此时只要只有一组就直接用它。
-    if (filters.length == 1) return filters.values.first;
-    // 多组且没有一组对应当前 type_id：合并全部，但**按维度 key 去重**
-    // （去重的原因与取舍见 `mergeFilterGroups` 的文档）。
-    return mergeFilterGroups(filters.values);
-  }
-
   Future<void> _openDetail(BuildContext context, Vod vod) async {
+    final state = widget.state;
+    // 离开列表前让出站点的并发通道，避免在途分类预载阻塞详情页（尤其 JS/单并发站）。
+    state.cancelCategoryPrefetch(reason: '进入详情，暂停分类预载');
     final site = state.selectedSite;
     if (site?.indexs == 1 &&
         effectiveNavigationPlaybackMode(
@@ -1199,6 +1396,9 @@ class _VodGrid extends StatelessWidget {
         builder: (_) => DetailPage(state: state, vod: vod),
       ),
     );
+    if (!mounted) return;
+    _autoFillBlocked = false;
+    _schedulePrefetchCheck();
   }
 }
 
@@ -1387,6 +1587,21 @@ class _ScrollFooter extends StatelessWidget {
             width: 22,
             height: 22,
             child: LoadingBlock(center: false),
+          ),
+        ),
+      );
+    }
+    if (state.categoryAppendError != null && state.categoryHasMore) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(0, 8, 0, 16),
+        child: Center(
+          child: TextButton.icon(
+            key: const ValueKey('category-load-more-retry'),
+            onPressed: state.contentPhase == LoadPhase.loading
+                ? null
+                : state.retryLoadMoreCategory,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('加载失败，点击重试'),
           ),
         ),
       );

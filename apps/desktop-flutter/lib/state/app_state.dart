@@ -1124,6 +1124,7 @@ class AppState extends ChangeNotifier
   int _categoryPage = 1;
   bool _categoryHasMore = false;
   bool _categoryLoadingMore = false;
+  AppError? _categoryAppendError;
 
   /// 分类请求运行号：切分类 / 换筛选 / 换站点后，在途的下一页响应必须丢弃。
   ///
@@ -1133,6 +1134,9 @@ class AppState extends ChangeNotifier
   int? _silentHomeRun;
   bool get refreshingHome => _silentHomeRun == _homeRunId;
   int _categoryRunId = 0;
+  int _categoryLoadGeneration = 0;
+  RequestCancellation? _categoryLoadCancel;
+  RequestCancellation? _categoryLoadMoreCancel;
 
   List<ConfigRecord> _configs = const [];
   String? _importDiagnosticsSummary;
@@ -2823,6 +2827,15 @@ class AppState extends ChangeNotifier
 
   /// 是否正在加载「下一页」（滚动时防止同一页码被并发请求多次）。
   bool get categoryLoadingMore => _categoryLoadingMore;
+
+  /// 分类加载代际号：每次启动新一轮分类加载或重置分页时递增，供 UI 识别同分类刷新。
+  int get categoryLoadGeneration => _categoryLoadGeneration;
+
+  /// 分类追加/预载下一页失败时的错误（与页面级 [lastError] 分开）。
+  ///
+  /// 非空时自动滚动/预载暂停重发，页脚呈现可重试入口；切分类、换筛选或
+  /// 手动重试时清空。
+  AppError? get categoryAppendError => _categoryAppendError;
 
   /// 详情错误（与首页/分类/搜索共用的 [lastError] 分开）。
   ///
@@ -8350,10 +8363,39 @@ class AppState extends ChangeNotifier
   /// 递增运行号是必须的：不递增时，「上一个分类下一页」的迟到响应仍会被判定为
   /// 当前请求，把旧列表写回 [_categoryResult]（用户在别的站点上看到旧站点的片单）。
   void _resetCategoryPaging() {
+    _cancelCategoryRequests();
     _categoryRunId++;
+    _categoryLoadGeneration++;
     _categoryPage = 1;
     _categoryHasMore = false;
     _categoryLoadingMore = false;
+    _categoryAppendError = null;
+  }
+
+  void _cancelCategoryRequests({String reason = '分类请求已取消'}) {
+    final loadCancel = _categoryLoadCancel;
+    _categoryLoadCancel = null;
+    loadCancel?.cancel(AppError(AppErrorKind.siteCancelled, reason));
+    final moreCancel = _categoryLoadMoreCancel;
+    _categoryLoadMoreCancel = null;
+    moreCancel?.cancel(AppError(AppErrorKind.siteCancelled, reason));
+  }
+
+  /// 取消在途的分类下一页预载（例如进入详情页时让出单并发 sidecar 通道）。
+  ///
+  /// 与 [_resetCategoryPaging] 的差异：不清空已加载列表、不关闭 [categoryHasMore]、
+  /// 也不写入 [categoryAppendError]，用户回到列表继续滚动时可无缝接着预载同一页。
+  void cancelCategoryPrefetch({
+    String reason = '分类预载已取消',
+    bool notify = true,
+  }) {
+    final moreCancel = _categoryLoadMoreCancel;
+    _categoryLoadMoreCancel = null;
+    moreCancel?.cancel(AppError(AppErrorKind.siteCancelled, reason));
+    if (_categoryLoadingMore) {
+      _categoryLoadingMore = false;
+      if (notify) _notifyIfAlive();
+    }
   }
 
   /// 显式保存/清除账号后刷新「当前选中的分类」。
@@ -8401,7 +8443,9 @@ class AppState extends ChangeNotifier
     final service = _siteService;
     final site = _selectedSite;
     if (service == null || site == null) return;
+    _cancelCategoryRequests(reason: '分类已切换');
     final runId = ++_categoryRunId;
+    _categoryLoadGeneration++;
     await _waitForPythonSite(site, service: service);
     if (_disposed || runId != _categoryRunId) return;
     final effective = filters ?? _categoryFilters;
@@ -8412,17 +8456,23 @@ class AppState extends ChangeNotifier
     _categoryPage = page;
     _categoryHasMore = false;
     _categoryLoadingMore = false;
+    _categoryAppendError = null;
     _contentPhase = LoadPhase.loading;
     _lastError = null;
     _notifyIfAlive();
+    final cancellation = RequestCancellation();
+    _categoryLoadCancel = cancellation;
     try {
       final outcome = await service.category(
         site,
         typeId: typeId,
         page: page,
         filters: effective,
+        cancellation: cancellation,
       );
-      if (runId != _categoryRunId) return;
+      if (_disposed || runId != _categoryRunId || cancellation.isCancelled) {
+        return;
+      }
       _categoryResult = outcome.value;
       _categoryPage = page;
       _categoryHasMore = _hasNextPage(outcome.value);
@@ -8436,16 +8486,23 @@ class AppState extends ChangeNotifier
         scope: 'site',
       );
     } catch (error) {
-      if (runId != _categoryRunId) return;
+      if (_disposed || runId != _categoryRunId || cancellation.isCancelled) {
+        return;
+      }
       final failure = error is AppError
           ? error
           : AppError(AppErrorKind.unknown, '$error', cause: error);
+      if (failure.kind == AppErrorKind.siteCancelled) return;
       _lastError = failure;
       _contentPhase = LoadPhase.failed;
       log.error(
         '分类加载失败 site=${site.key} t=$typeId ${failure.logLine}',
         scope: 'site',
       );
+    } finally {
+      if (identical(_categoryLoadCancel, cancellation)) {
+        _categoryLoadCancel = null;
+      }
     }
     _notifyIfAlive();
   }
@@ -8457,10 +8514,17 @@ class AppState extends ChangeNotifier
   /// - 不加 `_contentPhase = loading`（那是页面级骨架屏），而是置
   ///   [categoryLoadingMore]，避免滚到底时整个网格闪成空白；
   /// - 失败**不写入** `lastError`（不把已经看得见的列表换成错误横幅），
-  ///   只记日志并把 `categoryHasMore` 收矮，避免滚动到底反复重试。
-  Future<void> loadMoreCategory() async {
+  ///   只记日志并记录 [categoryAppendError]：自动滚动/预载不再反复重试，
+  ///   但保留 [categoryHasMore] 供用户手动通过 [retryLoadMoreCategory] 重试。
+  Future<void> loadMoreCategory() => _loadMoreCategory(retry: false);
+
+  /// 手动重试上一次失败的分类追加页。
+  Future<void> retryLoadMoreCategory() => _loadMoreCategory(retry: true);
+
+  Future<void> _loadMoreCategory({required bool retry}) async {
     if (_categoryLoadingMore || !_categoryHasMore) return;
     if (_contentPhase == LoadPhase.loading) return;
+    if (_categoryAppendError != null && !retry) return;
     final service = _siteService;
     final site = _selectedSite;
     final typeId = _selectedTypeId;
@@ -8470,6 +8534,9 @@ class AppState extends ChangeNotifier
     }
     final runId = _categoryRunId;
     final nextPage = _categoryPage + 1;
+    final cancellation = RequestCancellation();
+    _categoryLoadMoreCancel = cancellation;
+    _categoryAppendError = null;
     _categoryLoadingMore = true;
     notifyListeners();
     try {
@@ -8478,9 +8545,12 @@ class AppState extends ChangeNotifier
         typeId: typeId,
         page: nextPage,
         filters: _categoryFilters,
+        cancellation: cancellation,
       );
       // 切分类 / 换筛选 / 换站点后到达的响应：直接丢弃（不得拼接）。
-      if (runId != _categoryRunId) return;
+      if (_disposed || runId != _categoryRunId || cancellation.isCancelled) {
+        return;
+      }
       final merged = _mergeVods(current.list, outcome.value.list);
       _categoryResult = outcome.value.copyWith(
         list: merged,
@@ -8491,6 +8561,7 @@ class AppState extends ChangeNotifier
             : outcome.value.filters,
       );
       _categoryPage = nextPage;
+      _categoryAppendError = null;
       // 到底的判据：本页为空，或本页没有带来任何**新**条目。后者是站点忽略
       // `pg`（反复回同一页）的唯一可靠信号，不接就会无限循环请求同一页。
       _categoryHasMore =
@@ -8502,15 +8573,25 @@ class AppState extends ChangeNotifier
         scope: 'site',
       );
     } catch (error) {
-      if (runId != _categoryRunId) return;
-      // 追加失败不抛、不报警：把 hasMore 关掉，用户不再反复触发同一页。
-      _categoryHasMore = false;
+      if (_disposed || runId != _categoryRunId || cancellation.isCancelled) {
+        return;
+      }
+      final failure = error is AppError
+          ? error
+          : AppError(AppErrorKind.unknown, '$error', cause: error);
+      if (failure.kind == AppErrorKind.siteCancelled) return;
+      // 追加失败不抛、不写 lastError：记录可重试错误并暂停自动预载，
+      // 避免滚动到底反复重试，也不误报“已经到底啦”。
+      _categoryAppendError = failure;
       log.warning(
-        '分类追加失败 site=${site.key} t=$typeId page=$nextPage $error',
+        '分类追加失败 site=${site.key} t=$typeId page=$nextPage ${failure.logLine}',
         scope: 'site',
       );
     } finally {
-      if (runId == _categoryRunId) {
+      if (identical(_categoryLoadMoreCancel, cancellation)) {
+        _categoryLoadMoreCancel = null;
+      }
+      if (!_disposed && runId == _categoryRunId && !cancellation.isCancelled) {
         _categoryLoadingMore = false;
         _notifyIfAlive();
       }
@@ -8528,6 +8609,19 @@ class AppState extends ChangeNotifier
   /// 因此只信内容：拿到非空列表就先假定还有下一页，真正的终止由追加阶段的
   /// 「页面为空 / 没有新增条目」负责。
   static bool _hasNextPage(SiteResult result) => result.list.isNotEmpty;
+
+  /// 是否允许首屏自动静默补足下一页。
+  ///
+  /// 与 [_hasNextPage] 的差异：后者为了兼容“总是回报 `pagecount = 当前页 + 1`”
+  /// 的站点，只要列表非空就保留手动/滚动加载下一页的机会；但当站点明确回报
+  /// `pagecount == 1` 且当前在首屏（`page == 1`）时，说明该分类就是单页，
+  /// 无需在用户尚未滚动前主动多发一次第 2 页试探请求。
+  bool get categoryAllowsAutoFill {
+    if (!_categoryHasMore || _categoryAppendError != null) return false;
+    final count = _categoryResult?.pageCount;
+    if (count != null && count > 0 && _categoryPage >= count) return false;
+    return true;
+  }
 
   /// 合并两页列表，按 `vod_id` 去重（保序：旧页在前）。
   ///
@@ -9246,6 +9340,9 @@ class AppState extends ChangeNotifier
     final pushNameOverride =
         (vod.extra[pushDisplayNameExtraKey] as String?)?.trim() ?? '';
     if (service == null && !synthetic) return;
+    if (site != null && site.key == _selectedSite?.key) {
+      cancelCategoryPrefetch(reason: '进入详情，暂停分类预载', notify: false);
+    }
     final runId = ++_detailRunId;
     final captureAllowed = !incognito;
     final activeSourceAtStart = activeSourceKey;
@@ -14539,6 +14636,7 @@ class AppState extends ChangeNotifier
   void dispose() {
     cancelNavigationPlayback(null, 'state_disposed');
     _cancelSearchWork();
+    _cancelCategoryRequests(reason: '状态已释放');
     _disposed = true;
     _resetTmdbAutoRoutes();
     for (final entry in _backgroundYields.entries) {

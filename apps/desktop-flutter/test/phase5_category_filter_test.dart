@@ -400,7 +400,24 @@ void main() {
       await state.loadMoreCategory();
       expect(state.lastError, isNull, reason: '追加失败不得用错误横幅换掉用户正在看的列表');
       expect(state.categoryResult!.list, hasLength(3), reason: '失败后保留已加载内容');
-      expect(state.categoryHasMore, isFalse, reason: '失败后不再反复重试同一页');
+      expect(state.categoryAppendError, isNotNull, reason: '记录可重试的追加错误');
+      expect(
+        state.categoryHasMore,
+        isTrue,
+        reason: '瞬时失败不得误判为真到底，需允许用户手动重试',
+      );
+
+      // 自动滚动触发的 loadMoreCategory 在存在 appendError 时静默返回，防止风暴。
+      final beforeAuto = client.requests.length;
+      await state.loadMoreCategory();
+      expect(client.requests.length, beforeAuto, reason: '失败后自动触发不得反复重发');
+
+      // 手动重试成功后清掉错误并正常追加第 2 页。
+      failNext = false;
+      await state.retryLoadMoreCategory();
+      expect(state.categoryAppendError, isNull);
+      expect(state.categoryPage, 2);
+      expect(state.categoryResult!.list, hasLength(6));
     });
 
     test('切分类作废在途的下一页响应（不得拼到新分类后面）', () async {

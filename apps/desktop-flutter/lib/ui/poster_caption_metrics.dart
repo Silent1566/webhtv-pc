@@ -12,6 +12,60 @@ TextStyle? posterCaptionSubtitleStyle(ThemeData theme) =>
       color: theme.colorScheme.onSurfaceVariant,
     );
 
+/// Fixed O(1) caption height for a poster card with one title line and one
+/// optional subtitle line. Avoids O(N) full-list text measurement and prevents
+/// row-height shifts (scroll jumps) when appended pages introduce remarks.
+double posterCaptionFixedExtent(
+  BuildContext context, {
+  required double width,
+  required double minimum,
+  double lineGap = 0,
+}) {
+  final defaults = DefaultTextStyle.of(context);
+  final theme = Theme.of(context);
+  final bold = MediaQuery.boldTextOf(context);
+  final lineHeight = MediaQuery.maybeLineHeightScaleFactorOverrideOf(context);
+  final letterSpacing = MediaQuery.maybeLetterSpacingOverrideOf(context);
+  final wordSpacing = MediaQuery.maybeWordSpacingOverrideOf(context);
+  TextStyle effectiveStyle(TextStyle? style) {
+    final base = style == null || style.inherit
+        ? defaults.style.merge(style)
+        : style;
+    return base.copyWith(
+      fontWeight: bold ? FontWeight.bold : null,
+      height: lineHeight,
+      letterSpacing: letterSpacing,
+      wordSpacing: wordSpacing,
+    );
+  }
+
+  final titleStyle = effectiveStyle(posterCaptionTitleStyle(theme));
+  final subtitleStyle = effectiveStyle(posterCaptionSubtitleStyle(theme));
+  final painter = TextPainter(
+    textAlign: TextAlign.center,
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+    locale: Localizations.maybeLocaleOf(context),
+    maxLines: 1,
+    ellipsis: '…',
+    textWidthBasis: defaults.textWidthBasis,
+    textHeightBehavior:
+        defaults.textHeightBehavior ??
+        DefaultTextHeightBehavior.maybeOf(context),
+  );
+  try {
+    painter.text = TextSpan(text: '星海Mg', style: titleStyle);
+    painter.layout(maxWidth: width);
+    final titleHeight = painter.height;
+    painter.text = TextSpan(text: '星海Mg', style: subtitleStyle);
+    painter.layout(maxWidth: width);
+    final subtitleHeight = painter.height;
+    return math.max(minimum, titleHeight + lineGap + subtitleHeight);
+  } finally {
+    painter.dispose();
+  }
+}
+
 /// A fixed-row poster grid reserves space for its tallest one-line caption.
 double posterCaptionExtent(
   BuildContext context, {
