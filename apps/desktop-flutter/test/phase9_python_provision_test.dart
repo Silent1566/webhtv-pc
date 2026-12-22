@@ -88,6 +88,9 @@ void main() {
       expect(installArgs, contains('requests'));
       expect(installArgs, contains('lxml'));
       expect(installArgs, contains('beautifulsoup4'));
+      expect(installArgs, contains('cryptography'));
+      expect(installArgs, contains('pywasm'));
+      expect(installArgs, contains('numpy'));
       expect(installArgs, contains('--no-input'));
       expect(installArgs, contains('1'));
       expect(
@@ -182,8 +185,13 @@ void main() {
     });
 
     test('宿主侧探测清单与安装清单模块名一致', () {
-      expect(catVodPythonProbeModules, containsAll(<String>['requests', 'Crypto', 'lxml']));
+      expect(catVodPythonProbeModules, containsAll(<String>['requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy']));
+      expect(catVodPythonPackages, containsAll(<String>['cryptography', 'pywasm', 'numpy']));
       expect(pythonModuleToPackage['Crypto'], 'pycryptodome');
+      expect(pythonModuleToPackage['bs4'], 'beautifulsoup4');
+      expect(pythonModuleToPackage['cryptography'], 'cryptography');
+      expect(pythonModuleToPackage['pywasm'], 'pywasm');
+      expect(pythonModuleToPackage['numpy'], 'numpy');
     });
 
     test('isManagedPythonExecutable 只认托管 venv 内的解释器', () {

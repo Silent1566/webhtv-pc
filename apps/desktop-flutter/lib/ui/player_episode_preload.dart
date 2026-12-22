@@ -8,6 +8,25 @@ typedef _EpisodePreloadHints = ({
   int sources,
   SkipSegments manual,
 });
+typedef _EpisodeOpeningResolution = ({
+  int offsetMs,
+  List<RawSkipSegment> segments,
+  bool lookupAttempted,
+});
+typedef _EpisodeOpeningMemo = ({
+  int durationMs,
+  int offsetMs,
+  List<RawSkipSegment> segments,
+  bool lookupAttempted,
+});
+
+final Expando<Map<String, _EpisodeOpeningMemo>> _episodeOpeningMemos =
+    Expando<Map<String, _EpisodeOpeningMemo>>('episodeOpeningMemos');
+final Expando<Map<String, Future<_EpisodeOpeningResolution>>>
+_episodeOpeningPending =
+    Expando<Map<String, Future<_EpisodeOpeningResolution>>>(
+      'episodeOpeningPending',
+    );
 
 extension _PlayerEpisodePreload on _PlayerPageState {
   bool get _canPreloadEpisodes => _episodePreloadBlocker == null;
@@ -80,6 +99,47 @@ extension _PlayerEpisodePreload on _PlayerPageState {
     }
   }
 
+  /// Keeps a prepared candidate only for the exact resolved media identity.
+  /// A mismatch invalidates its warmed proxy resources and opening token.
+  void retainEpisodePreloadForIdentity({
+    required EpisodePreload preload,
+    required EpisodePreloadIdentity identity,
+  }) {
+    final state = widget.state;
+    final retained = state.retainedEpisodePreloadIdentity(preload);
+    if (!retainEpisodePreloadIdentity(
+      retained: retained,
+      next: identity,
+      invalidate: () {
+        state.invalidateEpisodePreloadIdentity(preload);
+        _resetEpisodePreloads();
+      },
+    )) {
+      return;
+    }
+    if (!state.retainEpisodePrefetchForIdentity(preload, identity)) {
+      state.invalidateEpisodePreloadIdentity(preload);
+      _resetEpisodePreloads();
+    }
+  }
+
+  /// Same strict check for a newly refreshed current media resource.
+  void retainCurrentEpisodeForIdentity(EpisodePreloadIdentity identity) {
+    final state = widget.state;
+    final retained = state.retainedCurrentEpisodePreloadIdentity;
+    if (!retainEpisodePreloadIdentity(
+      retained: retained,
+      next: identity,
+      invalidate: state.invalidateCurrentEpisodePreloadIdentity,
+    )) {
+      return;
+    }
+    if (!state.retainCurrentEpisodePrefetchForIdentity(identity)) {
+      state.invalidateCurrentEpisodePreloadIdentity();
+      _resetEpisodePreloads();
+    }
+  }
+
   void _maybePrimeEpisodePreload({Duration? seekTarget}) {
     if (!_canPreloadEpisodes) {
       if (_episodePreloadLeases.isNotEmpty) _resetEpisodePreloads();
@@ -104,6 +164,12 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       allowManifestOverlap:
           playing && seekTarget == null && ahead >= 15000 * speed,
     );
+    // 播完时 playing=false 可能先于 completed；交接前不可销毁已热好的下一集。
+    final atEnd = _progressReady && _loadError == null && _isGenuineEnd();
+    if (((!playing && !atEnd) || seekTarget != null) &&
+        _episodePreloadLeases.isNotEmpty) {
+      _resetEpisodePreloads();
+    }
     if (!playing &&
         (seekTarget == null || !_progressReady || _loadError != null)) {
       return;
@@ -113,10 +179,9 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       _resetEpisodePreloads();
     }
     final cooldownUntil = _episodePreloadSeekCooldownUntil;
-    final seekCooldownRemainingMs =
-        seekTarget == null && cooldownUntil != null
-            ? cooldownUntil.difference(_recoveryNow).inMilliseconds
-            : 0;
+    final seekCooldownRemainingMs = seekTarget == null && cooldownUntil != null
+        ? cooldownUntil.difference(_recoveryNow).inMilliseconds
+        : 0;
     final batch = episodePreloadBatch(
       positionMs: position.inMilliseconds,
       durationMs: _controller.duration.inMilliseconds,
@@ -129,8 +194,9 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       earlyStarted: _episodeEarlyStarted,
       endingStarted: _episodeEndingStarted,
       preparingForSeek: seekTarget != null,
-      seekCooldownRemainingMs:
-          seekCooldownRemainingMs > 0 ? seekCooldownRemainingMs : 0,
+      seekCooldownRemainingMs: seekCooldownRemainingMs > 0
+          ? seekCooldownRemainingMs
+          : 0,
     );
     if (batch == null) return;
     final episodes = _episodesCache.isNotEmpty ? _episodesCache : _episodes;
@@ -156,7 +222,7 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       'buffered=${_controller.buffered.inMilliseconds}ms',
       scope: 'preload',
     );
-    unawaited(_prepareEpisodeBatch(episodes, first, second, hints));
+    unawaited(_prepareEpisodeBatch(episodes, first, second, hints, batch));
   }
 
   Future<void> _prepareEpisodeBatch(
@@ -164,6 +230,7 @@ extension _PlayerEpisodePreload on _PlayerPageState {
     _EpisodePreloadKey first,
     _EpisodePreloadKey? second,
     _EpisodePreloadHints hints,
+    EpisodePreloadBatch batch,
   ) async {
     final revision = _episodePreloadRevision;
     final request = _request;
@@ -174,41 +241,140 @@ extension _PlayerEpisodePreload on _PlayerPageState {
         revision == _episodePreloadRevision &&
         _canPreloadEpisodes &&
         _currentEpisodePreloadHints == hints;
-    for (final key in [first, ?second]) {
-      if (!current()) return;
-      if (_episodePreloadLeases.containsKey(key)) continue;
-      final identity = _identityForEpisode(episodes[key.index], key.flag);
-      final preload = state.prepareEpisodePreload(
-        currentMediaUrl: request.url,
-        sourceKey: request.sourceKey,
-        siteKey: request.siteKey,
-        episodeTarget: key.target,
-        flag: flag,
-        vodId: request.vodId,
-        immediateNext: key == first,
-        isCurrent: current,
-        startAt: (durationMs) => _episodeOpening(durationMs, identity, hints),
-      );
-      if (preload == null) return;
-      _episodePreloadLeases[key] = preload;
-      await preload.prepared;
+    var complete = false;
+    try {
+      for (final key in [first, ?second]) {
+        if (!current()) return;
+        if (_episodePreloadLeases.containsKey(key)) continue;
+        final identity = _identityForEpisode(episodes[key.index], key.flag);
+        _EpisodeOpeningResolution? resolvedOpening;
+
+        final preload = state.prepareEpisodePreload(
+          currentMediaUrl: request.url,
+          sourceKey: request.sourceKey,
+          siteKey: request.siteKey,
+          episodeTarget: key.target,
+          flag: flag,
+          vodId: request.vodId,
+          immediateNext: key == first,
+          isCurrent: current,
+          startAt: (durationMs) async {
+            final opening = await _episodeOpeningResolution(
+              durationMs,
+              key,
+              identity,
+              hints,
+            );
+            resolvedOpening = opening;
+            return opening.offsetMs;
+          },
+        );
+        if (preload == null) return;
+        _episodePreloadLeases[key] = preload;
+        await preload.prepared;
+        // prepared 仅保证清单与起点已解析；切片由代理异步下载，切集时再验就绪。
+        if (!current() ||
+            state.retainedEpisodePreloadIdentity(preload) == null) {
+          if (identical(_episodePreloadLeases[key], preload)) {
+            _episodePreloadLeases.remove(key);
+          }
+          state.discardEpisodePreload(preload);
+          return;
+        }
+        final opening = resolvedOpening;
+
+        if (opening != null &&
+            (opening.offsetMs > 0 || opening.lookupAttempted)) {
+          state.attachEpisodeOpening(
+            preload,
+            segments: opening.segments,
+            lookupAttempted: opening.lookupAttempted,
+          );
+        }
+      }
+      complete = current();
+    } finally {
+      if (!complete && revision == _episodePreloadRevision) {
+        if (batch == EpisodePreloadBatch.early) {
+          _episodeEarlyStarted = false;
+        } else {
+          _episodeEndingStarted = false;
+        }
+      }
     }
   }
 
-  Future<int> _episodeOpening(
+  Future<_EpisodeOpeningResolution> _episodeOpeningResolution(
     int durationMs,
+    _EpisodePreloadKey key,
     TmdbPlaybackIdentity? identity,
     _EpisodePreloadHints hints,
   ) async {
     if (hints.mode != SkipMode.auto ||
         (hints.kinds & SkipKind.intro.bit) == 0) {
-      return 0;
+      return (
+        offsetMs: 0,
+        segments: const <RawSkipSegment>[],
+        lookupAttempted: false,
+      );
     }
+    final memoKey = [
+      key.flag,
+      key.index,
+      key.target,
+      identity?.tmdbId,
+      identity?.imdbId,
+      identity?.mediaType.name,
+      identity?.seasonNumber,
+      identity?.episodeNumber,
+      hints,
+    ].join('|');
+    final memos = _episodeOpeningMemos[this] ??= {};
+    final cached = memos[memoKey];
+    if (cached != null &&
+        episodePreloadDurationFits(
+          prefetchedDurationMs: cached.durationMs,
+          actualDurationMs: durationMs,
+        )) {
+      return (
+        offsetMs: cached.offsetMs,
+        segments: cached.segments,
+        lookupAttempted: cached.lookupAttempted,
+      );
+    }
+    final pending = _episodeOpeningPending[this] ??= {};
+    final inFlight = pending[memoKey];
+    if (inFlight != null) return inFlight;
+    final future = _lookupEpisodeOpening(durationMs, identity, hints);
+    pending[memoKey] = future;
+    try {
+      final result = await future;
+      if (mounted) {
+        memos[memoKey] = (
+          durationMs: durationMs,
+          offsetMs: result.offsetMs,
+          segments: result.segments,
+          lookupAttempted: result.lookupAttempted,
+        );
+      }
+      return result;
+    } finally {
+      if (identical(pending[memoKey], future)) pending.remove(memoKey);
+    }
+  }
+
+  Future<_EpisodeOpeningResolution> _lookupEpisodeOpening(
+    int durationMs,
+    TmdbPlaybackIdentity? identity,
+    _EpisodePreloadHints hints,
+  ) async {
     var raw = const <RawSkipSegment>[];
+    var lookupAttempted = false;
     if (hints.manual.introEndMs == null &&
         hints.remote &&
         identity != null &&
         identity.hasIdentity) {
+      lookupAttempted = true;
       final result = await lookupIntroSkip(
         query: SkipQuery(
           tmdbId: identity.tmdbId,
@@ -223,14 +389,47 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       );
       raw = result.segments;
     }
-    return episodePreloadStart(
-      durationMs: durationMs,
-      plan: SkipPlan.resolve(
-        raw,
+    return (
+      offsetMs: episodePreloadStart(
         durationMs: durationMs,
-      ).withManualOverride(manual: hints.manual, durationMs: durationMs),
-      mode: hints.mode,
-      kinds: hints.kinds,
+        plan: SkipPlan.resolve(
+          raw,
+          durationMs: durationMs,
+        ).withManualOverride(manual: hints.manual, durationMs: durationMs),
+        mode: hints.mode,
+        kinds: hints.kinds,
+      ),
+      segments: raw,
+      lookupAttempted: lookupAttempted,
     );
+  }
+
+  /// Consumes the preloaded opening once actual media duration is known.
+  /// Returns false on duration drift or source mismatch; failed tokens are
+  /// discarded so a later playback performs its normal lookup.
+  bool applyPreloadedOpeningHandoff(
+    EpisodePreloadOpeningHandoff handoff,
+    int actualDurationMs,
+  ) {
+    final identity = widget.state.retainedCurrentEpisodePreloadIdentity;
+    if (identity == null) return false;
+    final offset = handoff.consume(
+      actualDurationMs: actualDurationMs,
+      identity: identity,
+    );
+    if (offset == null) return false;
+    final landed = offset > 0 && _controller.position.inMilliseconds >= offset;
+    if (handoff.lookupAttempted) {
+      _skipRawSegments = handoff.segments;
+      _skipLookupStarted = true;
+      _skipPlanDurationMs = actualDurationMs;
+      _rebuildSkipPlan();
+    }
+    if (landed) {
+      for (final opening in _skipPlan.openings) {
+        if (opening.endMs <= offset + 1500) _skipHandled.add(opening.identity);
+      }
+    }
+    return true;
   }
 }

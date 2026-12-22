@@ -52,15 +52,21 @@ class _HoldingClient extends http.BaseClient {
 
   /// 首页请求次数。
   int homeRequests = 0;
+  bool failHome = false;
+  bool emptyHome = false;
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final gate = hold;
     if (gate != null) await gate.future;
     final query = request.url.queryParameters;
+    if (failHome && !query.containsKey('t')) {
+      throw http.ClientException('offline', request.url);
+    }
     final payload = query.containsKey('t')
         ? _categoryPayload(query['t']!)
         : _homePayload();
+    if (emptyHome && !query.containsKey('t')) payload['list'] = [];
     return http.StreamedResponse(
       Stream<List<int>>.value(utf8.encode(jsonEncode(payload))),
       200,
@@ -217,6 +223,53 @@ void main() {
     client.hold = null;
     await pumpFrames(tester);
   }
+
+  testWidgets('首次首页失败时重试显示正常加载状态', (tester) async {
+    client.failHome = true;
+    await prepare(tester);
+    await pumpPage(tester);
+    expect(state.homeResult, isNull);
+    client.failHome = false;
+    client.hold = Completer<void>();
+    await tester.tap(find.byKey(const ValueKey('browse-refresh')));
+    await pumpFrames(tester);
+    expect(state.refreshingHome, isFalse);
+    expect(find.byType(LoadingBlock), findsWidgets);
+    await release(tester);
+    expect(find.text('首页影片一'), findsOneWidget);
+  });
+
+  testWidgets('静默刷新无推荐时只在首个分类就绪后切换', (tester) async {
+    await prepare(tester);
+    await pumpPage(tester);
+    client.emptyHome = true;
+    await tester.tap(find.byKey(const ValueKey('browse-refresh')));
+    await pumpFrames(tester);
+    expect(state.selectedTypeId, '1');
+    expect(find.text('分类1影片一'), findsOneWidget);
+  });
+
+  testWidgets('首页静默刷新失败保留原列表，后到的响应不覆盖新分类', (tester) async {
+    await prepare(tester);
+    await pumpPage(tester);
+    final original = state.homeResult;
+    client.failHome = true;
+    await tester.tap(find.byKey(const ValueKey('browse-refresh')));
+    await pumpFrames(tester);
+    expect(state.contentPhase, LoadPhase.ready);
+    expect(state.homeResult, same(original));
+    expect(find.text('首页影片一'), findsOneWidget);
+    client.failHome = false;
+    client.hold = Completer<void>();
+    final pending = state.refreshHomeSilent(state.selectedSite!);
+    await pumpFrames(tester);
+    final category = state.loadCategory('2');
+    await release(tester);
+    await category;
+    expect(await pending, isFalse);
+    expect(state.selectedTypeId, '2');
+    expect(state.categoryResult, isNotNull);
+  });
 
   testWidgets('首页刷新：等待态必须在首屏视口内可见，且旧内容不被隐藏', (tester) async {
     await prepare(tester);

@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 
 import '../core/epg.dart';
 import '../core/live_catchup.dart';
+import '../core/live_timeshift.dart';
 import '../core/playback_request.dart';
 import '../core/protocol.dart';
+import '../core/request_cancellation.dart';
 import '../state/app_state.dart';
 
 class _Selection {
@@ -14,13 +16,21 @@ class _Selection {
     this.playlist,
     this.channel,
     this.lineIndex,
-    this.program,
-  );
+    this.program, {
+    this.timeshiftResult,
+    this.timeshiftEpoch,
+    this.timeshiftOwner,
+    this.playWhenReady,
+  });
   final LiveSource source;
   final LivePlaylist playlist;
   final LiveChannel channel;
   final int lineIndex;
   final EpgProgram? program;
+  final LiveTimeshiftResult? timeshiftResult;
+  final int? timeshiftEpoch;
+  final int? timeshiftOwner;
+  final bool? playWhenReady;
 }
 
 /// 浏览候选与播放请求分离；只有当前请求成功才提交到返回列表所读的状态。
@@ -33,6 +43,7 @@ class LivePlaybackSession extends ChangeNotifier {
     int lineIndex = 0,
     EpgGuide? guide,
     EpgProgram? initialProgram,
+    int Function()? clock,
   }) : _playing = _Selection(
          source,
          playlist,
@@ -40,6 +51,7 @@ class LivePlaybackSession extends ChangeNotifier {
          _safeIndex(channel, lineIndex),
          initialProgram,
        ),
+       _clock = clock ?? (() => DateTime.now().millisecondsSinceEpoch),
        _browseSource = source,
        _browsePlaylist = playlist,
        _browseGroup = _groupFor(playlist, channel) {
@@ -49,6 +61,7 @@ class LivePlaybackSession extends ChangeNotifier {
   }
 
   final AppState state;
+  final int Function() _clock;
   late _Selection _target;
   _Selection _playing;
   LiveSource _browseSource;
@@ -64,6 +77,11 @@ class LivePlaybackSession extends ChangeNotifier {
   int _browseGeneration = 0;
   int _guideGeneration = 0;
   int _playbackRevision = 0;
+  int _timeshiftGeneration = 0;
+  RequestCancellation? _timeshiftCancellation;
+  int? _pauseEpochOffset;
+  bool timeshiftLoading = false;
+  String? timeshiftError;
   final Set<String> _visitedSources = {};
 
   LiveSource get source => _playing.source;
@@ -117,6 +135,159 @@ class LivePlaybackSession extends ChangeNotifier {
       .replaceAll(RegExp(r'[\s\-_]'), '');
 
   PlaybackRequest get request => _requestFor(_target);
+
+  /// EPG 回看不借用 JSON 时移；未确认的切台/切线也不显示旧能力。
+  bool get hasTimeshift =>
+      !_disposed &&
+      program == null &&
+      requestProgram == null &&
+      _sameChannel(_playing, _target) &&
+      lines.isNotEmpty &&
+      (_playing.channel.timeshift?.isValidAt(_clock()) ?? false);
+  LiveTimeshiftWindow? get timeshiftWindow =>
+      hasTimeshift ? _playing.channel.timeshift!.windowAt(_clock()) : null;
+  bool get isTimeshiftReplaying => (_playing.timeshiftEpoch ?? 0) > 0;
+  bool get requestIsTimeshiftReplaying => (_target.timeshiftEpoch ?? 0) > 0;
+  bool get requestIsTimeshift => _target.timeshiftResult != null;
+  bool? get requestPlayWhenReady => _target.playWhenReady;
+  PlaybackRequest get playingRequest => _requestFor(_playing);
+
+  static bool _sameChannel(_Selection a, _Selection b) =>
+      _sourceId(a.source) == _sourceId(b.source) &&
+      identical(a.channel, b.channel) &&
+      a.lineIndex == b.lineIndex;
+
+  /// 已确认的播放不因后续 resolver 等待而过期；只有未确认 open 必须让位。
+  bool isPlaybackCurrent(int revision) =>
+      !_disposed &&
+      revision == _playbackRevision &&
+      (_target.timeshiftOwner == null ||
+          identical(_target, _playing) ||
+          _target.timeshiftOwner == _timeshiftGeneration);
+
+  void observeTimeshiftPlayback({
+    required Duration position,
+    required bool playing,
+  }) {
+    if (!hasTimeshift || isTimeshiftReplaying || playing) {
+      _pauseEpochOffset = null;
+    } else {
+      _pauseEpochOffset ??= _clock() - position.inMilliseconds;
+    }
+  }
+
+  int timeshiftPosition(Duration position) {
+    final window = timeshiftWindow;
+    if (window == null) return 0;
+    final offset = isTimeshiftReplaying
+        ? _playing.timeshiftEpoch
+        : _pauseEpochOffset;
+    return offset == null
+        ? window.durationMs
+        : window.positionFor(offset + position.inMilliseconds);
+  }
+
+  Future<bool> seekTimeshift(int? positionMs, {bool? playWhenReady}) {
+    final window = timeshiftWindow;
+    return window == null
+        ? Future.value(false)
+        : seekTimeshiftEpoch(
+            window.seekEpoch(positionMs),
+            playWhenReady: playWhenReady,
+          );
+  }
+
+  /// 只提交最新 direct Result；解析慢、错、取消均不先替换当前媒体。
+  Future<bool> seekTimeshiftEpoch(int epochMs, {bool? playWhenReady}) async {
+    final window = timeshiftWindow;
+    if (window == null) return false;
+    final selected = _playing;
+    final epoch = window.clampEpoch(epochMs);
+    final generation = ++_timeshiftGeneration;
+    _timeshiftCancellation?.cancel();
+    final signal = RequestCancellation();
+    _timeshiftCancellation = signal;
+    timeshiftLoading = true;
+    timeshiftError = null;
+    notifyListeners();
+    bool isCurrent() =>
+        !_disposed &&
+        generation == _timeshiftGeneration &&
+        !signal.isCancelled &&
+        _sameChannel(_playing, selected) &&
+        _sameChannel(_target, selected) &&
+        requestProgram == null;
+    try {
+      final result = await signal.bind(
+        state.liveService.resolveTimeshift(
+          url: selected.channel.timeshift!.urlFor(epoch),
+          source: selected.source,
+          channelUrl: _urls(selected.channel)[selected.lineIndex],
+          channelHeaders: selected.channel.header,
+          globalHeaders: state.config?.headers ?? const [],
+          cancellation: signal,
+        ),
+      );
+      if (!isCurrent()) return false;
+      timeshiftLoading = false;
+      _timeshiftCancellation = null;
+      _setTarget(
+        _Selection(
+          selected.source,
+          selected.playlist,
+          selected.channel,
+          selected.lineIndex,
+          null,
+          timeshiftResult: result,
+          timeshiftEpoch: epoch,
+          timeshiftOwner: generation,
+          playWhenReady: playWhenReady,
+        ),
+        keepTimeshift: true,
+      );
+      return true;
+    } catch (error) {
+      if (!isCurrent()) return false;
+      timeshiftLoading = false;
+      _timeshiftCancellation = null;
+      timeshiftError = '时移请求失败，已保持当前播放';
+      // 若上一份结果正在 open 时被新拖动撤销，恢复最后确认的请求。
+      if (!identical(_target, _playing) && _target.timeshiftResult != null) {
+        _setTarget(
+          _Selection(
+            _playing.source,
+            _playing.playlist,
+            _playing.channel,
+            _playing.lineIndex,
+            _playing.program,
+            timeshiftResult: _playing.timeshiftResult,
+            timeshiftEpoch: _playing.timeshiftEpoch,
+            playWhenReady: playWhenReady,
+          ),
+          keepTimeshift: true,
+        );
+      } else {
+        notifyListeners();
+      }
+      return false;
+    }
+  }
+
+  void _cancelTimeshift() {
+    _timeshiftGeneration++;
+    _timeshiftCancellation?.cancel();
+    _timeshiftCancellation = null;
+    timeshiftLoading = false;
+    timeshiftError = null;
+    _pauseEpochOffset = null;
+  }
+
+  /// 播放器所有者离开/被替换时立即撤销在途 resolver，不等待上层销毁会话。
+  void cancelPendingTimeshift() {
+    if (_disposed) return;
+    _cancelTimeshift();
+  }
+
   PlaybackRequest _requestFor(_Selection selection) {
     final channel = selection.channel;
     final urls = _urls(channel);
@@ -126,18 +297,22 @@ class LivePlaybackSession extends ChangeNotifier {
     final spec = channel.catchup.isEmpty
         ? selection.source.catchup
         : channel.catchup;
-    final url = program == null
-        ? liveUrl
-        : formatCatchupUrl(
-                spec: spec,
-                channelUrl: liveUrl,
-                startMs: program.startMs,
-                endMs: program.stopMs,
-              ) ??
-              '';
+    final url =
+        selection.timeshiftResult?.url ??
+        (program == null
+            ? liveUrl
+            : formatCatchupUrl(
+                    spec: spec,
+                    channelUrl: liveUrl,
+                    startMs: program.startMs,
+                    endMs: program.stopMs,
+                  ) ??
+                  '');
     final flag = program == null ? '直播线路' : '回看';
     return PlaybackRequest(
       url: url,
+      // 原媒体身份不跟 resolver 结果 URL 漂移，轨道/样式记忆仍归原频道线路。
+      episodeTarget: program == null ? liveUrl : url,
       title: program == null
           ? channel.name
           : '${channel.name} · ${program.title}',
@@ -146,7 +321,9 @@ class LivePlaybackSession extends ChangeNotifier {
       vodName: channel.name,
       episodeName: program?.title ?? channel.name,
       flag: flag,
-      headers: channel.header.asRequestHeaders,
+      headers:
+          selection.timeshiftResult?.headers ?? channel.header.asRequestHeaders,
+      format: selection.timeshiftResult?.format,
       playLines: [
         VodPlayLine(
           flag: flag,
@@ -252,7 +429,12 @@ class LivePlaybackSession extends ChangeNotifier {
     return true;
   }
 
-  void _setTarget(_Selection selection, {bool fallback = false}) {
+  void _setTarget(
+    _Selection selection, {
+    bool fallback = false,
+    bool keepTimeshift = false,
+  }) {
+    if (!keepTimeshift) _cancelTimeshift();
     _target = selection;
     _targetFromFallback = fallback;
     if (!fallback) _visitedSources.clear();
@@ -263,7 +445,7 @@ class LivePlaybackSession extends ChangeNotifier {
 
   /// 外部播放器只在 open 成功且 revision 仍有效时调用。
   void confirmPlayback(int revision) {
-    if (_disposed || revision != _playbackRevision) return;
+    if (!isPlaybackCurrent(revision)) return;
     final changedSource = _sourceId(source) != _sourceId(_target.source);
     _playing = _target;
     if (_targetFromFallback) {
@@ -372,6 +554,8 @@ class LivePlaybackSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _cancelTimeshift();
     _disposed = true;
     _browseGeneration++;
     _guideGeneration++;

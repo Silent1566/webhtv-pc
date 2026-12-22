@@ -424,7 +424,7 @@ void main() {
       username: 'alice',
       password: 'secret-password',
       allowInsecureHttp: true,
-      requestTimeout: const Duration(seconds: 3),
+      requestTimeout: const Duration(seconds: 10),
     );
     addTearDown(client.close);
 
@@ -605,35 +605,38 @@ void main() {
     ),
     (11001, 'No such host is known.', 'DNS_LOOKUP_FAILED'),
   ]) {
-    test('Windows socket errno ${sample.$1} maps to ${sample.$3} safely', () async {
-      final client = HttpWebDavTransport(
-        endpointUrl: 'https://dav.example/sync/',
-        username: 'alice',
-        password: 'secret-password',
-        httpClient: _ThrowingHttpClient(
-          () => throw SocketException(
-            'Connection failed',
-            osError: OSError(sample.$2, sample.$1),
+    test(
+      'Windows socket errno ${sample.$1} maps to ${sample.$3} safely',
+      () async {
+        final client = HttpWebDavTransport(
+          endpointUrl: 'https://dav.example/sync/',
+          username: 'alice',
+          password: 'secret-password',
+          httpClient: _ThrowingHttpClient(
+            () => throw SocketException(
+              'Connection failed',
+              osError: OSError(sample.$2, sample.$1),
+            ),
           ),
-        ),
-      );
-      addTearDown(client.close);
-      try {
-        await client.get();
-        fail('Expected ${sample.$3}');
-      } on WebDavTransportException catch (e) {
-        expect(e.code, sample.$3);
-        expect(e.method, 'GET');
-        expect(e.stage, 'connect');
-        expect(e.osErrorCode, sample.$1);
-        _assertNoSecrets(e, [
-          sample.$2,
-          'alice',
-          'secret-password',
-          'dav.example',
-        ]);
-      }
-    });
+        );
+        addTearDown(client.close);
+        try {
+          await client.get();
+          fail('Expected ${sample.$3}');
+        } on WebDavTransportException catch (e) {
+          expect(e.code, sample.$3);
+          expect(e.method, 'GET');
+          expect(e.stage, 'connect');
+          expect(e.osErrorCode, sample.$1);
+          _assertNoSecrets(e, [
+            sample.$2,
+            'alice',
+            'secret-password',
+            'dav.example',
+          ]);
+        }
+      },
+    );
   }
 
   test('unclassified socket connect failure retains safe OS code', () async {

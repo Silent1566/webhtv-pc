@@ -5,6 +5,147 @@ import 'skip_plan.dart';
 /// Seek 后的投机预加载冷却窗口（毫秒），避免拖动进度条后立即与主播放抢占连接。
 const int episodePreloadSeekCooldownMs = 3000;
 
+/// Strict media scope for retaining an already-warmed next-episode resource.
+class EpisodePreloadIdentity {
+  EpisodePreloadIdentity({
+    required this.url,
+    required Map<String, String> headers,
+    required this.proxyScope,
+    required this.targetOffsetMs,
+    this.subtitleScope = '',
+    this.streamScope = '',
+  }) : headers = _normalizePreloadHeaders(headers) {
+    if (targetOffsetMs < 0) {
+      throw ArgumentError.value(targetOffsetMs, 'targetOffsetMs');
+    }
+  }
+
+  final String url;
+  final Map<String, String> headers;
+  final String proxyScope;
+  final int targetOffsetMs;
+  final String subtitleScope;
+  final String streamScope;
+
+  bool matches(EpisodePreloadIdentity other) => this == other;
+
+  EpisodePreloadIdentity copyWith({
+    String? url,
+    Map<String, String>? headers,
+    String? proxyScope,
+    int? targetOffsetMs,
+    String? subtitleScope,
+    String? streamScope,
+  }) => EpisodePreloadIdentity(
+    url: url ?? this.url,
+    headers: headers ?? this.headers,
+    proxyScope: proxyScope ?? this.proxyScope,
+    targetOffsetMs: targetOffsetMs ?? this.targetOffsetMs,
+    subtitleScope: subtitleScope ?? this.subtitleScope,
+    streamScope: streamScope ?? this.streamScope,
+  );
+
+  @override
+  bool operator ==(Object other) {
+    if (other is! EpisodePreloadIdentity ||
+        other.url != url ||
+        other.proxyScope != proxyScope ||
+        other.targetOffsetMs != targetOffsetMs ||
+        other.subtitleScope != subtitleScope ||
+        other.streamScope != streamScope ||
+        other.headers.length != headers.length) {
+      return false;
+    }
+    for (final entry in headers.entries) {
+      if (other.headers[entry.key] != entry.value) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    url,
+    Object.hashAll(
+      headers.entries.map((entry) => Object.hash(entry.key, entry.value)),
+    ),
+    proxyScope,
+    targetOffsetMs,
+    subtitleScope,
+    streamScope,
+  );
+}
+
+Map<String, String> _normalizePreloadHeaders(Map<String, String> headers) {
+  final normalized = <String, String>{};
+  for (final entry in headers.entries) {
+    final key = entry.key.trim().toLowerCase();
+    if (key.isEmpty) continue;
+    normalized[key] = entry.value.trim();
+  }
+  final keys = normalized.keys.toList()..sort();
+  return Map.unmodifiable({for (final key in keys) key: normalized[key]!});
+}
+
+/// Returns true only when the same resource may retain its preload state.
+/// On every mismatch the caller's invalidation side effect runs immediately.
+bool retainEpisodePreloadIdentity({
+  required EpisodePreloadIdentity? retained,
+  required EpisodePreloadIdentity next,
+  required void Function() invalidate,
+}) {
+  if (retained != null && retained.matches(next)) return true;
+  invalidate();
+  return false;
+}
+
+/// A one-shot validated record that the preloader already landed past an intro.
+class EpisodePreloadOpeningHandoff {
+  EpisodePreloadOpeningHandoff({
+    required this.offsetMs,
+    required this.preparedDurationMs,
+    required this.identity,
+    List<RawSkipSegment> segments = const [],
+    this.lookupAttempted = false,
+  }) : segments = List.unmodifiable(segments) {
+    if (offsetMs < 0 || preparedDurationMs <= 0) {
+      throw ArgumentError(
+        'Opening handoff requires a non-negative offset and known duration',
+      );
+    }
+  }
+
+  final int offsetMs;
+  final int preparedDurationMs;
+  final EpisodePreloadIdentity identity;
+  final List<RawSkipSegment> segments;
+  final bool lookupAttempted;
+  bool _consumed = false;
+
+  bool get consumed => _consumed;
+
+  int? consume({
+    required int actualDurationMs,
+    EpisodePreloadIdentity? identity,
+  }) {
+    if (_consumed ||
+        (identity != null && !this.identity.matches(identity)) ||
+        !preloadedStartFits(
+          startMs: offsetMs,
+          prefetchedDurationMs: preparedDurationMs,
+          actualDurationMs: actualDurationMs,
+        ) ||
+        (lookupAttempted &&
+            !episodePreloadDurationFits(
+              prefetchedDurationMs: preparedDurationMs,
+              actualDurationMs: actualDurationMs,
+            ))) {
+      return null;
+    }
+    _consumed = true;
+    return offsetMs;
+  }
+}
+
 enum EpisodePreloadBatch { early, ending }
 
 EpisodePreloadBatch? episodePreloadBatch({
@@ -51,9 +192,10 @@ EpisodePreloadBatch? episodePreloadBatch({
       remaining > 5000 * speed) {
     return EpisodePreloadBatch.early;
   }
-  // Leave time for JVM startup and both HLS playlists before the cut-over.
-  // The JVM lease allows some drift in the predicted cut-over time.
-  if (!endingStarted && remaining <= 25000 * speed) {
+  // Android's conservative fallback late lead is 32s; PC additionally has to
+  // resolve the next episode and completely warm the offset and next HLS
+  // segments. Scale by playback rate to preserve wall-clock lead.
+  if (!endingStarted && remaining <= 32000 * speed) {
     return EpisodePreloadBatch.ending;
   }
   return null;
@@ -100,6 +242,19 @@ bool preloadedStartFits({
   }
   if (startMs >= actualDurationMs) return false;
   if (startMs == 0) return true;
+  return episodePreloadDurationFits(
+    prefetchedDurationMs: prefetchedDurationMs,
+    actualDurationMs: actualDurationMs,
+  );
+}
+
+/// HLS manifests may refine their duration slightly; outside this tolerance a
+/// cached skip lookup/opening offset belongs to a different media timeline.
+bool episodePreloadDurationFits({
+  required int prefetchedDurationMs,
+  required int actualDurationMs,
+}) {
+  if (prefetchedDurationMs <= 0 || actualDurationMs <= 0) return false;
   final drift = (actualDurationMs - prefetchedDurationMs).abs();
   final tolerance = (prefetchedDurationMs * 0.1).round();
   return drift <= (tolerance < 5000 ? 5000 : tolerance);

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:webhtv_pc/core/edited_hls_timeline.dart';
 import 'package:webhtv_pc/core/player_options.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -125,6 +126,15 @@ final _lines = [
   ),
 ];
 
+class _RecoveryState extends QueueState {
+  _RecoveryState({required super.paths, required super.log});
+  EditedHlsTimeline? edited;
+
+  @override
+  EditedHlsTimelineLookup? observeEditedHlsTimelineFor(String url) =>
+      () => edited;
+}
+
 class _PageFixture {
   late _RecoveryIO io;
   late QueueState state;
@@ -144,7 +154,7 @@ Future<_PageFixture> _mount(
 }) async {
   final f = _PageFixture();
   final dir = Directory.systemTemp.createTempSync('playback-recovery-');
-  f.state = QueueState(
+  f.state = _RecoveryState(
     paths: AppPaths.resolve(
       overrides: {
         'config': '${dir.path}/config',
@@ -313,6 +323,47 @@ void main() {
   });
   setUp(dismissAllToasts);
   tearDown(dismissAllToasts);
+  for (final trigger in ['cache', 'eof']) {
+    _pageTest('edited HLS: $trigger at a cut reopens once in place', (
+      tester,
+    ) async {
+      final f = await _mount(tester);
+      (f.state as _RecoveryState).edited = EditedHlsTimeline(
+        [
+          (
+            uri: Uri.parse('https://media.test/a.ts'),
+            startMs: 0,
+            durationMs: 310000,
+          ),
+          (
+            uri: Uri.parse('https://media.test/b.ts'),
+            startMs: 310000,
+            durationMs: 690000,
+          ),
+        ],
+        editCutBoundariesMs: const [310000],
+      );
+      f.io.ignoreStart = false;
+      final opens = f.io.openedMedia.length;
+      f.io.sample(310, playing: true, buffering: trigger == 'cache');
+      await flush(tester);
+      if (trigger == 'cache') {
+        f.advance(16);
+        await tester.pump(const Duration(seconds: 16));
+      } else {
+        f.io.original.completedController.add(true);
+      }
+      await flush(tester);
+      expect(f.io.openedMedia, hasLength(opens + 1));
+      expect(f.io.openedMedia.last.start, const Duration(seconds: 310));
+      f.io.sample(310, playing: true, buffering: false);
+      await flush(tester);
+      f.io.original.completedController.add(true);
+      await flush(tester);
+      expect(f.io.openedMedia, hasLength(opens + 1));
+      expect(f.state.targets, isEmpty);
+    });
+  }
   for (final action in ['first_frame', 'timeout', 'seek']) {
     _pageTest(
       switch (action) {

@@ -1,8 +1,7 @@
 /// 搜索结果相似度过滤（移植上游安卓「默影视」`SearchResultFilter.java`）。
 ///
-/// 语义与上游一一对应（PC 端不做 t2s 繁简转换，上游 `Trans.t2s(false, …)`
-/// 在 PC 侧的等价物缺失，直接用原文归一化——归一化里的 NFKC + 小写 + 季数
-/// 归一已覆盖绝大多数场景）：
+/// 语义与上游一致。标题先使用与聚合搜索共用的离线繁简映射，再做小写、
+/// 全半角与季数归一；质量/别名仍按旧相似度规则处理，不改变阈值：
 /// - **完全相等** → 100 分；
 /// - **候选包含查询**（查询 ≥ 2 字符）→ 按覆盖率打分，封顶 99；
 /// - **数字兼容**：查询里的数字序列必须与候选一致（`庆余年2` 不匹配 `庆余年3`）；
@@ -13,6 +12,8 @@
 /// - 1~99：按分数 ≥ 阈值过滤；
 /// - 100：只保留**完全一致**的标题（上游 `search_filter_similarity_exact`）。
 library;
+
+import 'search_title_characters.dart';
 
 final RegExp _seasonPattern = RegExp(
   r'(?:第\s*([0-9零〇一二三四五六七八九十百两]+)\s*(?:季|部)'
@@ -162,7 +163,17 @@ int _editDistance(String left, String right) {
 }
 
 _Normalized _normalize(String text) {
-  var value = text.trim();
+  var value = simplifySearchTitle(
+    String.fromCharCodes(
+      text.runes.map(
+        (rune) => rune == 0x3000
+            ? 0x20
+            : rune >= 0xff01 && rune <= 0xff5e
+            ? rune - 0xfee0
+            : rune,
+      ),
+    ),
+  ).trim();
   value = value.toLowerCase();
   value = _normalizeSeason(value);
   final stripped = value.replaceAll(_nonToken, ' ').trim();

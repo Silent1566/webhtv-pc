@@ -118,8 +118,9 @@ void main() {
 
     Future<SpiderHost> startJvm(
       SpiderHostSupervisor sup,
-      LocalSpider spider,
-    ) async {
+      LocalSpider spider, {
+      String? extend,
+    }) async {
       final command = LocalSpiderCommand.resolve(
         spider: spider,
         hostPath: pythonHostPath,
@@ -130,7 +131,7 @@ void main() {
         executable: command.executable,
         arguments: command.arguments,
         manifest: spider.manifest,
-        extend: extendPayload(),
+        extend: extend ?? extendPayload(),
       );
     }
 
@@ -682,6 +683,181 @@ public class TimingSpider extends com.github.catvod.crawler.Spider {
       );
       expect(text, contains('eof-1'));
       expect(text, contains('Content-Length:'));
+    });
+
+    test('WASM：host.jar 加载真实 JVM 站源执行算术/导入/线性内存并在关闭时强制回收 owner 运行时', () async {
+      final entry = File(p.join(tempRoot.path, 'WasmFixtureSpider.java'));
+      await entry.writeAsString(r'''
+package wasm;
+
+import com.github.catvod.wasm.WasmRuntime;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+public class WasmFixtureSpider extends com.github.catvod.crawler.Spider {
+    private static final byte[] ADD = {
+        0,97,115,109,1,0,0,0,
+        1,7,1,96,2,127,127,1,127,
+        3,2,1,0,7,7,1,3,97,100,100,0,0,
+        10,9,1,7,0,32,0,32,1,106,11
+    };
+    private static final byte[] IMPORT = {
+        0,97,115,109,1,0,0,0,1,6,1,96,1,127,1,127,
+        2,17,1,3,101,110,118,9,105,110,99,114,101,109,101,110,116,0,0,
+        3,2,1,0,7,7,1,3,114,117,110,0,1,
+        10,8,1,6,0,32,0,16,0,11
+    };
+    private static final byte[] MEMORY = {
+        0,97,115,109,1,0,0,0,5,4,1,1,1,2,
+        7,10,1,6,109,101,109,111,114,121,2,0
+    };
+
+    private WasmRuntime runtime;
+    private WasmRuntime.Memory held;
+
+    @Override
+    public void init(android.content.Context context, String extend) {
+        try {
+            runtime = wasm();
+            held = runtime.memory(1, 1);
+        } catch (Exception error) {
+            throw new IllegalStateException("WASM owner allocation failed", error);
+        }
+        Path marker = Path.of(extend);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            String state;
+            try {
+                held.read(0, 1);
+                state = "open";
+            } catch (Exception closed) {
+                state = closed instanceof IllegalStateException ? "closed" : "error:" + closed;
+            }
+            try {
+                Files.writeString(marker, state);
+            } catch (Exception error) {
+                throw new RuntimeException(error);
+            }
+        }, "wasm-owner-cleanup-probe"));
+    }
+
+    @Override
+    public String homeContent(boolean filter) {
+        try {
+        try (WasmRuntime.Module addModule = runtime.compile(ADD);
+             WasmRuntime.Instance addInstance = runtime.instantiate(addModule)) {
+            Object[] arithmetic = addInstance.call("add", 19, 23);
+            if (arithmetic.length != 1 || !Integer.valueOf(42).equals(arithmetic[0])) {
+                throw new IllegalStateException("WASM arithmetic mismatch: " + java.util.Arrays.toString(arithmetic));
+            }
+            WasmRuntime.Signature signature = new WasmRuntime.Signature(
+                    List.of(WasmRuntime.Type.I32), List.of(WasmRuntime.Type.I32));
+            WasmRuntime.Function increment = runtime.function(signature,
+                    (owner, args) -> new Object[]{(Integer) args[0] + 1});
+            try (WasmRuntime.Module importedModule = runtime.compile(IMPORT);
+                 WasmRuntime.Instance imported = runtime.instantiate(
+                         importedModule, Map.of("env", Map.of("increment", increment)))) {
+                Object[] hosted = imported.call("run", 41);
+                if (hosted.length != 1 || !Integer.valueOf(42).equals(hosted[0])) {
+                    throw new IllegalStateException("WASM import mismatch: " + java.util.Arrays.toString(hosted));
+                }
+            }
+            try (WasmRuntime.Module memoryModule = runtime.compile(MEMORY);
+                 WasmRuntime.Instance memoryInstance = runtime.instantiate(memoryModule);
+                 WasmRuntime.Memory memory = memoryInstance.memory("memory")) {
+                memory.write(65532, new byte[]{7, 8, 9, 10});
+                byte[] read = memory.read(65532, 4);
+                if (read.length != 4 || read[0] != 7 || read[3] != 10) {
+                    throw new IllegalStateException("WASM memory mismatch: " + java.util.Arrays.toString(read));
+                }
+                if (memory.grow(1) != 1 || memory.pages() != 2) {
+                    throw new IllegalStateException("WASM memory grow mismatch: pages=" + memory.pages());
+                }
+                try {
+                    memory.read(131071, 2);
+                    throw new IllegalStateException("WASM out-of-bounds read succeeded");
+                } catch (WasmRuntime.TrapException expected) {
+                    if (!expected.getMessage().contains("out of bounds")) {
+                        throw new IllegalStateException("WASM bounds trap mismatch: " + expected.getMessage());
+                    }
+                }
+            }
+        }
+        } catch (Exception error) {
+            throw new IllegalStateException("WASM checks failed", error);
+        }
+        return "{\"list\":[{\"vod_id\":\"wasm-ok\",\"vod_name\":\"wasm-42-42-789\"}]}";
+    }
+
+    @Override
+    public String categoryContent(String tid, String pg, boolean filter, java.util.HashMap<String, String> extend) {
+        return "{\"list\":[]}";
+    }
+
+    @Override
+    public String detailContent(List<String> ids) {
+        return "{\"list\":[]}";
+    }
+
+    @Override
+    public String searchContent(String key, boolean quick) {
+        return "{\"list\":[]}";
+    }
+
+    @Override
+    public String playerContent(String flag, String id, List<String> vipFlags) {
+        return "{\"url\":\"\"}";
+    }
+
+    @Override
+    public void destroy() {
+        // Deliberately omit super.destroy(): the adapter must force closeWasm().
+    }
+}
+''');
+      final marker = File(p.join(tempRoot.path, 'wasm-owner-state.txt'));
+      final manifestFile = File(p.join(tempRoot.path, 'wasm.json'));
+      await manifestFile.writeAsString(
+        jsonEncode({
+          'abi': SpiderAbi.ipc,
+          'key': 'wasm-fixture',
+          'name': 'WASM Fixture Spider',
+          'runtime': 'jvm',
+          'entry': entry.path,
+          'config': {'className': 'wasm.WasmFixtureSpider'},
+          'capabilities': ['home', 'category', 'detail', 'search', 'play'],
+          'limits': {'concurrency': 1},
+        }),
+      );
+      final manifest = SpiderManifest.fromJson(
+        jsonDecode(await manifestFile.readAsString()),
+      );
+      final host = await startJvm(
+        supervisor,
+        LocalSpider(
+          manifest: manifest,
+          manifestPath: manifestFile.path,
+          rootDir: tempRoot.path,
+          entryPath: entry.path,
+        ),
+        extend: marker.path,
+      );
+      final home = await host.call('home') as Map;
+      final list = home['list'] as List;
+      expect(list, hasLength(1));
+      expect((list.single as Map)['vod_name'], 'wasm-42-42-789');
+      await host.destroy();
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (!marker.existsSync() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(marker.existsSync(), isTrue, reason: 'JVM 退出钩子必须观察到 owner 运行时已关闭');
+      expect(
+        await marker.readAsString(),
+        'closed',
+        reason: 'destroy() 未调用 super.destroy()，适配器 finally 仍必须强制 closeWasm()',
+      );
     });
   });
 

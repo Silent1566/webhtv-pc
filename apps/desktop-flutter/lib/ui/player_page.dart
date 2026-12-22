@@ -13,7 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
 import 'package:flutter/services.dart';
-import 'package:media_kit/media_kit.dart' show Player;
+import 'package:media_kit/media_kit.dart' show NativePlayer, Player;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -30,7 +30,10 @@ import '../core/danmaku_settings.dart';
 import '../core/history_view.dart';
 import '../core/episode_aggregation.dart';
 import '../core/episode_preload.dart';
+import '../core/edited_hls_timeline.dart';
+import '../core/hls_ad_boundary_recovery.dart';
 import '../core/lut.dart';
+import '../core/live_timeshift.dart';
 import '../core/osd_config.dart';
 import '../core/osd_diagnostics.dart';
 import '../core/osd_style.dart';
@@ -99,6 +102,7 @@ import 'player_context_menu.dart';
 import 'player_menu_popup.dart';
 import 'external_player_picker_dialog.dart';
 import 'player_controller.dart';
+import 'player_subtitle_tools.dart';
 import 'media_spec_badges.dart';
 import 'player_episode_panel.dart';
 import 'episode_version_dialog.dart';
@@ -119,6 +123,8 @@ import 'window_mode.dart';
 import 'tokens.dart';
 import 'toast.dart';
 part 'player_episode_preload.dart';
+part 'player_hls_recovery.dart';
+part 'player_live_timeshift.dart';
 part 'player_menu_sections.dart';
 part 'player_playback_params.dart';
 part 'player_subtitle_menu.dart';
@@ -381,6 +387,13 @@ class _PlayerPageState extends State<PlayerPage>
   LiveChannel? _linePanelChannel;
   bool _linePanelFollowsPlaying = false;
   int _sessionRevision = 0;
+  LiveTimeshiftWindow? _timeshiftDragWindow;
+  int? _timeshiftDragEpoch;
+  bool? _timeshiftDragPlaying;
+  bool _timeshiftEofHandled = false;
+  _LiveTimeshiftEofIntent? _timeshiftEofIntent;
+  String? _timeshiftDemuxer;
+  DanmakuSource? _timeshiftDanmakuSource;
   bool _liveOpenInFlight = false;
   bool get _isLive =>
       widget.liveSession != null && widget.liveSession!.requestProgram == null;
@@ -410,6 +423,11 @@ class _PlayerPageState extends State<PlayerPage>
   _SeekReopenEvidence? _seekReopenEvidence;
   bool _seekRecoveryExcluded = false;
   Timer? _recoveryTicker;
+  HlsAdBoundaryRecovery? _hlsGuard;
+  EditedHlsTimelineLookup? _hlsClock;
+  Timer? _hlsCacheTimer;
+  int _hlsSampleRevision = 0;
+  int _hlsSample = 0;
 
   /// 运行中引擎错误的确认闸门（§3.3）：位置真的停住才算播放失败。
   PlaybackErrorGate _errorGate = PlaybackErrorGate();
@@ -764,6 +782,7 @@ class _PlayerPageState extends State<PlayerPage>
   bool _episodeEndingStarted = false;
   DateTime? _episodePreloadSeekCooldownUntil;
   int _preloadedIntroLandedMs = 0;
+  EpisodePreloadOpeningHandoff? _pendingPreloadedOpening;
   Object? _skipMediaIdentity;
   int _skipLookupEpoch = 0;
 
@@ -819,6 +838,10 @@ class _PlayerPageState extends State<PlayerPage>
   ({int revision, Duration target})? _danmakuSeek;
 
   void _onDanmakuSeek(Duration position) {
+    _markHlsSeek(
+      position,
+      _isSkipSeekJustNow() ? HlsAdSeekKind.automaticSkip : HlsAdSeekKind.manual,
+    );
     _clearCompletionProgress();
     if (mounted) {
       setState(() {
@@ -844,7 +867,11 @@ class _PlayerPageState extends State<PlayerPage>
   /// 仅对当前播放会话生效的临时弹幕偏移（毫秒）；切集/换媒归零，不落盘。
   final ValueNotifier<int> _danmakuOffsetNotifier = ValueNotifier<int>(0);
 
-  /// 弹幕内容浏览弹层的实时播放位置通知器。
+  final _subtitleTools = PlayerSubtitleTools();
+  int get _subtitleDelayMs =>
+      _options.trackOffset(TrackOffsetKind.subtitle).milliseconds;
+
+  /// 弹幕、字幕内容弹层共用的实时播放位置。
   final ValueNotifier<Duration> _danmakuPositionNotifier =
       ValueNotifier<Duration>(Duration.zero);
 
@@ -1028,6 +1055,8 @@ class _PlayerPageState extends State<PlayerPage>
     }
     if (oldWidget.liveSession != widget.liveSession) {
       oldWidget.liveSession?.removeListener(_onPlaybackSessionChanged);
+      oldWidget.liveSession?.cancelPendingTimeshift();
+      _timeshiftDanmakuSource = null;
       widget.liveSession?.addListener(_onPlaybackSessionChanged);
       _sessionRevision = widget.liveSession?.playbackRevision ?? 0;
     }
@@ -1037,6 +1066,7 @@ class _PlayerPageState extends State<PlayerPage>
       widget.queue?.addListener(_onQueueChanged);
     }
     if (oldWidget.request == widget.request &&
+        oldWidget.liveSession == widget.liveSession &&
         !queueChanged &&
         oldWidget.queueItemKey == widget.queueItemKey) {
       return;
@@ -1232,6 +1262,24 @@ class _PlayerPageState extends State<PlayerPage>
       });
       return;
     }
+    final next = session.request;
+    final sameChannel =
+        _request.siteKey == next.siteKey && _request.vodId == next.vodId;
+    if (sameChannel &&
+        session.requestIsTimeshiftReplaying &&
+        _liveSourceUrl != null) {
+      _timeshiftDanmakuSource = DanmakuSource(url: _liveSourceUrl!);
+    } else if (!sameChannel || session.requestProgram != null) {
+      _timeshiftDanmakuSource = null;
+    }
+    _timeshiftDragWindow = null;
+    _timeshiftDragEpoch = null;
+    _timeshiftDragPlaying = null;
+    _timeshiftEofHandled = false;
+    final restorePlaying = session.requestIsTimeshift
+        ? _liveTimeshiftRestorePlaying(session)
+        : null;
+    _timeshiftEofIntent = null;
     _beginMediaTransition();
     _sessionRevision = session.playbackRevision;
     setState(() {
@@ -1244,7 +1292,11 @@ class _PlayerPageState extends State<PlayerPage>
     });
     final revision = _sessionRevision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && revision == _sessionRevision) unawaited(_load());
+      if (mounted &&
+          revision == _sessionRevision &&
+          session.isPlaybackCurrent(revision)) {
+        unawaited(_load(restorePlaying: restorePlaying));
+      }
     });
   }
 
@@ -1385,6 +1437,7 @@ class _PlayerPageState extends State<PlayerPage>
       _navigationOpenRevoked = true;
       _navigationPlayingDeadline?.cancel();
       _mediaGeneration++;
+      _subtitleTools.clear();
       unawaited(_controller.cancelPendingOpen());
     }
     setState(() {});
@@ -1554,6 +1607,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   void _onControllerChanged() {
     if (!mounted) return;
+    _observeLiveTimeshift();
     if (_controller.anime4kFailureRevision != _shownAnime4kFailureRevision) {
       _shownAnime4kFailureRevision = _controller.anime4kFailureRevision;
       final warning = _controller.anime4kFailureMessage;
@@ -1574,6 +1628,7 @@ class _PlayerPageState extends State<PlayerPage>
     }
     _reportNavigationPlaying();
     _settleDragSeekTarget();
+    _subtitleTools.update(_controller, _subtitleDelayMs);
     if (_danmakuPositionNotifier.value != _controller.position) {
       _danmakuPositionNotifier.value = _controller.position;
     }
@@ -1591,6 +1646,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 再排一个 `_onCompleted()`。于是「唤醒后点继续播放」这种纯重建动作
     // 也会立即跳下一集。
     _trackPositionSample();
+    if (_observeEditedHls()) return;
     _maybeFinishReposition();
     _settleSeekRecovery();
     _observePlaybackError();
@@ -1799,13 +1855,20 @@ class _PlayerPageState extends State<PlayerPage>
   /// 代价是每集一轮查询（进程内缓存按集去重，播放过程中不重发）。
   void _maybeStartSkipLookup() {
     if (_skipLookupStarted) return;
+    final durationMs = _controller.duration.inMilliseconds;
+    final opening = _pendingPreloadedOpening;
+    if (opening != null) {
+      if (!_progressReady || durationMs <= 0) return;
+      _pendingPreloadedOpening = null;
+      applyPreloadedOpeningHandoff(opening, durationMs);
+      if (_skipLookupStarted) return;
+    }
     if (!_options.skipRemoteEnabled) return;
     final tmdb = _request.tmdb;
     if (tmdb == null || !tmdb.hasIdentity) return;
     final providers = buildIntroSkipProviders(_options.skipSources);
     if (providers.isEmpty) return;
     _skipLookupStarted = true;
-    final durationMs = _controller.duration.inMilliseconds;
     unawaited(
       _loadRemoteSkipSegments(
         SkipQuery(
@@ -2606,8 +2669,10 @@ class _PlayerPageState extends State<PlayerPage>
     Object? refreshOwner,
     bool? restorePlaying,
     SeekRecovery? seekRecovery,
+    HlsAdBoundaryRecovery? hlsRecovery,
     Duration? preloadedStart,
     int? preloadedDurationMs,
+    EpisodePreloadOpeningHandoff? preloadedOpening,
     _EpisodePreloadKey? keepEpisodePreload,
     Future<void> Function()? retryWithoutPreload,
     bool keepEpisodeSwitchFrame = false,
@@ -2642,6 +2707,8 @@ class _PlayerPageState extends State<PlayerPage>
     // 若加载失败而不回滚，续播上下文（原集 + 原进度）就已丢失，
     // 用户看到的是「上一集失败 → 已经切到下一集」。
     final intent = _request;
+    _bindHlsRecovery(generation, hlsRecovery);
+    _pendingPreloadedOpening = preloadedOpening;
     _releaseProxySession = widget.state.captureProxySessionRelease(intent.url);
     final sessionRevision = _sessionRevision;
     // 轨道记忆的键里含线路与集，换集/换线路后必须重读，上一集的记忆绝不能带过来。
@@ -2670,6 +2737,14 @@ class _PlayerPageState extends State<PlayerPage>
     _watchNavigationPlaying();
     late PlayerLoadOutcome outcome;
     try {
+      if (intent.format != null || _timeshiftDemuxer != null) {
+        await _applyLiveTimeshiftFormat(controller, intent);
+      }
+      if (!mounted ||
+          generation != _mediaGeneration ||
+          !(widget.liveSession?.isPlaybackCurrent(sessionRevision) ?? true)) {
+        return;
+      }
       outcome = await controller.openWithRetry(
         intent.url,
         headers: intent.headers,
@@ -2677,19 +2752,25 @@ class _PlayerPageState extends State<PlayerPage>
         flag: intent.playbackFlag,
         episodeName: intent.episodeName,
         isCurrent: () =>
-            mounted && generation == _mediaGeneration && _navigationOpenCurrent,
+            mounted &&
+            generation == _mediaGeneration &&
+            _navigationOpenCurrent &&
+            (widget.liveSession?.isPlaybackCurrent(sessionRevision) ?? true),
         // 起播定位跟着 open 一起下发（见 [PlayerController.open] 的 startAt）：
         // 打开后再 seek 会新建第二条连接，服务端只允许 1 条活动流。
         startAt: _startPositionForOpen(intent.startPosition ?? preloadedStart),
         play: restorePlaying != false,
-        policy: retryWithoutPreload == null
+        policy: retryWithoutPreload == null && hlsRecovery == null
             ? policy
             : policy.copyWith(retryLimit: 0),
       );
     } finally {
       if (identical(controller, _controller)) _liveOpenInFlight = false;
     }
-    if (!mounted || generation != _mediaGeneration || !_navigationOpenCurrent) {
+    if (!mounted ||
+        generation != _mediaGeneration ||
+        !_navigationOpenCurrent ||
+        !(widget.liveSession?.isPlaybackCurrent(sessionRevision) ?? true)) {
       return;
     }
     if (_episodeSwitchFrame case final frame?) {
@@ -2843,6 +2924,7 @@ class _PlayerPageState extends State<PlayerPage>
       if (!mounted || generation != _mediaGeneration) return;
     }
     widget.liveSession?.confirmPlayback(sessionRevision);
+    _observeLiveTimeshift();
     // 进度恢复：仅对同一剧集且位置有效时执行（§10.3 播放恢复）。
     final start = _effectiveStartPosition();
     // 种子是**一次性交接**：无论重算成功与否，落定后都要清掉，否则下一次
@@ -2917,6 +2999,12 @@ class _PlayerPageState extends State<PlayerPage>
     // 续播 seek 完成之后才允许自动跳片头/片尾（design/01 §3.1）。
     _coreSwitchRestore = null;
     _progressReady = true;
+    if (hlsRecovery != null && identical(_hlsGuard, hlsRecovery)) {
+      hlsRecovery.fileLoaded(generation);
+      if (outcome.firstFrame != null) hlsRecovery.restarted(generation);
+    }
+    _observeEditedHls();
+    _maybeStartSkipLookup();
     _skipArmed = true;
     if (preloadedStart != null &&
         preloadedStart > Duration.zero &&
@@ -3335,13 +3423,13 @@ class _PlayerPageState extends State<PlayerPage>
       } else {
         if (cached != null) _resolvedSubtitleCandidates.remove(candidateKey);
         // ASSRT 是两跳 + 可能 ZIP，落成本地文件后播放器才认得。
-        final asset = await _subtitleService(
-          timeout: const Duration(seconds: 15),
-        ).resolve(
-          candidate,
-          query: _subtitleQuery(),
-          settings: widget.state.subtitleSettings,
-        );
+        final asset =
+            await _subtitleService(timeout: const Duration(seconds: 15))
+                .resolve(
+                  candidate,
+                  query: _subtitleQuery(),
+                  settings: widget.state.subtitleSettings,
+                );
         if (!mounted || generation != _mediaGeneration) return false;
         if (asset == null) {
           _showSubtitleError(
@@ -3431,6 +3519,11 @@ class _PlayerPageState extends State<PlayerPage>
     bool isCurrent() => mounted && generation == _mediaGeneration;
     await _teardownLiveSession('configure');
     if (!isCurrent()) return;
+    if (widget.liveSession?.requestIsTimeshiftReplaying ?? false) return;
+    if (_timeshiftDanmakuSource case final source?) {
+      await _connectLiveDanmaku(source);
+      return;
+    }
     final sources = _request.danmaku;
     // 一次装载只该装配一次：这条日志让「同一 generation 出现两次」当场可见
     // （实测同一集会连跑两遍站源弹幕请求，白等 2–4 秒还多一条失败警告）。
@@ -3673,6 +3766,10 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 连接直播弹幕（§13.1「直播弹幕」）。
   Future<void> _connectLiveDanmaku(DanmakuSource source) async {
+    if (widget.liveSession?.requestIsTimeshiftReplaying ?? false) {
+      _timeshiftDanmakuSource = source;
+      return;
+    }
     final generation = _mediaGeneration;
     bool isCurrent() => mounted && generation == _mediaGeneration;
     await _teardownLiveSession('replace');
@@ -4525,6 +4622,7 @@ class _PlayerPageState extends State<PlayerPage>
     _EpisodePreloadKey? keepEpisodePreload,
     bool keepEpisodeSwitchFrame = false,
   }) {
+    _clearHlsRecovery();
     final interruptedRefresh =
         _refreshOwner != null &&
         !identical(_refreshOwner, refreshOwner) &&
@@ -4637,6 +4735,7 @@ class _PlayerPageState extends State<PlayerPage>
     _recoveryTicker?.cancel();
     _recoveryTicker = null;
     final generation = ++_mediaGeneration;
+    _subtitleTools.clear();
     _seekRecovery = seekRecovery == null
         ? null
         : SeekRecovery(
@@ -4743,6 +4842,7 @@ class _PlayerPageState extends State<PlayerPage>
     _invalidatePreparedEpisodeFrame();
     _clearEpisodeSwitchFrame();
     _episodePreloadSeekCooldownUntil = null;
+    _clearHlsRecovery();
     _resetEpisodePreloads();
     widget.state.cancelSkipPrefetch();
     _releaseProxySession?.call();
@@ -4753,6 +4853,7 @@ class _PlayerPageState extends State<PlayerPage>
     // 正常的返回路径已由 PopScope 处理，这里是最后兜底（幂等）。
     unawaited(_restoreWindowedModeIfOwned());
     widget.liveSession?.removeListener(_onPlaybackSessionChanged);
+    widget.liveSession?.cancelPendingTimeshift();
     _navigationPlayingDeadline?.cancel();
     widget.navigationSession?.removeListener(_onNavigationMatchesChanged);
     widget.queue?.removeListener(_onQueueChanged);
@@ -4774,6 +4875,7 @@ class _PlayerPageState extends State<PlayerPage>
     _progressReady = false;
     _mediaGeneration++;
     _danmakuSelectionGeneration++;
+    _subtitleTools.dispose();
     _danmakuPositionNotifier.dispose();
     _danmakuOffsetNotifier.dispose();
     // 直播弹幕会话是网络资源，必须显式关闭（§20 资源释放）。
@@ -4857,6 +4959,8 @@ class _PlayerPageState extends State<PlayerPage>
   /// 「全屏的列表页」；而且 pop 之后页面没了，没有任何 UI 能提示失败。
   Future<void> _onPopInvokedWithResult(bool didPop, Object? result) async {
     if (didPop) {
+      widget.liveSession?.cancelPendingTimeshift();
+      _subtitleTools.clear();
       // pop 动画期间页面仍 mounted；未完成的刷新不能趁退场重新打开媒体。
       if (_refreshOwner != null) {
         _refreshOwner = null;
@@ -5191,6 +5295,12 @@ class _PlayerPageState extends State<PlayerPage>
           if (!isCurrent()) return;
         }
         final route = intent.lineRoutes[intent.flag];
+        final retained = widget.state.retainedCurrentEpisodePreloadIdentity;
+        if (retained != null && intent.url == widget.state.lastDecision?.url) {
+          retainCurrentEpisodeForIdentity(
+            retained.copyWith(targetOffsetMs: start?.inMilliseconds ?? 0),
+          );
+        }
         final decision = await _resolvePlayback(
           episodeTarget: intent.episodeTarget,
           flag: intent.playbackFlag,
@@ -5571,6 +5681,17 @@ class _PlayerPageState extends State<PlayerPage>
             _episodePreloadHints == _currentEpisodePreloadHints
         ? _episodePreloadLeases[key]
         : null;
+    if (prepared != null) {
+      final identity = state.episodePreloadIdentityFor(
+        prepared,
+        episodeTarget: episode.url,
+        flag: _playbackFlagFor(flag),
+        vodId: _request.vodId,
+      );
+      if (identity != null) {
+        retainEpisodePreloadForIdentity(preload: prepared, identity: identity);
+      }
+    }
     final followupKey = prepared == null ? null : _nextPreloadKey(episodeIndex);
     final followup = _episodePreloadLeases[followupKey];
     final handoff = prepared == null
@@ -5733,6 +5854,7 @@ class _PlayerPageState extends State<PlayerPage>
             ? null
             : Duration(milliseconds: handoff.startMs),
         preloadedDurationMs: handoff?.durationMs,
+        preloadedOpening: handoff?.opening,
         keepEpisodePreload: keep,
         keepEpisodeSwitchFrame: _episodeSwitchFrame != null,
         retryWithoutPreload: handoff == null
@@ -6032,7 +6154,7 @@ class _PlayerPageState extends State<PlayerPage>
   Widget build(BuildContext context) {
     final audioInputGeneration = _mediaGeneration;
     final shortcuts = buildPlayerShortcuts(
-      togglePlay: _controller.playOrPause,
+      togglePlay: _togglePlayerPlayback,
       seekBackward: () => _controller.seekBy(const Duration(seconds: -10)),
       seekForward: () => _controller.seekBy(const Duration(seconds: 10)),
       previousKeyframe: _navigationAvailable
@@ -6229,6 +6351,12 @@ class _PlayerPageState extends State<PlayerPage>
                                 seeking: _controller.isSeeking,
                                 liveItems: _liveItems,
                               ),
+                            ),
+                            Positioned(
+                              left: 32,
+                              right: 32,
+                              top: 86,
+                              child: _subtitleTools.caption(),
                             ),
                             if (_audioAi != null)
                               Positioned(
@@ -7134,6 +7262,9 @@ class _PlayerPageState extends State<PlayerPage>
   /// 轨道上。行高仍由滑杆决定，没有新增一层——进度行的 32 是浮层几何断言
   /// 的一部分（`phase8_overlay_layout_test.dart`）。
   Widget _buildProgressRow(TextStyle timeStyle) {
+    if (widget.liveSession?.hasTimeshift ?? false) {
+      return _buildLiveTimeshiftRow(timeStyle);
+    }
     final duration = _controller.duration;
     return Row(
       children: [
@@ -7270,7 +7401,7 @@ class _PlayerPageState extends State<PlayerPage>
           ),
           'play' => IconButton(
             tooltip: _controller.isPlaying ? '暂停（空格）' : '播放（空格）',
-            onPressed: _controller.playOrPause,
+            onPressed: _togglePlayerPlayback,
             icon: Icon(_controller.isPlaying ? Icons.pause : Icons.play_arrow),
           ),
           'next' => IconButton(
@@ -7962,6 +8093,7 @@ class _PlayerPageState extends State<PlayerPage>
     _gesturePlayingSubscription = _controller.player.stream.playing.listen((
       playing,
     ) {
+      _timeshiftEofIntent?.playing = playing;
       _clearGesturePlaybackIntent();
       if (_skippedProgress == null && !_sleepStoppedAtCompletion) return;
       if (!playing) {
@@ -7979,6 +8111,7 @@ class _PlayerPageState extends State<PlayerPage>
   /// 失败只记日志：流未就绪/已断开时点一下画面不该让整页抛异常
   /// （`play()` 在没有原生实现的环境里会抛 `MissingPluginException`）。
   Future<void> _applyPlayerGesturePlayback(bool playing) async {
+    _timeshiftEofIntent?.playing = playing;
     _gesturePlaybackIntent = playing;
     _gesturePlaybackTimer?.cancel();
     _gesturePlaybackTimer = Timer(

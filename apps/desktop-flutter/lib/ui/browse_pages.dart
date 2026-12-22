@@ -18,6 +18,7 @@ import '../services/navigation_playback_session.dart';
 import '../core/episode_manual_match.dart';
 import '../core/episode_range.dart';
 import '../core/episode_aggregation.dart';
+import '../core/explicit_episode.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
 import 'shell_navigation.dart';
@@ -224,7 +225,8 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
     // 首页有推荐内容才保留「默认推荐」标签（否则它只是个空态入口）。
     final hasHomeList = home?.list.isNotEmpty ?? false;
     final selected = state.selectedTypeId;
-    final loading = state.contentPhase == LoadPhase.loading;
+    final loading =
+        state.contentPhase == LoadPhase.loading || state.refreshingHome;
     // 当前分类可用的筛选维度。空 = 这个分类没有筛选，入口按钮**不渲染**。
     final filters = _VodGrid.filtersFor(state, selected);
     // 切到没有筛选维度的分类时按钮会消失，面板必须跟着收——否则用户再也收不起它。
@@ -304,9 +306,15 @@ class _BrowseTabBarState extends State<_BrowseTabBar> {
                   tooltip: selected == null ? '刷新首页' : '刷新当前分类',
                   onPressed: loading
                       ? null
-                      : () => selected == null
-                            ? state.loadHome(widget.site)
-                            : state.loadCategory(selected),
+                      : () {
+                          if (selected != null) {
+                            state.loadCategory(selected);
+                          } else if (home == null) {
+                            state.loadHome(widget.site);
+                          } else {
+                            state.refreshHomeSilent(widget.site);
+                          }
+                        },
                   icon: const Icon(Icons.refresh, size: 18),
                 ),
               ],
@@ -840,6 +848,102 @@ class _FilterRow extends StatelessWidget {
   }
 }
 
+/// Modal variant of the category selector shared with folder browsing.
+Future<Map<String, String>?> showFolderFilterSelector(
+  BuildContext context, {
+  required List<VodFilterGroup> groups,
+  required Map<String, String> initialFilters,
+}) => showModalBottomSheet<Map<String, String>>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (context) =>
+      _FolderFilterSelector(groups: groups, initialFilters: initialFilters),
+);
+
+class _FolderFilterSelector extends StatefulWidget {
+  const _FolderFilterSelector({
+    required this.groups,
+    required this.initialFilters,
+  });
+
+  final List<VodFilterGroup> groups;
+  final Map<String, String> initialFilters;
+
+  @override
+  State<_FolderFilterSelector> createState() => _FolderFilterSelectorState();
+}
+
+class _FolderFilterSelectorState extends State<_FolderFilterSelector> {
+  late Map<String, String> _filters = Map.of(widget.initialFilters);
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpace.lg,
+        AppSpace.sm,
+        AppSpace.lg,
+        AppSpace.lg,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('目录筛选', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: AppSpace.md),
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  for (final group in widget.groups)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpace.sm),
+                      child: _FilterRow(
+                        group: group,
+                        labelWidth: 72,
+                        selectedValue: _filters[group.key] ?? '',
+                        enabled: true,
+                        onSelect: (value) => setState(() {
+                          final next = Map<String, String>.of(_filters);
+                          if (value.isEmpty) {
+                            next.remove(group.key);
+                          } else {
+                            next[group.key] = value;
+                          }
+                          _filters = next;
+                        }),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              TextButton(
+                onPressed: () => setState(() => _filters = {}),
+                child: const Text('重置筛选'),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: AppSpace.sm),
+              FilledButton(
+                key: const ValueKey('folder-filter-apply'),
+                onPressed: () => Navigator.of(context).pop(_filters),
+                child: const Text('应用'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// 单个筛选项 chip：选中为主色淡底 + 主色文字，未选中为弱化纯文字。
 ///
 /// 选中用 `primary` 的**透明度淡化**而不是 `primaryContainer`：后者在深色主题下
@@ -1101,7 +1205,8 @@ class _VodGridState extends State<_VodGrid> {
     // 直接显示"没有内容"会把正常站点误报成空站（实测 126 站点里 40 个如此），
     // 因此按“有无分类”区分两种空态文案。
     final hasClasses = result?.classes.isNotEmpty ?? false;
-    final loading = state.contentPhase == LoadPhase.loading;
+    final loading =
+        state.contentPhase == LoadPhase.loading || state.refreshingHome;
     // 分页页脚只在分类上下文里出现：首页结果没有分页语义。
     final paged = state.selectedTypeId != null && vods.isNotEmpty;
 
@@ -1811,6 +1916,11 @@ class _DetailPageState extends State<DetailPage> {
   /// 值**变成另一个错误**时推一条，因此同一个错误不会重复弹。比较用 [identical]，
   /// 所以「清掉后再来一个新错误」会重新推——按「非空与否」比较就做不到这一点。
   AppError? _shownDetailError;
+  String? _resolvedExplicitPlayId;
+  ExplicitEpisodeMatch? _explicitEpisode;
+  bool _explicitEpisodePending = false;
+  String? _explicitEpisodeError;
+  bool _explicitHistoryMatches = false;
 
   /// 当前由详情错误推出去的那条通知的 id（没有则为 null）。
   int? _detailErrorToastId;
@@ -4503,6 +4613,26 @@ class _DetailPageState extends State<DetailPage> {
   /// 只有一条（或没有）可续播记录时走改造前的路径——按钮上的「继续播放 ·
   /// 第N集」点下去就是播那一集，不该因为「同时存在过别的历史」多一次点击。
   Future<void> _playFromHero(Vod vod, List<VodPlayLine> lines) async {
+    final explicitPlayId = _resolvedExplicitPlayId;
+    if (explicitPlayId != null && _explicitEpisodePending) {
+      final target = _explicitEpisode;
+      if (target == null) {
+        showToast(
+          _explicitEpisodeError ?? '指定的剧集不存在：$explicitPlayId',
+          kind: ToastKind.error,
+        );
+        return;
+      }
+      await _play(
+        vod,
+        target.line,
+        target.episodeIndex,
+        versionConfirmed: true,
+        historyChoiceMade: true,
+        resetProgress: !_explicitHistoryMatches,
+      );
+      return;
+    }
     final navigation = widget.navigationTarget;
     final site = _pageSite;
     if (navigation != null &&
@@ -4591,6 +4721,11 @@ class _DetailPageState extends State<DetailPage> {
   ) {
     if (widget.state.detailLinesLoading) {
       const label = '播放已加载剧集';
+      return (label: label, tooltip: label);
+    }
+    final explicit = _explicitEpisodePending ? _explicitEpisode : null;
+    if (explicit != null) {
+      final label = '播放 · ${explicit.episode.name}';
       return (label: label, tooltip: label);
     }
     final resolution = _resolveDetailHistory(widget.vod, lines);
@@ -4924,8 +5059,13 @@ class _DetailPageState extends State<DetailPage> {
     // 按集再问一次；用 `resumeSeedOverride != null` 推断会把「选了本站」漏掉
     // （本站选项的种子恒为 null）。
     bool historyChoiceMade = false,
+    bool resetProgress = false,
     bool Function()? isCurrent,
   }) async {
+    if (_explicitEpisodeError != null) {
+      showToast(_explicitEpisodeError!, kind: ToastKind.error);
+      return;
+    }
     if (!(isCurrent?.call() ?? true) ||
         episodeIndex < 0 ||
         episodeIndex >= line.episodes.length) {
@@ -4953,6 +5093,16 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
     final selectionEpoch = _episodeSelectionEpoch;
+    var launchedExplicitEpisode = false;
+    if (_explicitEpisodePending) {
+      final explicit = _explicitEpisode;
+      if (explicit != null &&
+          line.flag == explicit.line.flag &&
+          line.episodes[episodeIndex].url == explicit.episode.url) {
+        resetProgress = resetProgress || !_explicitHistoryMatches;
+        launchedExplicitEpisode = true;
+      }
+    }
     final partialAtStart = widget.state.detailLinesLoading;
     final state = widget.state;
     final detailAtStart = state.detailLoadTrace;
@@ -5019,14 +5169,16 @@ class _DetailPageState extends State<DetailPage> {
       //
       // 跨源（`resumeSeed` 非空）时上面这条查询必然落空：它按当前站点的
       // `siteKey` 查本机历史。此时改用原记录的进度做迁移，见 [_resumeStartFor]。
-      final resume = _resumeStartFor(
-        vod,
-        _linesOf(vod),
-        line,
-        episodeIndex,
-        seedOverride: resumeSeedOverride,
-        allowSeed: !partialAtStart,
-      );
+      final resume = resetProgress
+          ? null
+          : _resumeStartFor(
+              vod,
+              _linesOf(vod),
+              line,
+              episodeIndex,
+              seedOverride: resumeSeedOverride,
+              allowSeed: !partialAtStart,
+            );
       // TMDB 季度身份（`04` §8.1）：已确证季度时透传；未确证时只传 URL/集名。
       // 归属门：不属于本页影片的 TMDB 数据不得带进播放器身份（会把进度写到错的季集上）。
       final tmdb = _ownedTmdb;
@@ -5053,6 +5205,7 @@ class _DetailPageState extends State<DetailPage> {
       feedback.dismiss();
       // 播放期间进度写库只失效缓存、不重建（见 [_playerRouteOpen]）。
       _playerRouteOpen = true;
+      if (launchedExplicitEpisode) _explicitEpisodePending = false;
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => PlayerPage(
@@ -5107,7 +5260,7 @@ class _DetailPageState extends State<DetailPage> {
               tmdb: identity.hasIdentity ? identity : null,
               // 种子随请求一起下去，由播放器拿到目标集真实时长后重算比例
               // （见 `_resumeStartFor` 注释与 `PlaybackRequest.resumeSeed`）。
-              resumeSeed: partialAtStart
+              resumeSeed: resetProgress || partialAtStart
                   ? null
                   : _resumeSeedFor(line, episodeIndex, resumeSeedOverride),
               // 播放源归属：原来源播放时进度要写回那条记录自己的源。
@@ -5675,6 +5828,63 @@ class _DetailPageState extends State<DetailPage> {
     final lines = _playableLines(vod);
     _smallNotificationLines =
         lines.length <= 4 && lines.every((line) => line.episodes.length <= 32);
+    final explicitPlayId =
+        asNonEmptyString(widget.vod.vodPlayId) ??
+        asNonEmptyString(vod.vodPlayId);
+    if (belongs &&
+        !state.detailLinesLoading &&
+        explicitPlayId != null &&
+        _resolvedExplicitPlayId != explicitPlayId) {
+      _resolvedExplicitPlayId = explicitPlayId;
+      _explicitEpisodeError = null;
+      _explicitEpisode = null;
+      _explicitEpisodePending = false;
+      _explicitHistoryMatches = false;
+      if (lines.isEmpty) {
+        _explicitEpisodeError = '指定的剧集不存在：$explicitPlayId（详情没有可播放线路）';
+      } else {
+        final resolved = resolveExplicitEpisode(
+          lines,
+          explicitPlayId,
+          preferredFlag: _history?.flag,
+        );
+        if (resolved == null) {
+          _explicitEpisodeError = '指定的剧集不存在：$explicitPlayId';
+        } else {
+          _explicitEpisode = resolved;
+          _explicitEpisodePending = true;
+          _selectedLineFlag = resolved.line.flag;
+          final history = _history;
+          _explicitHistoryMatches =
+              history != null &&
+              matchesExplicitHistoryEpisode(
+                historyEpisodeUrl: history.episodeId,
+                historyEpisodeName: history.episodeName,
+                episodeUrl: resolved.episode.url,
+                episodeName: resolved.episode.name,
+                matchById: true,
+              );
+        }
+      }
+    }
+    if (!belongs &&
+        !state.detailLinesLoading &&
+        state.detailPhase == LoadPhase.ready &&
+        explicitPlayId != null &&
+        _resolvedExplicitPlayId != explicitPlayId) {
+      _resolvedExplicitPlayId = explicitPlayId;
+      _explicitEpisode = null;
+      _explicitEpisodePending = false;
+      _explicitHistoryMatches = false;
+      _explicitEpisodeError = '指定的剧集不存在：$explicitPlayId（详情没有可播放内容）';
+    }
+    if (_explicitEpisodeError != null) {
+      _markFirstDetailFrame(state.detailPhase, lines.length);
+      return EmptyState(
+        icon: Icons.error_outline,
+        title: _explicitEpisodeError!,
+      );
+    }
     _notificationLines = _smallNotificationLines ? lines : const [];
     final notificationInputs = _sourceOnlyInputs(vod);
     _sourceOnlyNotificationInputs = notificationInputs == null

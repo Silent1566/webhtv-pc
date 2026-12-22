@@ -119,7 +119,6 @@ class PlaybackHistory {
     tmdbId: (row['tmdb_id'] as int?) ?? 0,
     mediaType: (row['media_type'] as String?) ?? '',
   );
-
 }
 
 /// 收藏条目（§15.2）。
@@ -132,6 +131,7 @@ class FavoriteEntry {
     required this.title,
     this.subtitle,
     this.vodPic = '',
+    this.sourceDigest = '',
     required this.updatedAt,
   });
 
@@ -143,6 +143,9 @@ class FavoriteEntry {
   final String targetId;
   final String title;
   final String? subtitle;
+
+  /// 不可逆的播放源标识；无来源的旧收藏或其他协议写入的记录保持空值。
+  final String sourceDigest;
 
   /// 海报地址（v9 起）。旧收藏与安卓同步来的收藏为空串——同步协议里没有海报，
   /// 卡片据此显示占位图。
@@ -156,6 +159,7 @@ class FavoriteEntry {
     targetId: row['target_id'] as String,
     title: row['title'] as String,
     subtitle: row['subtitle'] as String?,
+    sourceDigest: (row['source_digest'] as String?) ?? '',
     vodPic: (row['vod_pic'] as String?) ?? '',
     updatedAt: row['updated_at'] as int,
   );
@@ -381,6 +385,19 @@ class AppDatabase {
 
   final Database _db;
 
+  /// 必须订阅同步流：异步事件到达时，远端 apply 的作用域可能已退出。
+  /// 不暴露行数据，订阅者只能安排延迟任务，不能在 SQLite 回调中重入。
+  Stream<void> get portableUpdates => _db.updatesSync
+      .where(
+        (change) => const {
+          'history',
+          'history_deletions',
+          'favorites',
+          'configs',
+        }.contains(change.tableName),
+      )
+      .map<void>((_) {});
+
   /// 当前 schema 版本。
   ///
   /// - `1` → `2`：Phase 4 新增四张 TMDB 表（`docs/phase4/design/03` §6.1）；
@@ -415,11 +432,13 @@ class AppDatabase {
   /// - 14 → 15：配置最近成功使用时间（`configs.last_used_at`），独立于内容更新。
   /// - 15 → 16：配置备用地址（`configs.backup_urls`，JSON 字符串数组）。**纯加法式**：
   ///   旧行默认 `'[]'`，主地址仍由 `origin` 持有。
+  /// - 16 → 17：收藏来源摘要（仅用于 Mesh 对应，旧记录不猜来源）。
+  /// - 17 → 18：按源记录明确清空历史的时间，不从旧单集墓碑推断。
   ///
   /// 除 v7 的两张表之外，升级都是**加法式**（`CREATE TABLE IF NOT EXISTS` 或
   /// `ALTER TABLE ADD COLUMN`）：旧库打开后自动获得新表/新列且不丢数据，
   /// 无需分支式升级逻辑。
-  static const int schemaVersion = 16;
+  static const int schemaVersion = 18;
 
   /// 打开数据库；失败返回错误原因而不是抛出，保证启动不被阻塞（§16.3）。
   static StoreOpenResult open(String path) {
@@ -515,6 +534,7 @@ class AppDatabase {
         title TEXT NOT NULL,
         subtitle TEXT,
         vod_pic TEXT NOT NULL DEFAULT '',
+        source_digest TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL,
         UNIQUE(kind, site_key, target_id)
       );
@@ -638,6 +658,12 @@ class AppDatabase {
   ///
   /// 同样是加法式迁移，不需要分支升级逻辑。
   void _migrateSync() {
+    _db.execute('''
+      CREATE TABLE IF NOT EXISTS history_source_clears (
+        source_key TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
+      );
+    ''');
     _db.execute('''
       CREATE TABLE IF NOT EXISTS history_deletions (
         source_key TEXT NOT NULL DEFAULT '',
@@ -1169,15 +1195,19 @@ class AppDatabase {
     _db.execute('ALTER TABLE history ADD COLUMN $name $declaration;');
   }
 
-  /// 收藏海报列（v9）。
+  /// 收藏海报（v9）和来源摘要（v17）。
   ///
   /// 卡片要把收藏渲染成和最近观看同一套海报格，而 v8 及以前的收藏只有
   /// 片名与备注。加法式补列：旧行取默认空串，由 UI 决定占位表现。
   void _migrateFavorites() {
-    if (_columnsOf('favorites').contains('vod_pic')) return;
-    _db.execute(
-      "ALTER TABLE favorites ADD COLUMN vod_pic TEXT NOT NULL DEFAULT '';",
-    );
+    final columns = _columnsOf('favorites');
+    for (final name in ['vod_pic', 'source_digest']) {
+      if (!columns.contains(name)) {
+        _db.execute(
+          "ALTER TABLE favorites ADD COLUMN $name TEXT NOT NULL DEFAULT '';",
+        );
+      }
+    }
   }
   // -------------------------------------------------------------------------
   // 追番（Phase 9 P2-1）
@@ -2415,11 +2445,37 @@ class AppDatabase {
       'FROM history WHERE $where;',
       parameters,
     );
-    for (final row in rows) {
-      _rememberDeletionOfRow(row);
-    }
-    _db.execute('DELETE FROM history WHERE $where;', parameters);
+    if (rows.isEmpty) return;
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    runInTransaction(() {
+      final clearedSources = <String>{};
+      for (final row in rows) {
+        _rememberDeletionOfRow(row, deletedAt: deletedAt);
+        final source = row['source_key'] as String;
+        if (source.isNotEmpty && !source.startsWith('webdav|')) {
+          clearedSources.add(source);
+        }
+      }
+      for (final source in clearedSources) {
+        _db.execute(
+          '''
+          INSERT INTO history_source_clears(source_key, deleted_at) VALUES(?, ?)
+          ON CONFLICT(source_key) DO UPDATE SET deleted_at=MAX(deleted_at, excluded.deleted_at);
+        ''',
+          [source, deletedAt],
+        );
+      }
+      _db.execute('DELETE FROM history WHERE $where;', parameters);
+    });
   }
+
+  /// 只记录用户清空整个来源的意图。单集删除与季度清理不得升级为全源删除。
+  Map<String, int> portableHistoryClearTimes() => {
+    for (final row in _db.select(
+      'SELECT source_key, deleted_at FROM history_source_clears;',
+    ))
+      row['source_key'] as String: row['deleted_at'] as int,
+  };
 
   // -------------------------------------------------------------------------
   // Phase 5 · 同步合并与删除标记（`docs/phase5/design/02` §4.4 / §4.5）
@@ -2600,13 +2656,15 @@ class AppDatabase {
     required String title,
     String? subtitle,
     String vodPic = '',
+    String sourceDigest = '',
     int? updatedAt,
   }) {
     _db.execute(
-      'INSERT INTO favorites(kind, site_key, target_id, title, subtitle, vod_pic, updated_at) '
-      'VALUES(?,?,?,?,?,?,?) '
+      'INSERT INTO favorites(kind, site_key, target_id, title, subtitle, vod_pic, source_digest, updated_at) '
+      'VALUES(?,?,?,?,?,?,?,?) '
       'ON CONFLICT(kind, site_key, target_id) DO UPDATE SET '
       'title=excluded.title, subtitle=excluded.subtitle, '
+      'source_digest=excluded.source_digest, '
       // 空海报不覆盖已有海报：安卓同步（`type=keep`）不带海报，直接 SET
       // 会把本地刚存下的海报清空。
       "vod_pic=CASE WHEN excluded.vod_pic<>'' THEN excluded.vod_pic "
@@ -2619,6 +2677,7 @@ class AppDatabase {
         title,
         subtitle,
         vodPic,
+        sourceDigest,
         // 本地收藏用 `now()`；同步写入必须用远端 `createTime`
         // （同 `upsertHistory` 的理由，`docs/phase5/design/02` §3.4）。
         updatedAt ?? DateTime.now().millisecondsSinceEpoch,

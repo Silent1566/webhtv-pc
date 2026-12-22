@@ -5,8 +5,8 @@
 #
 # 设计原则：
 #   - **第三方依赖已入库、构建仍不需要联网**：dex 转译需要 dex2jar 2.4.28 闭包（13 个 jar）
-#     与 5 个站源常用库（gson / org.json / okhttp / okio / sqlite-jdbc），合计约 14.8 MiB、全部 Apache-2.0
-#     或 Public Domain（明细见 lib/THIRD-PARTY-NOTICES.md）。这些 jar 随仓库入库，构建只用
+#     与 6 个站源常用库（gson / org.json / okhttp / okio / sqlite-jdbc / Chicory WASM），合计约 15.1 MiB，
+#     许可包括 Apache-2.0 / MIT / Public Domain（明细见 lib/THIRD-PARTY-NOTICES.md）。这些 jar 随仓库入库，构建只用
 #     JDK 自带的 javac/jar，不下载 Gradle/Maven 依赖（§20.5「不依赖开发机上的 PATH、HOME
 #     或预装 libmpv」）；
 #   - 编译中间产物落在 .build/（已 gitignore），构建后自动清理，只留 host.jar；
@@ -22,7 +22,7 @@
 param(
     [switch]$Clean,
     [int]$Release = 17,
-    # 首次播种 lib/ 时从哪里取 jar：该目录下应有 13 个 dex2jar/asm jar 与 lib/ 子目录（4 个三方 jar）。
+    # 首次播种 lib/ 时从哪里取 jar：该目录下应有 13 个 dex2jar/asm jar 与 lib/ 子目录（6 个三方 jar）。
     # lib/ 齐全时本参数不生效。
     [string]$DepsSource = ''
 )
@@ -69,6 +69,7 @@ $Dependencies = [ordered]@{
     'dex-translator.jar'= 122028
     'dex-writer.jar'    = 103930
     # 第三方库
+    'chicory-runtime-android.jar' = 361606
     'gson-2.11.0.jar'   = 298435
     'json-20240303.jar' = 78332
     'okhttp-3.14.9.jar' = 430488
@@ -183,6 +184,11 @@ foreach ($name in $Dependencies.Keys) {
 $noticeFile = Join-Path $LibDir 'THIRD-PARTY-NOTICES.md'
 if (-not (Test-Path $noticeFile)) { throw 'lib/THIRD-PARTY-NOTICES.md 缺失（许可登记必须随包分发）' }
 $noticeText = Get-Content -Path $noticeFile -Raw -Encoding utf8
+$chicoryPath = Join-Path $LibDir 'chicory-runtime-android.jar'
+$chicoryHash = (Get-FileHash -Algorithm SHA256 -Path $chicoryPath).Hash.ToLowerInvariant()
+if ($chicoryHash -ne '48d61c7a0a7830eddbf20f3cd5fd14862b030260d7f4814a450b5afdbd143d90') {
+    throw "lib/chicory-runtime-android.jar SHA-256 不符：$chicoryHash"
+}
 $unlisted = @($Dependencies.Keys | Where-Object { $noticeText -notmatch [regex]::Escape($_) })
 if ($unlisted.Count -gt 0) {
     throw "lib/THIRD-PARTY-NOTICES.md 未登记：$($unlisted -join ', ')"
@@ -288,6 +294,7 @@ try {
         'android/content/DialogInterface$OnCancelListener.class',
         'android/content/DialogInterface$OnDismissListener.class',
         'com/github/catvod/crawler/Spider.class',
+        'com/github/catvod/wasm/WasmRuntime.class',
         'com/github/catvod/Proxy.class',
         'webhtv/spider/SpiderProxyHttpServer.class',
         # 加固壳入口（壳 jar 当 index.jar + 同目录 payload.jar）靠这个类盖住壳里的
@@ -309,6 +316,12 @@ try {
     foreach ($shim in $shimClasses) {
         if ($null -eq $archive.GetEntry($shim)) { throw "host.jar 缺少垫片类 $shim" }
     }
+    $chicory = [System.IO.Compression.ZipFile]::OpenRead((Join-Path $LibDir 'chicory-runtime-android.jar'))
+    try {
+        if ($null -eq $chicory.GetEntry('com/dylibso/chicory/runtime/Instance.class')) {
+            throw 'lib/chicory-runtime-android.jar 缺少 com.dylibso.chicory.runtime.Instance'
+        }
+    } finally { $chicory.Dispose() }
 } finally {
     $archive.Dispose()
 }

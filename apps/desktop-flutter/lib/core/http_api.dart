@@ -20,6 +20,7 @@ import 'package:xml/xml.dart';
 import '../services/spider_process.dart';
 import 'app_error.dart';
 import 'danmaku.dart';
+import 'image_headers.dart';
 import 'protocol.dart';
 import 'request_cancellation.dart';
 
@@ -46,6 +47,7 @@ class HttpApiCall {
     this.formBody,
     required this.headers,
     this.action,
+    this.siteType,
   });
 
   final String method;
@@ -55,6 +57,7 @@ class HttpApiCall {
   final Map<String, String>? formBody;
   final Map<String, String> headers;
   final String? action;
+  final int? siteType;
 
   String get summary =>
       '$method ${redactUrl(uri.toString())} '
@@ -244,6 +247,7 @@ class HttpApiRequestBuilder {
       formBody: form.isEmpty ? null : form,
       headers: headers,
       action: action.name,
+      siteType: site.type,
     );
   }
 
@@ -317,6 +321,7 @@ class HttpApiRequestBuilder {
       uri: uriWithoutUserInfo(uri),
       headers: _headersFor(endpoint),
       action: 'play',
+      siteType: site.type,
     );
   }
 
@@ -377,6 +382,7 @@ class HttpApiRequestBuilder {
       formBody: form.isEmpty ? null : form,
       headers: headers,
       action: 'play',
+      siteType: site.type,
     );
   }
 }
@@ -394,7 +400,37 @@ abstract final class HttpApiResponseParser {
     String body, {
     required String siteKey,
     VodIdentityHint? identity,
+    Uri? responseUri,
   }) {
+    SiteResult resolvePictures(SiteResult result) {
+      if (responseUri == null || result.list.isEmpty) return result;
+      return result.copyWith(
+        list: [
+          for (final vod in result.list)
+            if (vod.vodPic == null)
+              vod
+            else
+              Vod(
+                vodId: vod.vodId,
+                vodName: vod.vodName,
+                vodPic: resolveVodPic(vod.vodPic!, responseUri),
+                vodRemarks: vod.vodRemarks,
+                vodContent: vod.vodContent,
+                vodArea: vod.vodArea,
+                vodYear: vod.vodYear,
+                vodDirector: vod.vodDirector,
+                vodActor: vod.vodActor,
+                vodPlayFrom: vod.vodPlayFrom,
+                vodPlayUrl: vod.vodPlayUrl,
+                vodPlayId: vod.vodPlayId,
+                vodTag: vod.vodTag,
+                verifiedHistoryIdentity: vod.verifiedHistoryIdentity,
+                extra: vod.extra,
+              ),
+        ],
+      );
+    }
+
     final text = body.trimLeft();
     if (text.isEmpty) {
       throw AppError(AppErrorKind.siteParse, '站点响应为空', detail: siteKey);
@@ -408,20 +444,26 @@ abstract final class HttpApiResponseParser {
     }
 
     if (text.startsWith('{')) {
-      return _parseJsonObject(
-        _decodeJson(text, siteKey),
-        siteKey: siteKey,
-        identity: identity,
+      return resolvePictures(
+        _parseJsonObject(
+          _decodeJson(text, siteKey),
+          siteKey: siteKey,
+          identity: identity,
+        ),
       );
     }
     if (text.startsWith('[')) {
       final decoded = _decodeJson(text, siteKey);
-      return SiteResult(
-        list: _parseVodList(decoded, siteKey: siteKey, identity: identity),
+      return resolvePictures(
+        SiteResult(
+          list: _parseVodList(decoded, siteKey: siteKey, identity: identity),
+        ),
       );
     }
     if (text.startsWith('<')) {
-      return _parseXml(text, siteKey: siteKey, identity: identity);
+      return resolvePictures(
+        _parseXml(text, siteKey: siteKey, identity: identity),
+      );
     }
     // 播放入口可能直接返回纯文本 URL。
     if (_looksLikeBareUrl(text)) {
@@ -850,6 +892,7 @@ class HttpApiClient {
       );
     }
     final http.Response response;
+    Uri? responseUri;
     final abort = Completer<void>();
     var finished = false;
     cancellation?.whenCancelled.then((_) {
@@ -863,7 +906,12 @@ class HttpApiClient {
       )..headers.addAll(call.headers);
       if (call.formBody != null) request.bodyFields = call.formBody!;
       cancellation?.throwIfCancelled();
-      final operation = _client.send(request).then(http.Response.fromStream);
+      final operation = _client.send(request).then((streamed) {
+        responseUri = streamed is http.BaseResponseWithUrl
+            ? (streamed as http.BaseResponseWithUrl).url
+            : streamed.request?.url ?? call.uri;
+        return http.Response.fromStream(streamed);
+      });
       response = await (cancellation?.bind(operation) ?? operation).timeout(
         timeout,
         onTimeout: () {
@@ -950,6 +998,11 @@ class HttpApiClient {
         body,
         siteKey: siteKey,
         identity: identity,
+        responseUri:
+            call.siteType == SiteType.xmlApi ||
+                call.siteType == SiteType.jsonApi
+            ? responseUri ?? call.uri
+            : null,
       );
     } on AppError catch (error, stackTrace) {
       // 解析层只认 siteKey；不补上下文的话，「站源请求失败」无法区分是

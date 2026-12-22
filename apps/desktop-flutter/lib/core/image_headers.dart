@@ -10,7 +10,72 @@
 /// 只是把结果交给 `Image.network(headers:)`。
 library;
 
+import 'dart:convert';
+
 import 'protocol.dart';
+
+/// Image URL plus inline per-image request headers.
+class ParsedImageUrl {
+  const ParsedImageUrl(this.url, this.headers);
+  final String url;
+  final Map<String, String> headers;
+}
+
+final RegExp _imageDirective = RegExp(
+  r'@(?:Headers|Cookie|Referer|User-Agent)=',
+);
+final RegExp _uriScheme = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*:');
+
+/// Splits inline image directives from the URL that NetworkImage must request.
+ParsedImageUrl parseImageUrl(String raw) {
+  final value = raw.trim();
+  final marker = _imageDirective.firstMatch(value)?.start ?? value.length;
+  final url = value.substring(0, marker);
+  final headers = <String, String>{};
+  if (marker == value.length) return ParsedImageUrl(url, headers);
+  String? valueAfter(String directive) {
+    final start = value.indexOf(directive);
+    if (start < 0) return null;
+    final from = start + directive.length;
+    final end = value.indexOf('@', from);
+    return value.substring(from, end < 0 ? value.length : end);
+  }
+
+  final encodedHeaders = valueAfter('@Headers=');
+  if (encodedHeaders != null) {
+    try {
+      final decoded = jsonDecode(encodedHeaders);
+      if (decoded is Map) {
+        for (final entry in decoded.entries) {
+          final headerValue = asString(entry.value);
+          if (headerValue != null) headers[entry.key.toString()] = headerValue;
+        }
+      }
+    } on FormatException {
+      // A malformed directive is discarded rather than sent as part of the URL.
+    }
+  }
+  for (final (directive, header) in const [
+    ('@Cookie=', 'Cookie'),
+    ('@Referer=', 'Referer'),
+    ('@User-Agent=', 'User-Agent'),
+  ]) {
+    final parsed = valueAfter(directive);
+    if (parsed != null) headers[header] = parsed;
+  }
+  return ParsedImageUrl(url, headers);
+}
+
+/// Resolves a relative station cover against the final response URI.
+///
+/// Inline image directives are excluded from URI resolution and kept verbatim.
+String resolveVodPic(String pic, Uri base) {
+  if (pic.isEmpty || _uriScheme.hasMatch(pic)) return pic;
+  final marker = _imageDirective.firstMatch(pic)?.start ?? pic.length;
+  if (marker == 0) return pic;
+  final resolved = base.resolve(pic.substring(0, marker));
+  return '${resolved.toString()}${pic.substring(marker)}';
+}
 
 /// 图片请求使用的 `User-Agent`（**仅供展示/对照**；真正生效的替换发生在
 /// `HttpOverrides` 里，见 `image_user_agent.dart`）。

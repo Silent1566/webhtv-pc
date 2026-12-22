@@ -306,6 +306,9 @@ void main() {
         'Crypto': true,
         'lxml': true,
         'bs4': true,
+        'cryptography': true,
+        'pywasm': true,
+        'numpy': true,
       },
     );
     await pumpPage(tester);
@@ -313,7 +316,7 @@ void main() {
     expect(_text(tester, 'python-environment-version'), '3.12.11');
     expect(_text(tester, 'python-environment-status'), '当前运行环境可用。');
     expect(_text(tester, 'python-environment-status'), isNot(contains('不可用')));
-    for (final module in <String>['requests', 'Crypto', 'lxml', 'bs4']) {
+    for (final module in <String>['requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy']) {
       expect(
         _text(tester, 'python-environment-dependency-$module'),
         contains('可用'),

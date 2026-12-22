@@ -20,6 +20,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../core/subtitle_provider.dart';
+import '../core/subtitle_header_repair.dart';
 import 'log_service.dart';
 
 /// 解析失败的**原因码**：可读、可断言、不含 URL/token。
@@ -55,7 +56,13 @@ class SubtitleAssetStore {
 
   final http.Client _client;
 
-  static const Set<String> subtitleExtensions = {'srt', 'ass', 'ssa', 'vtt', 'sub'};
+  static const Set<String> subtitleExtensions = {
+    'srt',
+    'ass',
+    'ssa',
+    'vtt',
+    'sub',
+  };
 
   /// 应用缓存目录 → 字幕缓存目录。
   ///
@@ -103,8 +110,14 @@ class SubtitleAssetStore {
     if (extension.isEmpty) {
       throw const SubtitleResolveException('unsupported_format');
     }
+    final output = extension == 'ass' && hasTruncatedAssHeader(bytes)
+        ? repairTruncatedAssHeader(bytes)
+        : bytes;
+    if (output.length > maxDownloadBytes) {
+      throw const SubtitleResolveException('too_large');
+    }
     final file = File(p.join(dir.path, '$stem.$extension'));
-    await file.writeAsBytes(bytes, flush: true);
+    await file.writeAsBytes(output, flush: true);
     return SubtitleResolvedAsset(
       path: file.path,
       format: extension,

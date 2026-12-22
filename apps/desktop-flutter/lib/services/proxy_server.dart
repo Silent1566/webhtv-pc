@@ -30,6 +30,7 @@ import '../core/proxy_policy.dart';
 import '../core/playback_diagnostics.dart' show MediaFormat;
 import '../core/png_wrapped_transport_stream.dart';
 import '../core/edited_hls_timeline.dart';
+import '../core/episode_preload.dart';
 import 'log_service.dart';
 import 'tolerant_http_reader.dart';
 
@@ -256,10 +257,18 @@ class LocalProxyServer {
     ProxySession session, {
     required int startMs,
     required bool immediateNext,
+    EpisodePreloadIdentity? identity,
   }) {
     final episode = _episodePrefetches[session];
     final index = episode?.index;
     final state = _prefetchSessions[session.fingerprint];
+    if (episode != null &&
+        identity != null &&
+        episode.identity != null &&
+        !episode.identity!.matches(identity)) {
+      finishEpisodePrefetch(session);
+      return;
+    }
     if (episode == null ||
         index == null ||
         state == null ||
@@ -270,22 +279,27 @@ class LocalProxyServer {
         startMs >= index.duration * 1000) {
       return;
     }
-    final window = _PrefetchWindow(limit: immediateNext ? 8 << 20 : 4 << 20);
+    final window = _PrefetchWindow(
+      limit: immediateNext ? 2 * prefetchWindowBytes : 4 << 20,
+    );
+    if (identity != null && identity.targetOffsetMs != startMs) return;
+    episode.identity ??= identity;
+    if (identity != null) state.episodeIdentity = identity;
     final queued = <Uri>{};
     final seconds = startMs / 1000;
-    var segments = 0;
-    for (final segment in index.segments) {
-      final end = segment.start + segment.duration;
-      if (end <= seconds) continue;
-      final first = episode.required.isEmpty;
-      if (!first && (!immediateNext || segment.start >= seconds + 10)) break;
-      if (++segments > 4) break;
+    final targetIndex = index.segments.indexWhere(
+      (segment) => segment.start + segment.duration > seconds,
+    );
+    if (targetIndex < 0) return;
+    final segmentCount = immediateNext ? 2 : 1;
+    for (final segment in index.segments.skip(targetIndex).take(segmentCount)) {
       final assets = [
         segment.key,
         segment.initialization,
         segment.uri,
       ].whereType<Uri>();
-      if (first) episode.required.addAll(assets);
+      episode.required.addAll(assets);
+      state.episodeRequired.addAll(assets);
       for (final uri in assets) {
         if (queued.add(uri)) {
           _episodePrefetchQueue.add(
@@ -309,6 +323,52 @@ class LocalProxyServer {
         episode.required.every(
           (uri) => state.cache[uri]?.freshness.isFresh ?? false,
         );
+  }
+
+  /// Retain warm bytes only for the exact URL, headers, proxy scope, offset,
+  /// subtitle and stream identity. Any mismatch explicitly drops the episode.
+  bool retainEpisodePrefetchForIdentity(
+    ProxySession session,
+    EpisodePreloadIdentity identity,
+  ) {
+    final episode = _episodePrefetches[session];
+    final state = _prefetchSessions[session.fingerprint];
+    final storedIdentity = state?.episodeIdentity;
+    if (state == null ||
+        state.disabled ||
+        !session.usable ||
+        !(storedIdentity?.matches(identity) ?? false) ||
+        state.episodeRequired.isEmpty ||
+        !state.episodeRequired.every(
+          (uri) => state.cache[uri]?.freshness.isFresh ?? false,
+        ) ||
+        (episode != null &&
+            (!_episodeManifestCurrent(session, episode) ||
+                !episode.required.every(
+                  (uri) => state.cache[uri]?.freshness.isFresh ?? false,
+                ))) ||
+        (episode == null &&
+            (state.promotedManifests == null ||
+                !state.promotedManifests!.manifestFresh))) {
+      if (episode == null) {
+        invalidateEpisodePreloadIdentity(session);
+      } else {
+        finishEpisodePrefetch(session);
+      }
+      return false;
+    }
+    return true;
+  }
+
+  EpisodePreloadIdentity? retainedEpisodeIdentity(ProxySession session) =>
+      _prefetchSessions[session.fingerprint]?.episodeIdentity;
+
+  void invalidateEpisodePreloadIdentity(ProxySession session) {
+    if (_episodePrefetches.containsKey(session)) {
+      finishEpisodePrefetch(session);
+      return;
+    }
+    _prefetchSessions.remove(session.fingerprint);
   }
 
   AdRuleSet? _aiRulesFor(ProxySession session) =>
@@ -433,13 +493,30 @@ class LocalProxyServer {
       state.editedClocks.remove(playlist);
       return;
     }
+    final editCuts = <int>{
+      for (final segment in index.segments.skip(1))
+        if (segment.discontinuityBefore) (segment.start * 1000).round(),
+    };
+    var removedBeforeSec = 0.0;
+    final removed = [...cleaned.removed]
+      ..sort((a, b) => a.startSeconds.compareTo(b.startSeconds));
+    for (final segment in removed) {
+      final cutMs = ((segment.startSeconds - removedBeforeSec) * 1000).round();
+      if (cutMs > 0 && cutMs < (index.duration * 1000).round()) {
+        editCuts.add(cutMs);
+      }
+      removedBeforeSec += segment.durationSec;
+    }
+    final sortedEditCuts = editCuts.toList()..sort();
     final existing = state.editedClocks[playlist];
     if (existing == null ||
         existing.wasEdited != cleaned.changed ||
-        !existing.hasSameSegments(parts)) {
+        !existing.hasSameSegments(parts) ||
+        !existing.hasSameEditCutBoundaries(sortedEditCuts)) {
       state.editedClocks[playlist] = EditedHlsTimeline(
         parts,
         wasEdited: cleaned.changed,
+        editCutBoundariesMs: sortedEditCuts,
       );
     }
   }
@@ -530,11 +607,7 @@ class LocalProxyServer {
   }
 
   bool _mayOverlapForeground(_PrefetchJob job) =>
-      _allowEpisodeManifestOverlap &&
-      !_episodePrefetchPaused &&
-      _activeRequests <= 2 &&
-      job.inspectManifest &&
-      job.episode != null;
+      false; // Foreground requests strictly outrank every speculative transfer.
 
   bool _prefetchValid(_PrefetchRun run) =>
       isRunning &&
@@ -3545,6 +3618,8 @@ class _PrefetchSession {
   final clockVariants = <Uri, Uri>{};
   final masterPlaylists = <Uri>{};
   final cache = <Uri, _CachedPrefetch>{};
+  EpisodePreloadIdentity? episodeIdentity;
+  final episodeRequired = <Uri>{};
   _EpisodePrefetch? promotedManifests;
   final attempts = <Uri, _PrefetchAttempt>{};
 }
@@ -3562,6 +3637,7 @@ class _EpisodePrefetch {
   final AdRuleSet? aiRules;
   final duration = Completer<int?>();
   final required = <Uri>{};
+  EpisodePreloadIdentity? identity;
   final redirectHosts = <String>{};
   final manifestBodies = <Uri, Uint8List>{};
   Timer? manifestRetry;
@@ -3732,7 +3808,14 @@ bool _ordinaryVariantAttributes(String text) {
 class _HlsPrefetchIndex {
   _HlsPrefetchIndex(this.segments, this.duration);
   final List<
-    ({Uri uri, double start, double duration, Uri? key, Uri? initialization})
+    ({
+      Uri uri,
+      double start,
+      double duration,
+      Uri? key,
+      Uri? initialization,
+      bool discontinuityBefore,
+    })
   >
   segments;
   final double duration;
@@ -3757,6 +3840,7 @@ class _HlsPrefetchIndex {
             double duration,
             Uri? key,
             Uri? initialization,
+            bool discontinuityBefore,
           })
         >[];
     Uri? resolve(String value) => episode
@@ -3767,6 +3851,7 @@ class _HlsPrefetchIndex {
     var ended = false;
     Uri? key;
     Uri? initialization;
+    var discontinuityBefore = false;
     for (final raw in lines) {
       final line = raw.trim();
       if (episode && line.startsWith('#')) {
@@ -3787,6 +3872,7 @@ class _HlsPrefetchIndex {
         }.contains(tag)) {
           return null;
         }
+        if (tag == '#EXT-X-DISCONTINUITY') discontinuityBefore = true;
         if (line == '#EXT-X-ENDLIST') {
           if (ended || duration != null) return null;
           ended = true;
@@ -3839,7 +3925,9 @@ class _HlsPrefetchIndex {
           duration: duration,
           key: key,
           initialization: initialization,
+          discontinuityBefore: discontinuityBefore,
         ));
+        discontinuityBefore = false;
         start += duration;
         duration = null;
       }

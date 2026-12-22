@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build and validate the hash-locked, relocatable Linux x86_64 Python bundle."""
 import argparse
+import base64
 import email.parser
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -22,7 +24,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_LOCK = pathlib.Path(__file__).resolve().with_name('python-runtime-linux.lock.json')
 ZIP_CAP = 64 * 1024 * 1024
-EXPANDED_CAP = 128 * 1024 * 1024
+EXPANDED_CAP = 256 * 1024 * 1024
 FILE_CAP = 10000
 MANIFEST_CAP = 4 * 1024 * 1024
 PYTHON_VERSION = '3.14.10'
@@ -33,10 +35,12 @@ VERSIONS = {
     'requests': '2.34.2', 'urllib3': '2.8.0', 'charset-normalizer': '3.5.2',
     'idna': '3.20', 'certifi': '2026.10.23', 'pycryptodome': '3.24.1',
     'lxml': '6.1.3', 'beautifulsoup4': '4.15.0', 'soupsieve': '4.1',
-    'typing-extensions': '4.16.0',
+    'typing-extensions': '4.16.0', 'cryptography': '50.0.2', 'cffi': '2.0.0',
+    'pycparser': '3.11', 'numpy': '2.4.1', 'pywasm': '1.0.8',
 }
 SITE = 'lib/python3.14/site-packages/'
-PROBES = ['requests', 'Crypto', 'lxml', 'bs4']
+PROBES = ['requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy']
+SDIST_PURE = {'pywasm': {'filename': 'pywasm-1.0.8.tar.gz', 'version': '1.0.8', 'requiresPython': '>=3.6', 'requiresDist': ['numpy']}}
 
 
 def safe_relative(name):
@@ -122,6 +126,12 @@ def wheel_tags(filename):
     return {f'{i}-{abi}-{p}' for i in interpreter.split('.') for p in platforms.split('.')}
 
 
+def package_wheel_tags(package):
+    if package.get('packaging') == 'sdist-pure':
+        return {'py3-none-any'}
+    return wheel_tags(package['filename'])
+
+
 def read_lock(path):
     lock = json_object(path)
     if type(lock.get('schemaVersion')) is not int or lock['schemaVersion'] != 1 or lock.get('platform') != 'linux-x64':
@@ -145,14 +155,33 @@ def read_lock(path):
         seen.add(p['name'])
         filename = p.get('filename')
         safe_relative(filename)
-        if '/' in filename or not filename.startswith(p['name'].replace('-', '_') + '-' + p['version'] + '-'):
-            raise ValueError('Wrong locked wheel filename')
-        wheel_tags(filename)
         if (not isinstance(p.get('url'), str)
                 or not p['url'].startswith('https://files.pythonhosted.org/packages/')
                 or p['url'].rsplit('/', 1)[-1] != filename
                 or p.get('evidenceUrl') != f"https://pypi.org/pypi/{p['name']}/{p['version']}/json"):
-            raise ValueError('Wrong locked wheel source URL')
+            raise ValueError('Wrong locked package source URL')
+        if p['name'] in SDIST_PURE:
+            contract = SDIST_PURE[p['name']]
+            sources = p.get('sourceFiles')
+            def source_path(key):
+                if key == 'LICENSE':
+                    return True
+                parts = key.split('/')
+                return (len(parts) >= 2 and parts[0] == 'pywasm' and key.endswith('.py')
+                        and all(part not in ('', '.', '..') and re.fullmatch(r'[A-Za-z0-9_.-]+', part) for part in parts))
+            if ('/' in filename or p.get('packaging') != 'sdist-pure' or filename != contract['filename']
+                    or p['version'] != contract['version'] or p.get('requiresDist') != contract['requiresDist']
+                    or p.get('requiresPython') != contract['requiresPython']
+                    or not isinstance(sources, dict) or not sources
+                    or any(not isinstance(key, str) or not source_path(key)
+                           or not is_hash(value) for key, value in sources.items())
+                    or len({key.casefold() for key in sources}) != len(sources)
+                    or not {'LICENSE', 'pywasm/__init__.py'} <= set(sources)):
+                raise ValueError('Invalid locked sdist-pure package contract')
+        else:
+            if 'packaging' in p or '/' in filename or not filename.startswith(p['name'].replace('-', '_') + '-' + p['version'] + '-'):
+                raise ValueError('Wrong locked wheel filename')
+            wheel_tags(filename)
     for a in [python] + packages:
         if not is_hash(a.get('sha256')) or not integer(a.get('size'), 1, ZIP_CAP):
             raise ValueError('Invalid locked source size/hash')
@@ -340,6 +369,100 @@ def extract_wheel(archive, tree, package):
                 write_file(tree, SITE + e.filename, source, e.file_size)
 
 
+def extract_sdist(archive, tree, package):
+    """Verify a locked pure-Python sdist and install its checked sources plus dist-info."""
+    contract = SDIST_PURE.get(package['name'])
+    if contract is None or package['version'] != contract['version']:
+        raise ValueError('Unsupported sdist-pure package: ' + package['name'])
+    expected = package['sourceFiles']
+    root_prefix = package['name'] + '-' + package['version'] + '/'
+    selected = {}
+    seen = set()
+    entries = 0
+    expanded = 0
+    pkg_info = None
+    with tarfile.open(archive, 'r:gz') as tar:
+        members = tar.getmembers()
+        if not members or len(members) > FILE_CAP:
+            raise ValueError('sdist file count exceeds limits')
+        for member in members:
+            name = member.name.rstrip('/') if member.isdir() else member.name
+            safe_relative(name)
+            if member.isdir() and name == root_prefix.rstrip('/'):
+                continue
+            if not name.startswith(root_prefix) or not (member.isfile() or member.isdir()):
+                raise ValueError('Unsafe or unsupported sdist member: ' + member.name)
+            if member.islnk() or member.issym() or not integer(member.size, 0, EXPANDED_CAP):
+                raise ValueError('Invalid sdist member: ' + member.name)
+            key = name.casefold()
+            if key in seen:
+                raise ValueError('Duplicate sdist member: ' + name)
+            seen.add(key)
+            entries += 1
+            expanded += member.size
+            if entries > FILE_CAP or expanded > EXPANDED_CAP:
+                raise ValueError('sdist expansion exceeds limits')
+            relative = name[len(root_prefix):]
+            if member.isdir():
+                continue
+            if relative == 'PKG-INFO':
+                if pkg_info is not None or member.size > MANIFEST_CAP:
+                    raise ValueError('Duplicate/oversized sdist PKG-INFO')
+                stream = tar.extractfile(member)
+                if stream is None:
+                    raise ValueError('Missing sdist PKG-INFO')
+                pkg_info = stream.read().decode('utf-8')
+            elif relative == 'LICENSE' or (relative.startswith('pywasm/') and relative.endswith('.py')):
+                if relative in selected:
+                    raise ValueError('Duplicate sdist source: ' + relative)
+                stream = tar.extractfile(member)
+                if stream is None:
+                    raise ValueError('Missing sdist source: ' + relative)
+                data = stream.read(member.size + 1)
+                if len(data) != member.size or hashlib.sha256(data).hexdigest() != expected.get(relative):
+                    raise ValueError('sdist source SHA256/size mismatch: ' + relative)
+                selected[relative] = data
+    if set(selected) != set(expected):
+        raise ValueError('sdist source inventory does not match lock')
+    if pkg_info is None:
+        raise ValueError('sdist missing PKG-INFO')
+    parsed = email.parser.Parser().parsestr(pkg_info)
+    if parsed.get('Name') != 'pywasm' or parsed.get('Version') != '1.0.8':
+        raise ValueError('sdist PKG-INFO identity mismatch')
+    for relative, data in sorted(selected.items()):
+        if relative == 'LICENSE':
+            continue
+        write_file(tree, SITE + relative, io.BytesIO(data), len(data))
+    dist_info = SITE + 'pywasm-' + package['version'] + '.dist-info/'
+    metadata = (
+        'Metadata-Version: 2.1\nName: pywasm\nVersion: ' + package['version'] + '\n'
+        'Summary: WebAssembly Interpreter by pure Python\n'
+        'Requires-Python: ' + contract['requiresPython'] + '\n'
+        + ''.join('Requires-Dist: ' + r + '\n' for r in contract['requiresDist'])
+        + 'License: MIT\n\n'
+    ).encode('utf-8')
+    wheel = (
+        'Wheel-Version: 1.0\nGenerator: webhtv-runtime-lock\n'
+        'Root-Is-Purelib: true\nTag: py3-none-any\n'
+    ).encode('utf-8')
+    dist_files = {dist_info + 'METADATA': metadata, dist_info + 'WHEEL': wheel,
+                  dist_info + 'LICENSE': selected['LICENSE']}
+    recorded = dict(dist_files)
+    for relative, data in sorted(selected.items()):
+        if relative != 'LICENSE':
+            recorded[SITE + relative] = data
+    record_lines = []
+    for name, data in sorted(recorded.items()):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
+        record_lines.append(name[len(SITE):] + ',sha256=' + digest + ',' + str(len(data)))
+    record_lines.append(dist_info[len(SITE):] + 'RECORD,,')
+    dist_files[dist_info + 'RECORD'] = ('\n'.join(record_lines) + '\n').encode('utf-8')
+    if sum(p.stat().st_size for p in tree.rglob('*') if p.is_file()) + sum(len(data) for data in dist_files.values()) > EXPANDED_CAP:
+        raise ValueError('Installed packages exceed expanded cap')
+    for name, data in sorted(dist_files.items()):
+        write_file(tree, name, io.BytesIO(data), len(data))
+
+
 def check_elf(data, name):
     if len(data) < 64 or data[:7] != b'\x7fELF\x02\x01\x01' or struct.unpack_from('<H', data, 18)[0] != 62:
         raise ValueError('Not a Linux x86_64 ELF: ' + name)
@@ -351,11 +474,11 @@ def check_elf(data, name):
 def required_files(files, lock):
     required = ['bin/python3', 'lib/libpython3.14.so.1.0', 'lib/python3.14/LICENSE.txt',
                 'lib/python3.14/encodings/__init__.py', 'lib/python3.14/os.py']
-    required += [SITE + m + '/__init__.py' for m in ('requests', 'Crypto', 'lxml', 'bs4')]
+    required += [SITE + m + '/__init__.py' for m in ('requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'numpy', 'pywasm')]
     for name in required:
         if name not in files or not files[name]['size']:
             raise ValueError('Bundle missing required implementation/license: ' + name)
-    for prefix in (SITE + 'lxml/etree.', SITE + 'Crypto/Cipher/_raw_aes.'):
+    for prefix in (SITE + 'lxml/etree.', SITE + 'Crypto/Cipher/_raw_aes.', SITE + 'cryptography/hazmat/bindings/_rust.', SITE + 'numpy/_core/_multiarray_umath.'):
         if not any(n.startswith(prefix) and n.endswith('.so') and files[n]['size'] for n in files):
             raise ValueError('Bundle missing native extension: ' + prefix)
     for p in lock['packages']:
@@ -458,7 +581,7 @@ def _validate_bundle(directory, lock):
                 if normal(meta['Name']) != p['name'] or meta['Version'] != p['version']:
                     raise ValueError('Dist-info does not match locked package version')
                 tags = set(email.parser.Parser().parsestr(metadata[prefix + 'WHEEL']).get_all('Tag', []))
-                if tags != wheel_tags(p['filename']):
+                if tags != package_wheel_tags(p):
                     raise ValueError('Wheel metadata does not match locked ABI/platform tags')
         return manifest
     except (OSError, KeyError, TypeError, UnicodeError, zipfile.BadZipFile, RuntimeError, struct.error) as exc:
@@ -515,18 +638,39 @@ def invoke_probe(tree, lock, manifest):
             raise ValueError('Pre-execution tree hash/size mismatch: ' + name)
     entry = tree / 'bin/python3'
     entry.chmod(0o700)
-    code = '''import sys,json,pathlib,importlib.metadata as m
-import requests,Crypto,lxml.etree,bs4
+    code = '''import sys,json,pathlib,tempfile,importlib.metadata as m
+import requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm
 from Crypto.Cipher import AES
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 root=pathlib.Path(sys.executable).resolve().parent.parent
 lock=json.loads(sys.argv[1])
 assert sys.version.split()[0]==lock['python']['version'],sys.version
 assert sys.flags.isolated and sys.flags.dont_write_bytecode
 assert all(pathlib.Path(p).resolve().is_relative_to(root) for p in sys.path),sys.path
-assert all(pathlib.Path(mod.__file__).resolve().is_relative_to(root) for mod in (requests,Crypto,lxml.etree,bs4))
+assert all(pathlib.Path(mod.__file__).resolve().is_relative_to(root) for mod in (requests,Crypto,lxml.etree,bs4,cryptography,numpy,pywasm))
 versions={p['name']:m.version(p['name']) for p in lock['packages']}
 assert versions=={p['name']:p['version'] for p in lock['packages']},versions
 assert len(AES.new(b'0'*16,AES.MODE_ECB).encrypt(b'1'*16))==16
+aead=AESGCM(bytes(range(32))); nonce=bytes(range(12)); data=b'WebHTV runtime extension fixture'; aad=b'site=fixture'; sealed=aead.encrypt(nonce,data,aad)
+assert aead.decrypt(nonce,sealed,aad)==data
+try:
+ aead.decrypt(nonce,sealed[:-1]+bytes([sealed[-1]^1]),aad); raise AssertionError('tampered AESGCM payload accepted')
+except Exception as exc:
+ assert exc.__class__.__name__=='InvalidTag',exc
+wasm_import=bytes.fromhex('0061736d010000000108026000006000017f020c0103656e76047a65726f000003020101070a0106616e7377657200010a080106001000412a0b')
+wasm_float=bytes.fromhex('0061736d010000000105016000017d03020100070a0106616e7377657200000a0a0108004300001041910b')
+with tempfile.TemporaryDirectory() as work:
+ directory=pathlib.Path(work); host_path=directory/'answer.wasm'; host_path.write_bytes(wasm_import); calls=[]
+ runtime=pywasm.load(str(host_path),{'env':{'zero':lambda context:calls.append('called')}})
+ assert runtime.exec('answer',[])==42 and calls==['called'],calls
+ float_path=directory/'f32sqrt.wasm'; float_path.write_bytes(wasm_float)
+ result=pywasm.load(str(float_path),{}).exec('answer',[])
+ assert float(result)==3.0 and type(result).__module__+'.'+type(result).__name__=='numpy.float32',type(result)
+ bad_path=directory/'truncated.wasm'; bad_path.write_bytes(b'\\0asm')
+ try:
+  pywasm.load(str(bad_path),{}); raise AssertionError('truncated wasm accepted')
+ except Exception as exc:
+  assert exc.__class__.__name__!='AssertionError',exc
 assert lxml.etree.fromstring(b'<root/>').tag=='root'
 assert bs4.BeautifulSoup('<p>ok</p>','html.parser').p.text=='ok'
 print(json.dumps({'python':sys.version.split()[0],'packages':versions,'executable':str(sys.executable),'sysPath':sys.path,'isolated':bool(sys.flags.isolated)}))'''
@@ -620,7 +764,10 @@ def build(output, cache, lock_file, offline=False):
         stage = pathlib.Path(temp) / 'bundle'; stage.mkdir()
         extract_python(sources[0][1], tree)
         for package, source in sources[1:]:
-            extract_wheel(source, tree, package)
+            if package.get('packaging') == 'sdist-pure':
+                extract_sdist(source, tree, package)
+            else:
+                extract_wheel(source, tree, package)
         manifest = write_bundle(tree, stage, lock)
         _validate_bundle(stage, lock)
         probe = invoke_probe(tree, lock, manifest)

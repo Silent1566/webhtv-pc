@@ -1,4 +1,5 @@
 """Security and offline assembly tests; all fixtures stay in the allowed scratch root."""
+import base64
 import copy
 import hashlib
 import importlib.util
@@ -16,6 +17,7 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/prepare_python_runtime_linux.py'
 SCRATCH = ROOT / '.local/python-runtime-linux'
+PROBE_MODULES = ('requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy')
 SCRATCH.mkdir(parents=True, exist_ok=True)
 if SCRIPT.exists():
     spec = importlib.util.spec_from_file_location('linux_runtime', SCRIPT)
@@ -51,17 +53,49 @@ class RuntimeTests(unittest.TestCase):
             'lib/python3.14/encodings/__init__.py': b'# encodings',
         }
         site = 'lib/python3.14/site-packages/'
-        for name in ('requests', 'Crypto', 'lxml', 'bs4'):
+        for name in PROBE_MODULES:
             self.files[site + name + '/__init__.py'] = b'# module'
         self.files[site + 'lxml/etree.cpython-314-x86_64-linux-gnu.so'] = elf()
         self.files[site + 'Crypto/Cipher/_raw_aes.abi3.so'] = elf()
+        self.files[site + 'cryptography/hazmat/bindings/_rust.abi3.so'] = elf()
+        self.files[site + 'numpy/_core/_multiarray_umath.cpython-314-x86_64-linux-gnu.so'] = elf()
+        self.pywasm_sources = {
+            'LICENSE': b'pywasm fixture license\n',
+            'pywasm/__init__.py': self.files[site + 'pywasm/__init__.py'],
+            'pywasm/binary.py': b'# fixture binary\n',
+        }
         for p in self.lock['packages']:
             prefix = site + p['name'].replace('-', '_') + '-' + p['version'] + '.dist-info/'
             self.files[prefix + 'METADATA'] = ('Name: ' + p['name'] + '\nVersion: ' + p['version'] + '\n').encode()
-            interpreter, abi, tags = p['filename'][:-4].split('-')[-3:]
-            self.files[prefix + 'WHEEL'] = ('Wheel-Version: 1.0\n' + ''.join('Tag: ' + interpreter + '-' + abi + '-' + tag + '\n' for tag in tags.split('.'))).encode()
+            if p.get('packaging') == 'sdist-pure':
+                p['sourceFiles'] = {name: digest(data) for name, data in self.pywasm_sources.items()}
+                for name, data in self.pywasm_sources.items():
+                    if name.startswith('pywasm/'):
+                        self.files[site + name] = data
+                self.files[prefix + 'METADATA'] = (
+                    b'Metadata-Version: 2.1\nName: pywasm\nVersion: 1.0.8\n'
+                    b'Summary: WebAssembly Interpreter by pure Python\n'
+                    b'Requires-Python: >=3.6\nRequires-Dist: numpy\nLicense: MIT\n\n')
+                self.files[prefix + 'WHEEL'] = (
+                    b'Wheel-Version: 1.0\nGenerator: webhtv-runtime-lock\n'
+                    b'Root-Is-Purelib: true\nTag: py3-none-any\n')
+                self.files[prefix + 'LICENSE'] = self.pywasm_sources['LICENSE']
+            else:
+                interpreter, abi, tags = p['filename'][:-4].split('-')[-3:]
+                self.files[prefix + 'WHEEL'] = ('Wheel-Version: 1.0\n' + ''.join('Tag: ' + interpreter + '-' + abi + '-' + tag + '\n' for tag in tags.split('.'))).encode()
+                self.files[prefix + 'licenses/LICENSE'] = b'package license'
             self.files[prefix + 'RECORD'] = b'placeholder'
-            self.files[prefix + 'licenses/LICENSE'] = b'package license'
+            if p.get('packaging') == 'sdist-pure':
+                recorded = {prefix + suffix: self.files[prefix + suffix]
+                            for suffix in ('METADATA', 'WHEEL', 'LICENSE')}
+                recorded.update({site + name: data for name, data in self.pywasm_sources.items()
+                                 if name != 'LICENSE'})
+                lines = []
+                for name, data in sorted(recorded.items()):
+                    checksum = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode('ascii')
+                    lines.append(name.removeprefix(site) + ',sha256=' + checksum + ',' + str(len(data)))
+                lines.append(prefix.removeprefix(site) + 'RECORD,,')
+                self.files[prefix + 'RECORD'] = ('\n'.join(lines) + '\n').encode()
 
     def bundle(self, files=None, infos=None):
         files = self.files if files is None else files
@@ -80,7 +114,7 @@ class RuntimeTests(unittest.TestCase):
                                      expandedSize=sum(map(len, files.values())), fileCount=len(files))
         manifest = dict(schemaVersion=1, platform='linux-x64', pythonVersion='3.14.10',
                         archive='python-runtime.zip', archiveSha256=digest(arc),
-                        probeModules=['requests', 'Crypto', 'lxml', 'bs4'],
+                        probeModules=list(PROBE_MODULES),
                         packages=[dict(name=p['name'], version=p['version']) for p in self.lock['packages']],
                         files=[dict(path=n, size=len(d), sha256=digest(d)) for n, d in sorted(files.items())])
         (out / 'bundle.json').write_text(json.dumps(manifest))
@@ -116,9 +150,16 @@ class RuntimeTests(unittest.TestCase):
         m = json.loads((out / 'bundle.json').read_text()); m['files'][0]['sha256'] = '0' * 64
         (out / 'bundle.json').write_text(json.dumps(m))
         with self.assertRaises(ValueError): self.validate(out)
-        for name in ('bin/python3', 'lib/python3.14/LICENSE.txt', 'lib/python3.14/site-packages/lxml/etree.cpython-314-x86_64-linux-gnu.so'):
-            files = dict(self.files); del files[name]
-            with self.assertRaises(ValueError): self.validate(self.bundle(files))
+        for name in ('bin/python3', 'lib/python3.14/LICENSE.txt',
+                     *(f'lib/python3.14/site-packages/{module}/__init__.py' for module in PROBE_MODULES),
+                     'lib/python3.14/site-packages/lxml/etree.cpython-314-x86_64-linux-gnu.so',
+                     'lib/python3.14/site-packages/Crypto/Cipher/_raw_aes.abi3.so',
+                     'lib/python3.14/site-packages/cryptography/hazmat/bindings/_rust.abi3.so',
+                     'lib/python3.14/site-packages/numpy/_core/_multiarray_umath.cpython-314-x86_64-linux-gnu.so'):
+            with self.subTest(missing=name):
+                files = dict(self.files); del files[name]
+                with self.assertRaisesRegex(ValueError, 'Bundle missing required implementation/license|Bundle missing native extension'):
+                    self.validate(self.bundle(files))
         out = self.bundle(); arc = bytearray((out / 'python-runtime.zip').read_bytes())
         at = arc.index(b'PK\x01\x02'); struct.pack_into('<I', arc, at + 16, 123)
         (out / 'python-runtime.zip').write_bytes(arc)
@@ -287,7 +328,7 @@ class RuntimeTests(unittest.TestCase):
                 path = tree / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
-        with mock.patch.object(runtime, 'read_lock', return_value=self.lock), mock.patch.object(runtime, 'get_artifact', return_value=self.root / 'unused-source'), mock.patch.object(runtime, 'extract_python', side_effect=extract), mock.patch.object(runtime, 'extract_wheel'), mock.patch.object(runtime, 'invoke_probe', return_value={'fixture': True}):
+        with mock.patch.object(runtime, 'read_lock', return_value=self.lock), mock.patch.object(runtime, 'get_artifact', return_value=self.root / 'unused-source'), mock.patch.object(runtime, 'extract_python', side_effect=extract), mock.patch.object(runtime, 'extract_wheel'), mock.patch.object(runtime, 'extract_sdist'), mock.patch.object(runtime, 'invoke_probe', return_value={'fixture': True}):
             return runtime.build(output, self.root / 'cache', self.root / 'lock.json', True)
 
     def test_copy_interruption_preserves_both_old_files(self):
@@ -462,12 +503,27 @@ runtime._publish_bundle(stage,output,lock)
         artifacts = {source.name: source.read_bytes()}
         for p in self.lock['packages']:
             stem = p['name'].replace('-', '_') + '-' + p['version'] + '.dist-info/'
+            if p.get('packaging') == 'sdist-pure':
+                archive = io.BytesIO()
+                with tarfile.open(fileobj=archive, mode='w:gz') as tar:
+                    entries = {'PKG-INFO': b'Name: pywasm\nVersion: 1.0.8\n', **self.pywasm_sources}
+                    for name, data in sorted(entries.items()):
+                        member = tarfile.TarInfo(p['name'] + '-' + p['version'] + '/' + name)
+                        member.size = len(data)
+                        member.mtime = 0
+                        tar.addfile(member, io.BytesIO(data))
+                data = archive.getvalue()
+                p.update(size=len(data), sha256=digest(data))
+                artifacts[p['filename']] = data
+                continue
             b = io.BytesIO()
             with zipfile.ZipFile(b, 'w') as z:
                 for n, d in self.files.items():
                     rel = n.removeprefix('lib/python3.14/site-packages/')
                     if rel.startswith(stem): z.writestr(rel, d)
-                modules = {'requests': ['requests/'], 'pycryptodome': ['Crypto/'], 'lxml': ['lxml/'], 'beautifulsoup4': ['bs4/']}.get(p['name'], [])
+                modules = {'requests': ['requests/'], 'pycryptodome': ['Crypto/'], 'lxml': ['lxml/'],
+                           'beautifulsoup4': ['bs4/'], 'cryptography': ['cryptography/'],
+                           'numpy': ['numpy/']}.get(p['name'], [])
                 for n, d in self.files.items():
                     rel = n.removeprefix('lib/python3.14/site-packages/')
                     if any(rel.startswith(prefix) for prefix in modules): z.writestr(rel, d)
@@ -486,6 +542,15 @@ runtime._publish_bundle(stage,output,lock)
             return io.BytesIO(artifacts[a['filename']])
         with mock.patch.object(runtime, 'read_lock', return_value=self.lock), mock.patch.object(runtime.urllib.request, 'urlopen', side_effect=fetch), mock.patch.object(runtime, 'invoke_probe', return_value={'fixture': True}):
             runtime.build(out, cache, self.root / 'lock.json', False)
+        pywasm = next(p for p in self.lock['packages'] if p['name'] == 'pywasm')
+        with zipfile.ZipFile(out / 'python-runtime.zip') as assembled:
+            names = set(assembled.namelist())
+            self.assertEqual(assembled.read('lib/python3.14/site-packages/pywasm-1.0.8.dist-info/LICENSE'),
+                             self.pywasm_sources['LICENSE'])
+        for name in pywasm['sourceFiles']:
+            if name != 'LICENSE':
+                self.assertIn('lib/python3.14/site-packages/' + name, names)
+        self.assertIn('pywasm-1.0.8.tar.gz', {path.name for path in cache.iterdir()})
         before = {p.name: p.read_bytes() for p in out.iterdir()}
         with mock.patch.object(runtime, 'read_lock', return_value=self.lock), mock.patch.object(runtime.urllib.request, 'urlopen', side_effect=AssertionError('offline network')), mock.patch.object(runtime, 'invoke_probe', return_value={'fixture': True}):
             runtime.build(out, cache, self.root / 'lock.json', True)

@@ -13,6 +13,98 @@ import 'package:webhtv_pc/state/webdav_sync_state.dart';
 import 'support/webdav_state_fixture.dart';
 
 void main() {
+  test(
+    'v3 bare collection path stays in that directory across restart',
+    () async {
+      final f = WebDavStateFixture();
+      await f.open();
+      addTearDown(f.close);
+      const base = 'https://cloud.example/dav/series';
+      expect(
+        await f.state.saveConfiguration(
+          endpointUrl: base,
+          anonymous: true,
+          protocolMode: WebDavProtocolMode.v3Plain,
+        ),
+        isTrue,
+      );
+      final saved = f.state.configuration;
+      final restored = WebDavSyncConfiguration.fromJson(saved.toJson());
+      for (final config in [saved, restored]) {
+        expect(config.endpointUrl, '$base/');
+      }
+    },
+  );
+
+  test('v3 mode persists separately and encrypted passphrase stays in secure storage', () async {
+    final f = WebDavStateFixture();
+    await f.open();
+    addTearDown(f.close);
+    final saved = await f.state.saveConfiguration(
+      endpointUrl: f.endpoint,
+      anonymous: true,
+      protocolMode: WebDavProtocolMode.v3Encrypted,
+      encryptionPassphrase: 'raw passphrase',
+    );
+    expect(saved, isTrue);
+    expect(f.state.configuration.protocolMode, WebDavProtocolMode.v3Encrypted);
+    expect(f.state.currentJournalFile.path, contains('v3Encrypted'));
+    final savedCredential = f.credentials.values[f.state.currentScope];
+    expect(savedCredential?.encryptionPassphrase, 'raw passphrase');
+    expect(savedCredential?.password, isEmpty);
+    final settings = File(f.state.settingsPath).readAsStringSync();
+    expect(settings, isNot(contains('raw passphrase')));
+    expect(settings, isNot(contains('encryptionPassphrase')));
+  });
+
+  test('v2 journal path and default configuration remain unchanged', () {
+    const configuration = WebDavSyncConfiguration();
+    expect(configuration.protocolMode, WebDavProtocolMode.v2Plain);
+    expect(
+      configuration.toJson()['protocolMode'],
+      WebDavProtocolMode.v2Plain.name,
+    );
+    expect(
+      WebDavSyncConfiguration.fromJson({
+        'endpointUrl': 'https://example.test/dav/',
+      }).protocolMode,
+      WebDavProtocolMode.v2Plain,
+    );
+  });
+
+  test(
+    'switching to Android v3 removes the selected PC-only preferences scope',
+    () async {
+      final f = WebDavStateFixture();
+      await f.open();
+      addTearDown(f.close);
+      expect(
+        await f.state.saveConfiguration(
+          endpointUrl: f.endpoint,
+          anonymous: true,
+          selection: const WebDavSyncSelection(
+            history: false,
+            favorites: false,
+            subscriptions: false,
+            preferences: true,
+          ),
+        ),
+        isTrue,
+      );
+      expect(f.state.configuration.selection.preferences, isTrue);
+      expect(
+        await f.state.saveConfiguration(
+          endpointUrl: f.endpoint,
+          anonymous: true,
+          protocolMode: WebDavProtocolMode.v3Plain,
+        ),
+        isTrue,
+      );
+      expect(f.state.configuration.selection.preferences, isFalse);
+      expect(f.state.hasSelectedData, isFalse);
+    },
+  );
+
   test('revoking HTTP blocks requests even if saving settings fails', () async {
     final f = WebDavStateFixture();
     await f.open();

@@ -53,6 +53,7 @@ class PlaybackRequest {
     this.vodYear,
     this.directUrl = false,
     this.isLive = false,
+    this.format,
     this.subtitles = const [],
     this.subtitleHeaders = const {},
     this.danmaku = const [],
@@ -301,12 +302,16 @@ class PlaybackRequest {
   /// 直播没有可续播时间轴，不能写入点播播放历史。
   final bool isLive;
 
+  /// direct Result 的可选容器提示；不改变直播归属或引入二次解析。
+  final String? format;
+
   PlaybackRequest copyWith({
     String? url,
     String? episodeTarget,
     String? episodeName,
     String? flag,
     String? playbackFlag,
+    String? format,
     Map<String, String>? headers,
     Map<String, String>? subtitleHeaders,
     List<PlaybackQuality>? qualities,
@@ -374,6 +379,7 @@ class PlaybackRequest {
       vodYear: vodYear ?? this.vodYear,
       directUrl: directUrl,
       isLive: isLive,
+      format: format ?? this.format,
       subtitles: subtitles ?? this.subtitles,
       subtitleHeaders: subtitleHeaders ?? this.subtitleHeaders,
       danmaku: danmaku ?? this.danmaku,

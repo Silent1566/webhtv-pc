@@ -54,6 +54,7 @@ class SyncServerHost {
     this.pullToken,
     this.playbackIdentity,
     this.playbackCounts,
+    this.meshHandler,
   });
 
   /// PC 的稳定 uuid（首次启动生成并持久化，`design/02` §8 Q5）。
@@ -64,6 +65,9 @@ class SyncServerHost {
 
   /// 同步是否已开启（P3）。返回 `false` 时任何 `/action` 请求都 `403`。
   final bool Function() isEnabled;
+
+  /// 网格拥有独立的开关与鉴权；未启用时回落到旧路由。
+  final Future<bool> Function(HttpRequest)? meshHandler;
 
   /// 对端是否在 uuid 白名单内（§5）。未授权一律 `403`。
   final bool Function(String peerUuid) isPeerAuthorized;
@@ -134,8 +138,10 @@ typedef SyncPlaybackCounts = ({int items, int tombstones, int nextSince});
 ///
 /// [since] 是安卓给的游标（`0` = 空游标 / 首次同步）；
 /// [limit] 已由服务端夹到合法区间。
-typedef SyncPullProvider =
-    SyncPullBatch Function({required int since, required int limit});
+typedef SyncPullProvider = SyncPullBatch Function({
+  required int since,
+  required int limit,
+});
 
 /// 一次请求的处理结果（供测试直接断言状态码与 message）。
 class SyncResponse {
@@ -276,6 +282,21 @@ class SyncServer {
 
   Future<void> _handle(HttpRequest request) async {
     final path = request.uri.path;
+    final mesh = host.meshHandler;
+    if (mesh != null &&
+        host.isEnabled() &&
+        (path.startsWith('/p2p/v1/') ||
+            path == '/manage.html' ||
+            path == '/manage' ||
+            path == '/manage/lan-mesh' ||
+            path.startsWith('/manage/lan-mesh/'))) {
+      try {
+        if (await mesh(request)) return;
+      } catch (_) {
+        await _write(request, const SyncResponse(503, '同步服务不可用'));
+        return;
+      }
+    }
     try {
       final response = switch (path) {
         '/device' => _handleDevice(request),

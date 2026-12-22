@@ -305,6 +305,24 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
                     label: const Text('选择本地字幕文件…'),
                     onPressed: () => Navigator.of(context).pop('local'),
                   ),
+                  if (_subtitleTools.available(_controller)) ...[
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.subtitles_outlined, size: 16),
+                      label: const Text('字幕内容'),
+                      onPressed: () => Navigator.of(context).pop('content'),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      icon: const Icon(Icons.translate, size: 16),
+                      label: const Text('翻译字幕'),
+                      onPressed: () => Navigator.of(context).pop('translate'),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -488,6 +506,8 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
             fromButton &&
             selected != 'search' &&
             selected != 'local' &&
+            selected != 'content' &&
+            selected != 'translate' &&
             (ModalRoute.of(context)?.isCurrent ?? false)) {
           _touchControls();
           _subtitleMenuFocus.requestFocus();
@@ -502,6 +522,19 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
       }
     }
     if (selected == null || !mounted) return;
+    if (selected == 'content' || selected == 'translate') {
+      await _subtitleTools.show(
+        context,
+        translate: selected == 'translate',
+        state: widget.state,
+        player: _controller,
+        position: _danmakuPositionNotifier,
+        offsetMs: _subtitleDelayMs,
+        onSeek: (position) => unawaited(_seekFromUser(position)),
+        onError: (error) => _showPlayerMessage(error, kind: ToastKind.error),
+      );
+      return;
+    }
     if (selected == 'search') {
       await _showSubtitleSearch();
       return;
@@ -768,6 +801,9 @@ extension _PlayerPageSubtitleMenu on _PlayerPageState {
     // 夹取在 TrackOffset 构造里做：界面永远拿不到越界值。
     final next = TrackOffset(kind: kind, milliseconds: milliseconds);
     _livePatchOptions(_options.withTrackOffset(next));
+    if (kind == TrackOffsetKind.subtitle) {
+      _subtitleTools.update(_controller, next.milliseconds);
+    }
     unawaited(_applyTrackOffset(next));
     onChanged();
   }

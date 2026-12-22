@@ -15,6 +15,7 @@ import 'package:webhtv_pc/core/detail_source_merge.dart';
 import 'package:webhtv_pc/core/playback.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/push_parser.dart';
+import 'package:webhtv_pc/core/tmdb_title.dart';
 
 void main() {
   group('安卓同款语法', () {
@@ -67,8 +68,10 @@ void main() {
     });
 
     test('push:// 前缀被剥离', () {
-      expect(parsePushText('push://https://cdn.example/a.m3u8').url,
-          'https://cdn.example/a.m3u8');
+      expect(
+        parsePushText('push://https://cdn.example/a.m3u8').url,
+        'https://cdn.example/a.m3u8',
+      );
     });
 
     test('夹在说明文字里的地址被嗅探出来', () {
@@ -159,7 +162,10 @@ void main() {
   group('推送播放请求', () {
     test('远程地址 → 推送合成站点', () {
       final request = pushPlaybackRequest(
-        parsed: parsePushFields(url: 'https://cdn.example/a.m3u8', title: '庆余年'),
+        parsed: parsePushFields(
+          url: 'https://cdn.example/a.m3u8',
+          title: '庆余年',
+        ),
       );
       expect(request.url, 'https://cdn.example/a.m3u8');
       expect(request.siteKey, pushSiteKey);
@@ -221,10 +227,7 @@ void main() {
 
     test('key 精确命中 push_agent 优先于名字像推送的站点', () {
       final config = AppConfig(
-        sites: [
-          site('nodejs_push', '推送', type: 4),
-          site('push_agent', '推送'),
-        ],
+        sites: [site('nodejs_push', '推送', type: 4), site('push_agent', '推送')],
       );
       expect(pushSiteInConfig(config)?.key, 'push_agent');
     });
@@ -344,6 +347,37 @@ void main() {
       expect(request.isLocal, isTrue);
       expect(request.siteKey, PlaybackRequest.localSiteKey);
       expect(looksLikeLocalMediaPath('magnet:?xt=urn:btih:abc'), isFalse);
+    });
+
+    test('含空格文件名的 ed2k 链接原样保留，不被截断也不拆内部竖线', () {
+      const url =
+          'ed2k://|file|Movie Name 02 4K+120FPS.mkv|2792587122|D9637A2C5CEE0302C7BC0C84FC358E25|/';
+      final parsed = parsePushText(url);
+      expect(parsed.url, url);
+      expect(parsed.title, '');
+      expect(pushUrlPattern.hasMatch(url), isTrue);
+      expect(parsed.shouldSkipAutoTmdbMatch, isTrue);
+      expect(
+        parsePushText('https://a.example/video $url').url,
+        'https://a.example/video',
+      );
+      expect(parsePushText(url.toUpperCase()).url, url.toUpperCase());
+    });
+
+    test('自由文本中的含空格 ed2k 链接能完整嗅探', () {
+      const url =
+          'ed2k://|file|My Film Ep 01 1080p.mkv|2792587122|D9637A2C5CEE0302C7BC0C84FC358E25|/';
+      final parsed = parsePushText('分享 $url 你看看');
+      expect(parsed.url, url);
+      expect(parsed.title, '');
+    });
+
+    test('含空格 ed2k 链接末尾仍支持 | 剧名', () {
+      const url =
+          'ed2k://|file|movie with spaces.mkv|123|D9637A2C5CEE0302C7BC0C84FC358E25|/';
+      final parsed = parsePushText('推送 $url | 电影标题');
+      expect(parsed.url, url);
+      expect(parsed.title, '电影标题');
     });
   });
 }

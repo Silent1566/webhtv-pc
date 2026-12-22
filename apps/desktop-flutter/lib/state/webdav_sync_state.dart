@@ -8,6 +8,10 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 
 import '../core/webdav_sync.dart';
+import '../core/webdav_v3_master.dart';
+import '../services/webdav_v3_sync_service.dart';
+import '../core/sync_coordinator.dart';
+import '../core/webdav_crypto.dart';
 import '../services/settings_file.dart';
 import '../services/storage.dart';
 import '../services/log_service.dart';
@@ -15,9 +19,14 @@ import '../services/webdav_sync_service.dart';
 import '../services/webdav_transport.dart';
 
 class WebDavCredentials {
-  const WebDavCredentials({required this.username, required this.password});
+  const WebDavCredentials({
+    required this.username,
+    required this.password,
+    this.encryptionPassphrase = '',
+  });
   final String username;
   final String password;
+  final String encryptionPassphrase;
 }
 
 abstract interface class WebDavCredentialStore {
@@ -102,6 +111,9 @@ class SystemWebDavCredentialStore implements WebDavCredentialStore {
     return WebDavCredentials(
       username: decoded['username'] as String,
       password: decoded['password'] as String,
+      encryptionPassphrase: decoded['encryptionPassphrase'] is String
+          ? decoded['encryptionPassphrase'] as String
+          : '',
     );
   }
 
@@ -116,6 +128,7 @@ class SystemWebDavCredentialStore implements WebDavCredentialStore {
       value: jsonEncode({
         'username': credentials.username,
         'password': credentials.password,
+        'encryptionPassphrase': credentials.encryptionPassphrase,
       }),
     );
   }
@@ -137,8 +150,11 @@ class WebDavSyncConfiguration {
     this.credentialsSaved = false,
     this.pendingClear = false,
     this.selection = const WebDavSyncSelection(),
+    this.protocolMode = WebDavProtocolMode.v2Plain,
   });
   final String endpointUrl;
+  String get credentialEndpoint =>
+      HttpWebDavTransport.credentialEndpoint(endpointUrl);
   final String username;
   final bool anonymous;
   final bool allowInsecureHttp;
@@ -148,6 +164,7 @@ class WebDavSyncConfiguration {
   final bool credentialsSaved;
   final bool pendingClear;
   final WebDavSyncSelection selection;
+  final WebDavProtocolMode protocolMode;
   Map<String, Object?> toJson() => {
     'endpointUrl': endpointUrl,
     'username': username,
@@ -157,18 +174,25 @@ class WebDavSyncConfiguration {
     'credentialsSaved': credentialsSaved,
     'pendingClear': pendingClear,
     'selection': selection.toJson(),
+    'protocolMode': protocolMode.name,
   };
   factory WebDavSyncConfiguration.fromJson(Object? raw) {
     if (raw is! Map) return const WebDavSyncConfiguration();
     final selection = WebDavSyncSelection.fromJson(raw['selection']);
+    final mode =
+        WebDavProtocolMode.values
+            .where((value) => value.name == raw['protocolMode'])
+            .firstOrNull ??
+        WebDavProtocolMode.v2Plain;
     final endpoint = raw['endpointUrl'];
     if (endpoint is! String || endpoint.isEmpty) {
-      return WebDavSyncConfiguration(selection: selection);
+      return WebDavSyncConfiguration(selection: selection, protocolMode: mode);
     }
     final allowHttp = raw['allowInsecureHttp'] == true;
     final normalized = HttpWebDavTransport.normalizeEndpoint(
       endpoint,
       allowInsecureHttp: true,
+      collection: mode.isV3,
     );
     return WebDavSyncConfiguration(
       allowInsecureHttp: allowHttp,
@@ -182,7 +206,8 @@ class WebDavSyncConfiguration {
       credentialsSaved:
           raw['credentialsSaved'] == true && raw['pendingClear'] != true,
       pendingClear: raw['pendingClear'] == true,
-      selection: selection,
+      selection: mode.isV3 ? selection.copyWith(preferences: false) : selection,
+      protocolMode: mode,
     );
   }
   WebDavSyncConfiguration withAuto(bool enabled) => WebDavSyncConfiguration(
@@ -194,12 +219,14 @@ class WebDavSyncConfiguration {
     credentialsSaved: credentialsSaved,
     pendingClear: pendingClear,
     selection: selection,
+    protocolMode: protocolMode,
   );
   WebDavSyncConfiguration awaitingClear() => WebDavSyncConfiguration(
     endpointUrl: endpointUrl,
     username: username,
     pendingClear: true,
     selection: selection,
+    protocolMode: protocolMode,
   );
 }
 
@@ -275,6 +302,10 @@ class WebDavSyncState extends ChangeNotifier {
   String? _lastSummary;
   String? get lastSummary => _lastSummary;
   bool get credentialsConfigured => _configuration.credentialsSaved;
+  bool get encryptionPassphraseStatusKnown => _credentialsScope == currentScope;
+  bool get encryptionPassphraseConfigured =>
+      encryptionPassphraseStatusKnown &&
+      (_credentials?.encryptionPassphrase.isNotEmpty ?? false);
   bool get pendingClear => _configuration.pendingClear;
   bool get canClearCredentials =>
       pendingClear || credentialsConfigured || _configuration.anonymous;
@@ -291,7 +322,7 @@ class WebDavSyncState extends ChangeNotifier {
       .convert(
         utf8.encode(
           jsonEncode([
-            configuration.endpointUrl,
+            configuration.credentialEndpoint,
             configuration.username,
             profileId,
           ]),
@@ -299,9 +330,11 @@ class WebDavSyncState extends ChangeNotifier {
       )
       .toString();
   String get currentScope => scopeFor(_configuration);
-  File get currentJournalFile => File(
-    p.join(journalFile.parent.path, 'webdav-$currentScope-$_journalEpoch.json'),
-  );
+  File get currentJournalFile =>
+      File(p.join(journalFile.parent.path, configurationJournalFileName));
+  String get configurationJournalFileName => _configuration.protocolMode.isV3
+      ? 'webdav-$currentScope-${_configuration.protocolMode.name}-$_journalEpoch.json'
+      : 'webdav-$currentScope-$_journalEpoch.json';
   String _journalEpoch = 'initial';
   bool get hasSelectedData => _configuration.selection.any;
   static const _noSelection = '至少选择一项同步范围。全不选时不会联网。';
@@ -332,7 +365,9 @@ class WebDavSyncState extends ChangeNotifier {
       !pendingClear &&
       _protocolAllowed &&
       _configuration.endpointUrl.isNotEmpty &&
-      (_configuration.anonymous || credentialsConfigured);
+      (_configuration.protocolMode.isEncrypted
+          ? credentialsConfigured
+          : (_configuration.anonymous || credentialsConfigured));
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -442,6 +477,8 @@ class WebDavSyncState extends ChangeNotifier {
     bool anonymous = false,
     bool? allowInsecureHttp,
     WebDavSyncSelection? selection,
+    WebDavProtocolMode? protocolMode,
+    String encryptionPassphrase = '',
   }) async {
     if (_disposed || _busy) return false;
     if (pendingClear) {
@@ -468,13 +505,16 @@ class WebDavSyncState extends ChangeNotifier {
       if (_pendingCredentialOperation != null) {
         throw const WebDavSyncException('CREDENTIAL_STORE_BUSY');
       }
+      final nextMode = protocolMode ?? _configuration.protocolMode;
       final endpoint = HttpWebDavTransport.normalizeEndpoint(
         endpointUrl,
         allowInsecureHttp: true,
+        collection: nextMode.isV3,
       ).toString();
       final user = anonymous ? '' : username.trim();
       final same =
-          endpoint == _configuration.endpointUrl &&
+          HttpWebDavTransport.credentialEndpoint(endpoint) ==
+              _configuration.credentialEndpoint &&
           user == _configuration.username &&
           anonymous == _configuration.anonymous;
       final allowHttp =
@@ -493,14 +533,24 @@ class WebDavSyncState extends ChangeNotifier {
           RegExp(r'[\x00-\x1f\x7f]').hasMatch(user + password)) {
         throw const WebDavSyncException('INVALID_WEBDAV_CREDENTIALS');
       }
-      final nextSelection = selection ?? _configuration.selection;
+      if (encryptionPassphrase.codeUnits.length >
+              webDavCryptoMaxPassphraseCodeUnits ||
+          encryptionPassphrase.trim().isEmpty &&
+              encryptionPassphrase.isNotEmpty) {
+        throw const WebDavSyncException('INVALID_WEBDAV_PASSPHRASE');
+      }
+      final requestedSelection = selection ?? _configuration.selection;
+      final nextSelection = nextMode.isV3
+          ? requestedSelection.copyWith(preferences: false)
+          : requestedSelection;
       final next = WebDavSyncConfiguration(
         selection: nextSelection,
         endpointUrl: endpoint,
         username: user,
         anonymous: anonymous,
-        credentialsSaved: !anonymous,
+        credentialsSaved: !anonymous || nextMode.isEncrypted,
         allowInsecureHttp: allowHttp,
+        protocolMode: nextMode,
         autoEnabled:
             same &&
             !httpDisabled &&
@@ -508,12 +558,51 @@ class WebDavSyncState extends ChangeNotifier {
             nextSelection.any,
       );
       final scope = scopeFor(next);
-      if (!anonymous && password.isNotEmpty) {
+      var passphraseToSave = encryptionPassphrase;
+      WebDavCredentials? existingCredentials = _credentialsScope == scope
+          ? _credentials
+          : null;
+      if (existingCredentials == null &&
+          (passphraseToSave.isNotEmpty ||
+              nextMode.isEncrypted && password.isEmpty)) {
+        existingCredentials = await _withCredentialStore(
+          () => _credentialStore.read(scope: scope),
+        );
+      }
+      if (nextMode.isEncrypted &&
+          (passphraseToSave.isEmpty &&
+              (existingCredentials?.encryptionPassphrase ?? '').isEmpty)) {
+        throw const WebDavSyncException('WEBDAV_PASSPHRASE_REQUIRED');
+      }
+      if (nextMode.isEncrypted) {
+        final checkedPassphrase = passphraseToSave.isEmpty
+            ? existingCredentials!.encryptionPassphrase
+            : passphraseToSave;
+        if (checkedPassphrase.trim().isEmpty ||
+            checkedPassphrase.length > webDavCryptoMaxPassphraseCodeUnits) {
+          throw const WebDavSyncException('INVALID_WEBDAV_PASSPHRASE');
+        }
+      }
+      if ((!anonymous && password.isNotEmpty) || passphraseToSave.isNotEmpty) {
+        final passwordToSave = anonymous
+            ? ''
+            : password.isNotEmpty
+            ? password
+            : existingCredentials?.password ?? '';
+        if (!anonymous && passwordToSave.isEmpty) {
+          throw const WebDavSyncException('USERNAME_AND_PASSWORD_REQUIRED');
+        }
         try {
           _phase = 'credential_write';
           await _withCredentialStore(
             () => _credentialStore.write(
-              WebDavCredentials(username: user, password: password),
+              WebDavCredentials(
+                username: user,
+                password: passwordToSave,
+                encryptionPassphrase: passphraseToSave.isEmpty
+                    ? existingCredentials?.encryptionPassphrase ?? ''
+                    : passphraseToSave,
+              ),
               scope: scope,
             ),
           );
@@ -542,8 +631,17 @@ class WebDavSyncState extends ChangeNotifier {
       cancel();
       _configuration = next;
       _httpRevoked = false;
-      _credentials = !anonymous && password.isNotEmpty
-          ? WebDavCredentials(username: user, password: password)
+      _credentials =
+          (!anonymous && password.isNotEmpty) || passphraseToSave.isNotEmpty
+          ? WebDavCredentials(
+              username: user,
+              password: password.isNotEmpty
+                  ? password
+                  : existingCredentials?.password ?? '',
+              encryptionPassphrase: passphraseToSave.isNotEmpty
+                  ? passphraseToSave
+                  : existingCredentials?.encryptionPassphrase ?? '',
+            )
           : (!anonymous && same && _credentialsScope == scope
                 ? _credentials
                 : null);
@@ -744,7 +842,9 @@ class WebDavSyncState extends ChangeNotifier {
       }
       final scope = currentScope;
       WebDavCredentials? credentials;
-      if (!_configuration.anonymous) {
+      final needsSecureCredentials =
+          !_configuration.anonymous || _configuration.protocolMode.isEncrypted;
+      if (needsSecureCredentials) {
         _phase = 'credential_read';
         try {
           credentials = _credentialsScope == scope
@@ -764,7 +864,9 @@ class WebDavSyncState extends ChangeNotifier {
           return;
         }
         if (credentials == null ||
-            credentials.username != _configuration.username) {
+            credentials.username != _configuration.username ||
+            (_configuration.protocolMode.isEncrypted &&
+                credentials.encryptionPassphrase.isEmpty)) {
           throw const WebDavSyncException('CREDENTIALS_REQUIRED');
         }
       }
@@ -772,33 +874,72 @@ class WebDavSyncState extends ChangeNotifier {
       _credentials = credentials;
       _credentialsScope = scope;
       _phase = 'transport';
-      transport =
-          _transportFactory?.call(
-            _configuration.endpointUrl,
-            credentials?.username ?? '',
-            credentials?.password ?? '',
-          ) ??
-          HttpWebDavTransport(
-            endpointUrl: _configuration.endpointUrl,
-            username: credentials?.username ?? '',
-            password: credentials?.password ?? '',
-            allowInsecureHttp: _configuration.allowInsecureHttp,
-          );
+      if (_configuration.protocolMode.isV3) {
+        transport = HttpWebDavTransport(
+          endpointUrl: _configuration.endpointUrl,
+          username: _configuration.anonymous ? '' : credentials?.username ?? '',
+          password: _configuration.anonymous ? '' : credentials?.password ?? '',
+          allowInsecureHttp: _configuration.allowInsecureHttp,
+          v3Encrypted: _configuration.protocolMode.isEncrypted,
+        );
+      } else {
+        transport =
+            _transportFactory?.call(
+              _configuration.endpointUrl,
+              credentials?.username ?? '',
+              credentials?.password ?? '',
+            ) ??
+            HttpWebDavTransport(
+              endpointUrl: _configuration.endpointUrl,
+              username: credentials?.username ?? '',
+              password: credentials?.password ?? '',
+              allowInsecureHttp: _configuration.allowInsecureHttp,
+            );
+      }
       _transport = transport;
-      final result = await WebDavSyncCoordinator.sync(
-        store: StorageWebDavSyncStore(
+      final (
+        result,
+        skippedHistory,
+        skippedFavorites,
+        skippedSubscriptions,
+        skippedRemote,
+      ) = await SyncCoordinator.serialize(() async {
+        final store = StorageWebDavSyncStore(
           database,
           selection: selection,
           isCancelled: cancelled,
           preferencesStore: _preferencesStore?.call(),
-        ),
-        selection: selection,
-        journalStore: FileWebDavSyncJournalStore(currentJournalFile),
-        remote: transport,
-        nowMs: _clock().millisecondsSinceEpoch,
-        isCancelled: cancelled,
-        onPhase: (phase) => _phase = phase,
-      );
+        );
+        if (_configuration.protocolMode.isV3) {
+          final v3 = await WebDavV3SyncCoordinator.sync(
+            store: store,
+            journalFile: currentJournalFile,
+            remote: transport! as WebDavV3Remote,
+            encrypted: _configuration.protocolMode.isEncrypted,
+            passphrase: credentials?.encryptionPassphrase,
+            selection: selection,
+            isCancelled: cancelled,
+            onPhase: (phase) => _phase = phase,
+          );
+          return (
+            v3.applied,
+            v3.skippedHistory,
+            v3.skippedFavorites,
+            v3.skippedSubscriptions,
+            v3.skippedRemote,
+          );
+        }
+        final v2 = await WebDavSyncCoordinator.sync(
+          store: store,
+          selection: selection,
+          journalStore: FileWebDavSyncJournalStore(currentJournalFile),
+          remote: transport!,
+          nowMs: _clock().millisecondsSinceEpoch,
+          isCancelled: cancelled,
+          onPhase: (phase) => _phase = phase,
+        );
+        return (v2, 0, 0, 0, 0);
+      });
       if (cancelled()) return;
       _lastSyncedAt = _clock();
       final counts = <String>[
@@ -813,11 +954,24 @@ class WebDavSyncState extends ChangeNotifier {
                     ? '安全偏好已同步'
                     : '安全偏好保留本地修改（待下轮同步）'),
       ];
-      final skippedNotice =
-          selection.subscriptions && result.after.skippedSubscriptions > 0
-          ? '；${result.after.skippedSubscriptions} 条不支持安全同步已跳过，请在本机添加。'
-          : '';
-      _lastSummary = '同步完成：${counts.join('，')}$skippedNotice';
+      if (_configuration.protocolMode.isV3) {
+        final skipped = [
+          if (skippedHistory > 0) '跳过历史 $skippedHistory 条',
+          if (skippedFavorites > 0) '跳过收藏 $skippedFavorites 条',
+          if (skippedSubscriptions > 0) '跳过订阅 $skippedSubscriptions 条',
+          if (skippedRemote > 0) '保留不可映射远端记录 $skippedRemote 条',
+          if (selection.subscriptions && result.after.skippedSubscriptions > 0)
+            '本机另有 ${result.after.skippedSubscriptions} 条不支持安全同步的订阅未上传',
+        ];
+        _lastSummary =
+            '同步完成：${counts.join('，')}${skipped.isEmpty ? '' : '；${skipped.join('，')}'}';
+      } else {
+        final skippedNotice =
+            selection.subscriptions && result.after.skippedSubscriptions > 0
+            ? '；${result.after.skippedSubscriptions} 条不支持安全同步已跳过，请在本机添加。'
+            : '';
+        _lastSummary = '同步完成：${counts.join('，')}$skippedNotice';
+      }
       _lastNotice = _lastSummary;
       _credentialStoreError = null;
       _onSynced?.call();

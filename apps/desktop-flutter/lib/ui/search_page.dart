@@ -24,6 +24,7 @@ import 'dart:math' as math;
 import '../core/navigation_playback_target.dart';
 import '../core/resume_matching.dart';
 import '../core/site_group.dart';
+import '../core/search_site_scope.dart';
 
 import 'package:flutter/material.dart';
 
@@ -47,6 +48,7 @@ import 'search_result_view.dart';
 import 'shell_dock_insets.dart';
 import 'shell_navigation.dart';
 import 'tokens.dart';
+import 'aggregate_search_settings.dart';
 
 double _textHeight(BuildContext context, TextStyle? style) {
   final painter = TextPainter(
@@ -126,6 +128,7 @@ class SearchPage extends StatefulWidget {
     super.key,
     required this.state,
     this.initialKeyword,
+    this.initialSiteKey,
     this.identityHint,
     this.resumeSeed,
     this.useExistingResults = false,
@@ -142,6 +145,9 @@ class SearchPage extends StatefulWidget {
 
   /// 预填关键词（纯 TMDB 详情页「搜索站源」入口带入标题，`04` §6.2）。
   final String? initialKeyword;
+
+  /// An explicit source always wins over the default scope and participant list.
+  final String? initialSiteKey;
 
   /// 身份提示（`tmdbId`），便于搜索结果自动匹配（`04` §6.2）。
   final TmdbIdentity? identityHint;
@@ -196,7 +202,18 @@ class _SearchPageState extends State<SearchPage> {
   // ---- 搜索范围（对齐上游 SearchFragment 的 scope 菜单）----
 
   /// 范围：限定站点 key；空串 = 不限定。
-  String _scopeSiteKey = '';
+  String _scopeSite = '';
+  bool _implicitSite = false;
+
+  // Only an explicit single-site request can bypass the participant list.
+  // Re-evaluate on each read because the list can change in the open page.
+  String get _scopeSiteKey {
+    if (!_implicitSite) return _scopeSite;
+    final participants = _state.aggregateSearchSiteKeys;
+    return participants == null || participants.contains(_scopeSite)
+        ? _scopeSite
+        : '';
+  }
 
   /// 范围：限定分组；空串 = 不限定。与 [_scopeSiteKey] 互斥。
   String _scopeGroup = '';
@@ -218,6 +235,25 @@ class _SearchPageState extends State<SearchPage> {
     super.initState();
     widget.state.addListener(_onStateChanged);
     _similarity = widget.state.searchSimilarity;
+    final existing = widget.useExistingResults
+        ? widget.state.activeSearch
+        : null;
+    _implicitSite = existing == null &&
+        (widget.initialSiteKey?.trim().isEmpty ?? true);
+    _scopeSite = defaultSearchSiteKey(
+      explicitSiteKey: widget.initialSiteKey ?? existing?.siteKey,
+      aggregate: widget.state.searchAggregate,
+      homeSite:
+          widget.state.selectedSite != null &&
+              !widget.state.isSiteBlocked(widget.state.selectedSite!.key)
+          ? widget.state.selectedSite
+          : null,
+    );
+    if (existing != null && (widget.initialSiteKey?.trim().isEmpty ?? true)) {
+      // An existing explicit all/group scope is not a request for the new default.
+      _scopeSite = existing.siteKey;
+      _scopeGroup = existing.group;
+    }
     _controller.addListener(_onInputChanged);
     final keyword = widget.initialKeyword?.trim() ?? '';
     if (keyword.isNotEmpty) {
@@ -262,6 +298,7 @@ class _SearchPageState extends State<SearchPage> {
     final snapshot = widget.navigationSearchSnapshot;
     final text = _controller.text.trim();
     if (snapshot == null ||
+        _state.aggregateSearchSiteKeys != null ||
         _scopeScoped ||
         !_state.acceptsNavigationSearchSnapshot(text, snapshot)) {
       return widget.navigationTarget == null || active?.keyword == text
@@ -391,6 +428,7 @@ class _SearchPageState extends State<SearchPage> {
     final snapshot = widget.navigationSearchSnapshot;
     final reuse =
         !_submittedInitialSearch &&
+        _state.aggregateSearchSiteKeys == null &&
         !_scopeScoped &&
         snapshot != null &&
         _state.acceptsNavigationSearchSnapshot(text, snapshot);
@@ -398,7 +436,15 @@ class _SearchPageState extends State<SearchPage> {
     if (reuse) {
       await _state.searchNavigationFallback(text, snapshot);
     } else {
-      await _state.searchAll(text, siteKey: _scopeSiteKey, group: _scopeGroup);
+      final keys = _state.aggregateSearchSiteKeys;
+      await _state.searchAll(
+        text,
+        siteKey: _scopeSiteKey,
+        group: _scopeGroup,
+        scope: _scopeSiteKey.isNotEmpty || keys == null
+            ? null
+            : SearchSiteScope.only(keys),
+      );
     }
   }
 
@@ -524,14 +570,15 @@ class _SearchPageState extends State<SearchPage> {
 
   void _onScopeSelected(String value) {
     setState(() {
+      _implicitSite = false;
       if (value == 'all') {
-        _scopeSiteKey = '';
+        _scopeSite = '';
         _scopeGroup = '';
       } else if (value == 'site') {
-        _scopeSiteKey = _state.selectedSite?.key ?? '';
+        _scopeSite = _state.selectedSite?.key ?? '';
         _scopeGroup = '';
       } else if (value.startsWith('group:')) {
-        _scopeSiteKey = '';
+        _scopeSite = '';
         _scopeGroup = value.substring('group:'.length);
       }
     });
@@ -753,6 +800,12 @@ class _SearchPageState extends State<SearchPage> {
             icon: const Icon(Icons.auto_awesome_outlined),
           ),
           _buildScopeButton(math.min(300 * scale, constraints.maxWidth / 2)),
+          IconButton(
+            key: const ValueKey('search-aggregate-settings'),
+            tooltip: '聚合搜索设置',
+            onPressed: () => showAggregateSearchSettings(context, _state),
+            icon: const Icon(Icons.tune_outlined),
+          ),
           const SizedBox(width: AppSpace.md),
           FilledButton.icon(
             onPressed: searching ? null : _submit,
@@ -1219,6 +1272,15 @@ class _SearchPageState extends State<SearchPage> {
       onLoadMore: _state.loadMoreSearch,
       onSimilarityChanged: _persistSimilarity,
       initialSimilarity: _similarity,
+      mergeResults: _state.searchAggregateMerge,
+      onMergeChanged: (value) async {
+        final ok = await _state.setAggregateSearchPreferences(merge: value);
+        if (!ok && mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('聚合搜索设置保存失败，请检查配置目录权限')),
+          );
+        }
+      },
       onTapItem: _openItem,
       onOpenFolder: _browseSearchFolder,
     );
