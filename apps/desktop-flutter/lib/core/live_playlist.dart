@@ -19,6 +19,7 @@ import 'dart:convert';
 
 import 'app_error.dart';
 import 'live_catchup.dart';
+import 'live_timeshift.dart';
 import 'protocol.dart';
 
 // ---------------------------------------------------------------------------
@@ -75,10 +76,7 @@ Map<String, String> _headerParams(String query) {
 String _valueAfter(String line, String key) {
   final index = line.toLowerCase().indexOf(key.toLowerCase());
   if (index < 0) return '';
-  return line
-      .substring(index + key.length)
-      .trim()
-      .replaceAll('"', '');
+  return line.substring(index + key.length).trim().replaceAll('"', '');
 }
 
 // ---------------------------------------------------------------------------
@@ -101,6 +99,7 @@ class _DraftChannel {
   final String group;
   final List<String> urls = [];
   CatchupSpec catchup = CatchupSpec.none;
+  LiveTimeshiftSpec? timeshift;
   final Map<String, String> header = {};
   final Map<String, String> extras = {};
 
@@ -113,6 +112,7 @@ class _DraftChannel {
     group: group,
     header: HeaderMap(Map<String, Object?>.from(header)),
     catchup: catchup,
+    timeshift: timeshift,
     extra: Map.unmodifiable(extras),
   );
 }
@@ -482,6 +482,7 @@ LivePlaylist _parseJson(String sourceName, String text, int rawLines) {
         asNonEmptyString(channelMap['origin']),
       );
       // JSON 直播源的回看参数：既接受嵌套对象，也接受扁平字段。
+      channel.timeshift = LiveTimeshiftSpec.fromJson(channelMap['timeshift']);
       final nested = CatchupSpec.fromJson(channelMap['catchup']);
       final flat = CatchupSpec(
         type:

@@ -331,6 +331,12 @@ void main() {
       expect(find.text('手动输入地址'), findsOneWidget);
       expect(find.text('同步设置'), findsOneWidget);
       expect(find.text('已授权对端'), findsOneWidget);
+      expect(find.byKey(const ValueKey('lan-mesh-open')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('lan-mesh-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('lan-mesh-dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('lan-mesh-close')));
+      await tester.pumpAndSettle();
       expect(find.text('推送到设备'), findsNothing, reason: '无对端时不显示推送按钮');
     });
 

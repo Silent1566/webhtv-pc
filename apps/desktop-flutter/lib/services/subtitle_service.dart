@@ -19,6 +19,7 @@ import 'dart:typed_data';
 import '../core/app_error.dart';
 import '../core/protocol.dart';
 import '../core/subtitle.dart';
+import '../core/subtitle_header_repair.dart';
 import '../core/text_codec.dart';
 
 /// 已解码的字幕文档。
@@ -101,7 +102,16 @@ class SubtitleService implements SubtitleLoader {
     }
 
     final raw = await _read(url, headers);
-    if (raw.bytes.isEmpty) {
+    final repairAss = format == 'ass' && hasTruncatedAssHeader(raw.bytes);
+    final bytes = repairAss ? repairTruncatedAssHeader(raw.bytes) : raw.bytes;
+    if (bytes.length > maxBytes) {
+      throw AppError(
+        AppErrorKind.subtitleTooLarge,
+        '字幕内容超过大小上限（${maxBytes ~/ (1024 * 1024)} MiB）',
+        detail: '${bytes.length} bytes',
+      );
+    }
+    if (bytes.isEmpty) {
       throw AppError(
         AppErrorKind.subtitleEmpty,
         '字幕内容为空',
@@ -109,7 +119,9 @@ class SubtitleService implements SubtitleLoader {
       );
     }
 
-    final decoded = _decode(raw.bytes, raw.declaredCharset, url);
+    final decoded = repairAss
+        ? (text: decodeRepairedAssHeader(bytes), charset: 'utf-16le')
+        : _decode(bytes, raw.declaredCharset, url);
     if (decoded.text.trim().isEmpty) {
       throw AppError(
         AppErrorKind.subtitleEmpty,
@@ -125,7 +137,7 @@ class SubtitleService implements SubtitleLoader {
       // 必须如实记录用了哪个编码，便于用户按日志定位乱码。
       encoding: decoded.charset,
       sourceUrl: url,
-      byteLength: raw.bytes.length,
+      byteLength: bytes.length,
     );
   }
 
@@ -205,13 +217,14 @@ class SubtitleService implements SubtitleLoader {
         detail: '${bytes.length} bytes',
       );
     }
-    return _RawSubtitle(bytes: bytes, encoding: 'identity', declaredCharset: null);
+    return _RawSubtitle(
+      bytes: bytes,
+      encoding: 'identity',
+      declaredCharset: null,
+    );
   }
 
-  Future<_RawSubtitle> _fetch(
-    Uri uri,
-    Map<String, String> headers,
-  ) async {
+  Future<_RawSubtitle> _fetch(Uri uri, Map<String, String> headers) async {
     var current = uri;
     for (var redirect = 0; redirect <= maxRedirects; redirect++) {
       final response = await _request(current, headers);
@@ -316,7 +329,8 @@ class SubtitleService implements SubtitleLoader {
       throw AppError(
         AppErrorKind.subtitleNetwork,
         '字幕下载失败：DNS 解析或连接失败',
-        detail: '${redactUrl(uri.toString())} '
+        detail:
+            '${redactUrl(uri.toString())} '
             '(${error.osError?.message ?? error.message})',
         retryable: true,
         cause: error,
@@ -332,10 +346,7 @@ class SubtitleService implements SubtitleLoader {
   }
 
   /// 读取响应体并强制大小上限（超限时主动取消订阅，避免内存被占满）。
-  Future<List<int>> _readBounded(
-    HttpClientResponse response,
-    Uri uri,
-  ) async {
+  Future<List<int>> _readBounded(HttpClientResponse response, Uri uri) async {
     final builder = BytesBuilder(copy: false);
     final completer = Completer<void>();
     late StreamSubscription<List<int>> subscription;

@@ -14,6 +14,23 @@ const String webDavSyncDocumentFormat = 'webhtv-pc-sync';
 const int webDavSyncSchemaVersion = 2;
 const String webDavSubscriptionContentType = 'webdav-subscription';
 
+enum WebDavProtocolMode { v2Plain, v3Plain, v3Encrypted }
+
+extension WebDavProtocolModeName on WebDavProtocolMode {
+  String get label => switch (this) {
+    WebDavProtocolMode.v2Plain => 'PC v2（明文）',
+    WebDavProtocolMode.v3Plain => 'Android v3（明文）',
+    WebDavProtocolMode.v3Encrypted => 'Android v3（加密）',
+  };
+  String get namespace => switch (this) {
+    WebDavProtocolMode.v2Plain => 'webhtv-pc-sync-v1.json',
+    WebDavProtocolMode.v3Plain => 'dottyback-plain-v3',
+    WebDavProtocolMode.v3Encrypted => 'dottyback-encrypted-v3',
+  };
+  bool get isV3 => this != WebDavProtocolMode.v2Plain;
+  bool get isEncrypted => this == WebDavProtocolMode.v3Encrypted;
+}
+
 class WebDavSyncSelection {
   const WebDavSyncSelection({
     this.history = true,
@@ -339,6 +356,7 @@ class WebDavFavoriteItem {
     required this.title,
     this.subtitle,
     this.vodPic = '',
+    this.sourceDigest = '',
     required this.updatedAt,
   });
 
@@ -348,6 +366,7 @@ class WebDavFavoriteItem {
   final String title;
   final String? subtitle;
   final String vodPic;
+  final String sourceDigest;
   final int updatedAt;
 
   String get matchKey => buildWebDavFavoriteMatchKey(
@@ -363,6 +382,8 @@ class WebDavSyncSnapshot {
     this.history = const <WebDavHistoryItem>[],
     this.favorites = const <WebDavFavoriteItem>[],
     this.knownHistorySourceDigests = const <String>{},
+    this.knownHistorySourceUrls = const <String, String>{},
+    this.knownHistorySourceClearTimes = const <String, int>{},
     this.historyRowIds = const <String, int>{},
     this.historyRowFingerprints = const <int, String>{},
     this.historyDeletions = const <String, int>{},
@@ -375,6 +396,12 @@ class WebDavSyncSnapshot {
   final List<WebDavHistoryItem> history;
   final List<WebDavFavoriteItem> favorites;
   final Set<String> knownHistorySourceDigests;
+
+  /// Safe source URLs keyed by the portable source digest; never serialized.
+  final Map<String, String> knownHistorySourceUrls;
+
+  /// Explicit local source-wide clear intent; no per-episode widening.
+  final Map<String, int> knownHistorySourceClearTimes;
   final Map<String, int> historyRowIds;
   final Map<int, String> historyRowFingerprints;
   final Map<String, int> historyDeletions;

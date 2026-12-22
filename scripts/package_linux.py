@@ -28,7 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SIDECAR_FILES = {
     "spider-host-python": ["host.py", "webhtv_ipc.py", "webhtv_catvod.py", "base/__init__.py", "base/spider.py"],
     "spider-host-js": ["host.js", "sandbox_worker.js", "esm_shim.js", "tvbox_globals.js", "package.json", "package-lock.json"],
-    "spider-host-jvm": ["host.jar", "lib/THIRD-PARTY-NOTICES.md"],
+    "spider-host-jvm": ["host.jar", "lib/THIRD-PARTY-NOTICES.md",
+                        "lib/LICENSE-Chicory.txt", "lib/LICENSE-FongMi.txt"],
 }
 EXCLUDED = {"fixtures", "manifests", "spiders", "test", "tests", "__pycache__", ".git", ".cache", "logs", "user-data", "credentials", ".env", "cookies.txt", "credentials.json"}
 BASE_LIBRARIES = re.compile(r"^(?:ld-linux.*|lib(?:c|m|dl|pthread|rt|resolv|util|nss_[^.]+)\.so(?:\..*)?)$")

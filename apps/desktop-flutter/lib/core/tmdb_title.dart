@@ -137,7 +137,7 @@ final RegExp _explicitSeasonPattern = RegExp(
 
 /// 推送 URL（`01` §5.4 推送标题守卫）。
 final RegExp pushUrlPattern = RegExp(
-  r'^(?:https?|rtsp|rtmp|mms|magnet|ed2k|thunder|video|file):\S+$',
+  r'^(?:(?:https?|rtsp|rtmp|mms|magnet|ed2k|thunder|video|file):\S+|ed2k://\|file\|.*?\|\d+\|[0-9a-f]{32}\|/?)$',
   caseSensitive: false,
 );
 

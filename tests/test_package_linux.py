@@ -17,6 +17,7 @@ import zipfile
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/package_linux.py"
+PROBE_MODULES = ("requests", "Crypto", "lxml", "bs4", "cryptography", "pywasm", "numpy")
 
 
 def make_python_fixture(directory, lock_path, executable=None):
@@ -30,18 +31,32 @@ def make_python_fixture(directory, lock_path, executable=None):
              "lib/python3.14/LICENSE.txt": b"CPython license", "lib/python3.14/os.py": b"# os",
              "lib/python3.14/encodings/__init__.py": b"# encodings"}
     site = "lib/python3.14/site-packages/"
-    for name in ("requests", "Crypto", "lxml", "bs4"):
+    for name in PROBE_MODULES:
         files[site + name + "/__init__.py"] = b"# fixture"
     files[site + "lxml/etree.cpython-314-x86_64-linux-gnu.so"] = elf
     files[site + "Crypto/Cipher/_raw_aes.abi3.so"] = elf
+    files[site + "cryptography/hazmat/bindings/_rust.abi3.so"] = elf
+    files[site + "numpy/_core/_multiarray_umath.cpython-314-x86_64-linux-gnu.so"] = elf
     for package in lock["packages"]:
         prefix = site + package["name"].replace("-", "_") + "-" + package["version"] + ".dist-info/"
         files[prefix + "METADATA"] = f'Name: {package["name"]}\nVersion: {package["version"]}\n'.encode()
-        interpreter, abi, platforms = package["filename"][:-4].split("-")[-3:]
-        files[prefix + "WHEEL"] = ("Wheel-Version: 1.0\n" + "".join(
-            f"Tag: {interpreter}-{abi}-{platform}\n" for platform in platforms.split("."))).encode()
+        if package.get("packaging") == "sdist-pure":
+            pywasm_sources = {"LICENSE": b"pywasm fixture license\n",
+                             "pywasm/__init__.py": files[site + "pywasm/__init__.py"],
+                             "pywasm/binary.py": b"# fixture binary\n"}
+            package["sourceFiles"] = {name: hashlib.sha256(data).hexdigest()
+                                      for name, data in pywasm_sources.items()}
+            for name, data in pywasm_sources.items():
+                if name.startswith("pywasm/"):
+                    files[site + name] = data
+            files[prefix + "WHEEL"] = b"Wheel-Version: 1.0\nTag: py3-none-any\n"
+            files[prefix + "LICENSE"] = pywasm_sources["LICENSE"]
+        else:
+            interpreter, abi, platforms = package["filename"][:-4].split("-")[-3:]
+            files[prefix + "WHEEL"] = ("Wheel-Version: 1.0\n" + "".join(
+                f"Tag: {interpreter}-{abi}-{platform}\n" for platform in platforms.split("."))).encode()
+            files[prefix + "licenses/LICENSE"] = b"license"
         files[prefix + "RECORD"] = b"fixture"
-        files[prefix + "licenses/LICENSE"] = b"license"
     directory.mkdir(parents=True, exist_ok=True)
     archive = directory / "python-runtime.zip"
     with zipfile.ZipFile(archive, "w") as stream:
@@ -53,7 +68,7 @@ def make_python_fixture(directory, lock_path, executable=None):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest = {"schemaVersion": 1, "platform": "linux-x64", "pythonVersion": "3.14.10",
                 "archive": "python-runtime.zip", "archiveSha256": digest,
-                "probeModules": ["requests", "Crypto", "lxml", "bs4"],
+                "probeModules": list(PROBE_MODULES),
                 "packages": [{"name": p["name"], "version": p["version"]} for p in lock["packages"]],
                 "files": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                           for name, data in sorted(files.items())]}
@@ -105,8 +120,10 @@ class PackageLinuxTests(unittest.TestCase):
         jvm = self.repo / "sidecars/spider-host-jvm"
         jvm.mkdir(parents=True)
         with zipfile.ZipFile(jvm / "host.jar", "w") as z:
-            z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nClass-Path: lib/dep.jar\n\n")
-        self.put(jvm / "lib/dep.jar", "dependency")
+            z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nClass-Path: lib/chicory-runtime-android.jar\n\n")
+        self.put(jvm / "lib/chicory-runtime-android.jar", "Chicory runtime")
+        self.put(jvm / "lib/LICENSE-Chicory.txt", "Chicory license")
+        self.put(jvm / "lib/LICENSE-FongMi.txt", "FongMi license")
         self.put(jvm / "lib/THIRD-PARTY-NOTICES.md", "JVM notices")
         self.put(jvm / "lib/unreferenced.jar", "do not ship")
         self.tools = self.root / "tools"
@@ -238,7 +255,10 @@ class PackageLinuxTests(unittest.TestCase):
         self.assertTrue((app / "runtime/node/node").stat().st_mode & 0o111)
         self.assertTrue((app / "lib/libalias.so").is_symlink())
         self.assertEqual(os.readlink(app / "lib/libalias.so"), "libflutter_linux_gtk.so")
-        for name in ["sidecars/spider-host-jvm/lib/dep.jar", "sidecars/spider-host-jvm/lib/THIRD-PARTY-NOTICES.md",
+        for name in ["sidecars/spider-host-jvm/lib/chicory-runtime-android.jar",
+                     "sidecars/spider-host-jvm/lib/LICENSE-Chicory.txt",
+                     "sidecars/spider-host-jvm/lib/LICENSE-FongMi.txt",
+                     "sidecars/spider-host-jvm/lib/THIRD-PARTY-NOTICES.md",
                      "sidecars/spider-host-js/package-lock.json", "sidecars/spider-host-js/node_modules/prod/LICENSE",
                      "runtime/node/LICENSE", "BUILD-INFO.json", "THIRD-PARTY-NOTICES.txt"]:
             self.assertTrue((app / name).is_file(), name)
@@ -262,6 +282,9 @@ class PackageLinuxTests(unittest.TestCase):
             for name in ("python-runtime.zip", "bundle.json"):
                 self.assertEqual((payload / "runtime/python" / name).read_bytes(), (self.python_runtime / name).read_bytes())
             self.validator.validate_bundle(payload / "runtime/python")
+            for name in ("chicory-runtime-android.jar", "LICENSE-Chicory.txt", "LICENSE-FongMi.txt"):
+                relative = "sidecars/spider-host-jvm/lib/" + name
+                self.assertEqual((payload / relative).read_bytes(), (self.repo / relative).read_bytes())
         self.assertIn("Version: 1.2.3~dev-9", control)
         self.assertIn("libcontrolled1", control)
         self.assertTrue((deb / "usr/share/applications/webhtv-pc.desktop").is_file())
@@ -299,7 +322,9 @@ class PackageLinuxTests(unittest.TestCase):
         self.put(sentinel, "existing artifact")
         targets = [self.bundle / "webhtv_pc", self.node / "LICENSE",
                    self.repo / "sidecars/spider-host-js/node_modules/prod/index.js",
-                   self.repo / "sidecars/spider-host-jvm/lib/dep.jar",
+                   self.repo / "sidecars/spider-host-jvm/lib/chicory-runtime-android.jar",
+                   self.repo / "sidecars/spider-host-jvm/lib/LICENSE-Chicory.txt",
+                   self.repo / "sidecars/spider-host-jvm/lib/LICENSE-FongMi.txt",
                    self.repo / "sidecars/spider-host-jvm/lib/THIRD-PARTY-NOTICES.md"]
         # Removing the installed production package, not an arbitrary JS module, breaks staging.
         targets[2] = self.repo / "sidecars/spider-host-js/node_modules/prod"
@@ -542,7 +567,7 @@ class PackageLinuxTests(unittest.TestCase):
         subprocess.run(["/usr/bin/dpkg-deb", "--extract", str(artifact), str(dest)], check=True, capture_output=True)
         self.assertTrue((dest / "opt/webhtv-pc/runtime/node/node").stat().st_mode & 0o111)
         self.assertTrue((dest / "opt/webhtv-pc/lib/libalias.so").is_symlink())
-        self.assertEqual((dest / "opt/webhtv-pc/sidecars/spider-host-jvm/lib/dep.jar").read_text(), "dependency")
+        self.assertEqual((dest / "opt/webhtv-pc/sidecars/spider-host-jvm/lib/chicory-runtime-android.jar").read_text(), "Chicory runtime")
 
 
 class LinuxCMakePythonTests(unittest.TestCase):

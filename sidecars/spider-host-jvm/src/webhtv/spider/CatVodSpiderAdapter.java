@@ -36,6 +36,7 @@ public final class CatVodSpiderAdapter extends Spider {
     private final android.content.Context context;
     private final String targetClassName;
     private boolean inited;
+    private boolean initializing;
     private boolean closed;
 
     public CatVodSpiderAdapter(Object catVodSpider, android.content.Context context) {
@@ -74,12 +75,19 @@ public final class CatVodSpiderAdapter extends Spider {
      */
     @Override
     public void init(String extend) {
-        if (inited) {
-            return;
+        synchronized (this) {
+            if (inited) return;
+            // 不持锁执行站源：源可能等待另一线程回调 init，进行中的调用必须直接失败。
+            if (initializing) {
+                throw new IllegalStateException("CatVod init 重入：" + targetClassName);
+            }
+            initializing = true;
         }
         String text = extend == null ? "" : extend;
-        SpiderDebug.beginInit();
+        boolean completed = false;
+        Throwable initFailure = null;
         try {
+            SpiderDebug.beginInit();
             Method twoArg = findOptional("init", android.content.Context.class, String.class);
             if (twoArg != null) {
                 twoArg.invoke(target, context, text);
@@ -88,7 +96,7 @@ public final class CatVodSpiderAdapter extends Spider {
                         .getMethod("init", android.content.Context.class)
                         .invoke(target, context);
             }
-            inited = true;
+            completed = true;
         } catch (InvocationTargetException error) {
             // 反射边界先落完整栈再映射：mapFailure 会把异常**重新包一层**，
             // 打包后的栈只剩「xxx 调用失败」的摘要与其 cause，站源自己的帧极易被上层
@@ -99,21 +107,39 @@ public final class CatVodSpiderAdapter extends Spider {
             // 只看最内层就会把它当成普通异常，用户拿不到「缺哪个 Android 类」这条信息。
             RuntimeException mapped = mapFailure("CatVod init", error.getTargetException());
             if (mapped instanceof UnsupportedOperationException unsupported) {
+                initFailure = unsupported;
                 throw unsupported;
             }
             String abi = SpiderDebug.initAbi();
             if (abi != null && !abi.isEmpty() && mapped instanceof IllegalStateException) {
-                throw new UnsupportedOperationException(abiMessage(abi), mapped);
+                UnsupportedOperationException unsupported = new UnsupportedOperationException(abiMessage(abi), mapped);
+                initFailure = unsupported;
+                throw unsupported;
             }
-            throw new IllegalStateException(
+            IllegalStateException failure = new IllegalStateException(
                     "CatVod init 失败：" + targetClassName + "：" + mapped.getMessage(),
                     mapped);
+            initFailure = failure;
+            throw failure;
         } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException(
+            IllegalStateException failure = new IllegalStateException(
                     "CatVod init 失败：" + targetClassName + "：找不到可用的 init(Context[, String])",
                     error);
+            initFailure = failure;
+            throw failure;
+        } catch (RuntimeException | Error error) {
+            initFailure = error;
+            throw error;
         } finally {
-            SpiderDebug.endInit();
+            synchronized (this) {
+                inited = completed;
+                initializing = false;
+            }
+            try {
+                if (!completed) releaseWasmOwners(initFailure);
+            } finally {
+                SpiderDebug.endInit();
+            }
         }
     }
 
@@ -133,6 +159,37 @@ public final class CatVodSpiderAdapter extends Spider {
             Ipc.log("CatVod destroy 失败：" + targetClassName + "：" + innermost(error.getTargetException()));
         } catch (ReflectiveOperationException | RuntimeException error) {
             Ipc.log("CatVod destroy 失败：" + targetClassName + "：" + error);
+        } finally {
+            closeWasmOwners(null);
+        }
+    }
+
+    /** Close the CatVod spider's WASM owner even when plugin lifecycle hooks skip super. */
+    private void closeWasmOwners(Throwable primaryFailure) {
+        Throwable cleanupFailure = null;
+        if (target instanceof com.github.catvod.crawler.Spider spider) {
+            try {
+                spider.closeWasm();
+            } catch (RuntimeException | Error error) {
+                if (cleanupFailure == null) cleanupFailure = error;
+                else cleanupFailure.addSuppressed(error);
+            }
+        }
+        if (cleanupFailure != null) {
+            if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+            else if (cleanupFailure instanceof RuntimeException runtime) throw runtime;
+            else throw (Error) cleanupFailure;
+        }
+    }
+
+    private void releaseWasmOwners(Throwable primaryFailure) {
+        if (!(target instanceof com.github.catvod.crawler.Spider spider)) return;
+        try {
+            spider.releaseWasmForRetry();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (primaryFailure != null) primaryFailure.addSuppressed(cleanupFailure);
+            else if (cleanupFailure instanceof RuntimeException runtime) throw runtime;
+            else throw (Error) cleanupFailure;
         }
     }
 

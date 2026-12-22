@@ -1,8 +1,14 @@
 part of 'python_environment.dart';
 
 const _zipCap = 64 * 1024 * 1024;
-const _expandedCap = 128 * 1024 * 1024;
+const _expandedCap = 256 * 1024 * 1024;
 const _fileCap = 10000;
+const _legacyPythonProbeModules = <String>[
+  'requests',
+  'Crypto',
+  'lxml',
+  'bs4',
+];
 
 String get _bundledPythonPlatform => switch (Abi.current()) {
   Abi.windowsX64 => 'windows-x64',
@@ -46,8 +52,10 @@ class _PythonBundleStore {
       }
       final directory = p.join(root, generation);
       _assertNoLinks(directory);
+      final manifest = _readJson(p.join(directory, '.bundle.json'));
       final files = _manifestFiles(
-        _readJson(p.join(directory, '.bundle.json')),
+        manifest,
+        allowLegacyProbeModules: true,
       );
       for (final item in files.values) {
         await preparation.checkpoint();
@@ -65,6 +73,7 @@ class _PythonBundleStore {
           return null;
         }
       }
+      if (_isLegacyProbeManifest(manifest)) return null;
       return p.join(directory, _bundledPythonEntry);
     } catch (error) {
       preparation.check();
@@ -140,7 +149,7 @@ class _PythonBundleStore {
         throw StateError('ZIP 文件清单/尺寸不匹配');
       }
       expanded += header.uncompressedSize;
-      if (expanded > _expandedCap) throw StateError('展开超过 128MiB');
+      if (expanded > _expandedCap) throw StateError('展开超过 256MiB');
     }
     if (expected.keys.any((k) => !seen.contains(k))) {
       throw StateError('ZIP 缺少清单文件');
@@ -235,8 +244,12 @@ Future<Digest> _preparationDigest(
 }
 
 Map<String, Map<String, dynamic>> _manifestFiles(
-  Map<String, dynamic> manifest,
-) {
+  Map<String, dynamic> manifest, {
+  bool allowLegacyProbeModules = false,
+}) {
+  final probeModules = jsonEncode(manifest['probeModules']);
+  final currentProbeModules = jsonEncode(pythonRuntimeProbeModules);
+  final legacyProbeModules = jsonEncode(_legacyPythonProbeModules);
   if (manifest['schemaVersion'] != 1 ||
       manifest['platform'] != _bundledPythonPlatform ||
       manifest['archive'] != 'python-runtime.zip' ||
@@ -244,8 +257,8 @@ Map<String, Map<String, dynamic>> _manifestFiles(
       !RegExp(r'^3\.\d+\.\d+$').hasMatch(manifest['pythonVersion'] as String) ||
       manifest['archiveSha256'] is! String ||
       !_hash(manifest['archiveSha256']) ||
-      jsonEncode(manifest['probeModules']) !=
-          jsonEncode(['requests', 'Crypto', 'lxml', 'bs4'])) {
+      (probeModules != currentProbeModules &&
+          (!allowLegacyProbeModules || probeModules != legacyProbeModules))) {
     throw StateError('离线包 schema 无效');
   }
   final packages = manifest['packages'];
@@ -283,7 +296,7 @@ Map<String, Map<String, dynamic>> _manifestFiles(
       throw StateError('清单重复/保留路径');
     }
     size += entry['size'] as int;
-    if (size > _expandedCap) throw StateError('清单展开超过 128MiB');
+    if (size > _expandedCap) throw StateError('清单展开超过 256MiB');
     result[path.toLowerCase()] = entry;
   }
   if (!result.containsKey(_bundledPythonEntry)) {
@@ -298,6 +311,10 @@ Map<String, Map<String, dynamic>> _manifestFiles(
   }
   return result;
 }
+
+bool _isLegacyProbeManifest(Map<String, dynamic> manifest) =>
+    jsonEncode(manifest['probeModules']) ==
+    jsonEncode(_legacyPythonProbeModules);
 
 bool _hash(String value) => RegExp(r'^[a-f0-9]{64}$').hasMatch(value);
 void _safeRelative(String path) {

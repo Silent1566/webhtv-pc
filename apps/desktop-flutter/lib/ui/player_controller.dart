@@ -315,6 +315,10 @@ class PlayerController extends ChangeNotifier {
   /// 引擎真实上报的位置（见 [_enginePosition]）。
   Duration get enginePosition => _enginePosition;
 
+  /// 只有原生位置流到达才递增，普通 UI 通知不代表收到了新帧。
+  int _enginePositionRevision = 0;
+  int get enginePositionRevision => _enginePositionRevision;
+
   /// 引擎是否上报过真实位置（换媒体后要先清掉）。
   bool _enginePositionSeen = false;
 
@@ -686,7 +690,9 @@ class PlayerController extends ChangeNotifier {
   /// 把 `embedded:1` 写下去会被白名单直接拒掉。
   ///
   /// 轨道记忆也取这份：菜单 id 拼过前缀，引擎原文才做得了 title/language 回落。
-  static final RegExp _numericSubtitleTrackIdPattern = RegExp(r'^[1-9]\d{0,3}$');
+  static final RegExp _numericSubtitleTrackIdPattern = RegExp(
+    r'^[1-9]\d{0,3}$',
+  );
 
   static bool _isValidNumericSubtitleTrackId(String id) =>
       _numericSubtitleTrackIdPattern.hasMatch(id.trim());
@@ -853,6 +859,19 @@ class PlayerController extends ChangeNotifier {
 
   /// 当前会话内核已确认生效的次字幕轨 id（`no` 表示关闭）。
   String get secondarySubtitleId => _secondarySubtitleId;
+
+  /// Decoded external document for the confirmed secondary track in this session.
+  /// Embedded/automatic/off tracks have no full text snapshot; this never loads I/O.
+  SubtitleDocument? get secondarySubtitleDocument {
+    if (_disposed ||
+        !_isValidNumericSubtitleTrackId(_secondarySubtitleId) ||
+        _secondarySubtitleId == primarySubtitleTrackId) {
+      return null;
+    }
+    final source = _externalTrackSources[_secondarySubtitleId];
+    final loaded = source == null ? null : _loadedExternalSubtitles[source];
+    return loaded?.trackId == _secondarySubtitleId ? loaded?.document : null;
+  }
 
   /// 当前主字幕对应的引擎轨道 id（用于剔除次字幕候选和同轨碰撞判定）。
   String get primarySubtitleTrackId {
@@ -1493,6 +1512,69 @@ class PlayerController extends ChangeNotifier {
     return selectSubtitle(option, headers: headers);
   }
 
+  // Generated tracks use playback-local identities. They never go through the
+  // URL loader or carry authentication headers from the original subtitle.
+  final _translations = <String, SubtitleDocument>{};
+
+  Future<bool> applyTranslatedSubtitle(String text, String format) async {
+    if (_disposed ||
+        !const {'srt', 'vtt', 'ass', 'ssa'}.contains(format) ||
+        text.trim().isEmpty ||
+        text.length > maxSubtitleBytes) {
+      return false;
+    }
+    final size = utf8.encode(text).length;
+    if (size > maxSubtitleBytes) return false;
+    for (final option in _externalSubtitleOptions) {
+      final cached = _translations[option.url];
+      if (cached != null && cached.format == format && cached.text == text) {
+        return selectSubtitle(option);
+      }
+    }
+    // Bound temporary media even when translating the same track many times.
+    if (_translations.length >= 8) return false;
+    final source =
+        'webhtv-translation:$_subtitleSession/${_subtitleSelection + 1}.$format';
+    _translations[source] = SubtitleDocument(
+      text: text,
+      format: format,
+      sourceUrl: source,
+      encoding: 'utf-8',
+      byteLength: size,
+    );
+    final ok = await selectSubtitle(
+      SubtitleOption(
+        id: source,
+        label: '译文 ${_translations.length}',
+        sourceLabel: '字幕翻译',
+        kind: SubtitleSourceKind.external,
+        format: format,
+        url: source,
+      ),
+    );
+    if (!ok) _translations.remove(source);
+    return ok;
+  }
+
+  Future<SubtitleDocument> _subtitleDocumentFor(
+    SubtitleOption option,
+    Map<String, String> headers,
+  ) async {
+    final source = option.url?.trim() ?? '';
+    if (source.startsWith('webhtv-translation:')) {
+      return _translations[source] ?? (throw StateError('译轨已过期'));
+    }
+    return _subtitleLoader.load(
+      SubtitleInfo(
+        url: source,
+        name: option.label,
+        lang: option.language,
+        format: option.format,
+      ),
+      headers: headers,
+    );
+  }
+
   /// 选择字幕轨（关闭 / 内嵌 / 外挂）。
   ///
   /// 任何失败都只落到 [subtitleError]，**不抛出、不影响视频播放**（§10.4）。
@@ -1565,27 +1647,23 @@ class PlayerController extends ChangeNotifier {
         if (!isCurrent()) return false;
         try {
           return await _serializeSubtitleWrite(() async {
-          if (!isCurrent()) return false;
-          final previous = await _readNativeProperty(platform, 'sid');
-          final selected = await _writeNativeSid(
-            platform,
-            trackId,
-            session: session,
-            isCurrent: isCurrent,
-          );
-          if (!selected) {
-            await _restoreNativeSid(platform, previous, session);
-            return false;
-          }
-          await _clearCollidingSecondarySubtitle(
-            platform,
-            trackId,
-            session,
-          );
-          _selectedSubtitle = option;
-          _selectedSubtitleDocument = null;
-          _publishNativeSubtitleTrack(platform, trackId, option);
-          return true;
+            if (!isCurrent()) return false;
+            final previous = await _readNativeProperty(platform, 'sid');
+            final selected = await _writeNativeSid(
+              platform,
+              trackId,
+              session: session,
+              isCurrent: isCurrent,
+            );
+            if (!selected) {
+              await _restoreNativeSid(platform, previous, session);
+              return false;
+            }
+            await _clearCollidingSecondarySubtitle(platform, trackId, session);
+            _selectedSubtitle = option;
+            _selectedSubtitleDocument = null;
+            _publishNativeSubtitleTrack(platform, trackId, option);
+            return true;
           });
         } on UnsupportedError {
           // Fall back to setSubtitleTrack on narrow NativePlayer fakes.
@@ -1711,7 +1789,9 @@ class PlayerController extends ChangeNotifier {
     String secondarySid,
     int session,
   ) async {
-    if (secondarySid.isEmpty || _disposed || session != _subtitleSession) return;
+    if (secondarySid.isEmpty || _disposed || session != _subtitleSession) {
+      return;
+    }
     try {
       await player.setProperty(_secondarySidKey, secondarySid);
     } catch (_) {
@@ -1748,7 +1828,10 @@ class PlayerController extends ChangeNotifier {
     required bool Function() isCurrent,
   }) async {
     final previous = await _readNativeProperty(player, 'sid');
-    final previousSecondary = await _readNativeProperty(player, _secondarySidKey);
+    final previousSecondary = await _readNativeProperty(
+      player,
+      _secondarySidKey,
+    );
     final hadSecondaryCollision =
         _secondarySubtitleId == trackId || previousSecondary == trackId;
     if (hadSecondaryCollision) {
@@ -1969,30 +2052,23 @@ class PlayerController extends ChangeNotifier {
     );
     if (existing >= 0) {
       final current = _externalSubtitleOptions[existing];
-      if ((current.sourceLabel.isEmpty && option.sourceLabel.isNotEmpty) ||
-          (current.providerId.isEmpty && option.providerId.isNotEmpty)) {
-        final updated = SubtitleOption(
-          id: current.id,
-          label: current.label,
-          kind: SubtitleSourceKind.external,
-          language: current.language,
-          isForced: current.isForced,
-          isDefault: current.isDefault,
-          format: current.format,
-          url: current.url,
-          providerId: current.providerId.isNotEmpty
-              ? current.providerId
-              : option.providerId,
-          sourceLabel: current.sourceLabel.isNotEmpty
-              ? current.sourceLabel
-              : option.sourceLabel,
-        );
-        final copy = List<SubtitleOption>.of(_externalSubtitleOptions);
-        copy[existing] = updated;
-        _externalSubtitleOptions = copy;
-        return updated;
-      }
-      return current;
+      final updated = SubtitleOption(
+        id: current.id,
+        label: option.label,
+        kind: SubtitleSourceKind.external,
+        language: option.language,
+        isForced: option.isForced,
+        isDefault: option.isDefault,
+        format: option.format,
+        url: current.url,
+        providerId: option.providerId,
+        sourceLabel: option.sourceLabel,
+      );
+      final copy = List<SubtitleOption>.of(_externalSubtitleOptions);
+      copy.removeAt(existing);
+      copy.insert(0, updated);
+      _externalSubtitleOptions = copy;
+      return updated;
     }
     final all = [..._externalSubtitleOptions, option];
     _externalSubtitleOptions = List<SubtitleOption>.generate(all.length, (
@@ -2075,15 +2151,7 @@ class PlayerController extends ChangeNotifier {
       });
       if (reused != null) return reused;
     }
-    final document = await _subtitleLoader.load(
-      SubtitleInfo(
-        url: source,
-        name: option.label,
-        lang: option.language,
-        format: option.format,
-      ),
-      headers: headers,
-    );
+    final document = await _subtitleDocumentFor(option, headers);
     if (!isCurrent()) return false;
     final file = await _writeSubtitleFile(document);
     _sessionSubtitleFiles.add(file.path);
@@ -2179,15 +2247,7 @@ class PlayerController extends ChangeNotifier {
   }) async {
     final source = option.url?.trim() ?? '';
     if (source.isEmpty) throw ArgumentError.value(source, 'option.url');
-    final document = await _subtitleLoader.load(
-      SubtitleInfo(
-        url: source,
-        name: option.label,
-        lang: option.language,
-        format: option.format,
-      ),
-      headers: headers,
-    );
+    final document = await _subtitleDocumentFor(option, headers);
     if (!isCurrent()) return false;
     final file = await _writeSubtitleFile(document);
     _sessionSubtitleFiles.add(file.path);
@@ -2256,6 +2316,7 @@ class PlayerController extends ChangeNotifier {
     _loadedExternalSubtitles.clear();
     _externalTrackFiles.clear();
     _externalTrackDocuments.clear();
+    _translations.clear();
     _externalTrackSources.clear();
     _retiredSubtitleFiles.addAll(_sessionSubtitleFiles);
     _sessionSubtitleFiles.clear();
@@ -2299,6 +2360,7 @@ class PlayerController extends ChangeNotifier {
       _player.stream.position.listen((value) {
         if (_disposed) return;
         // 引擎的原始上报永远照收：占位只影响显示，不影响"是否真的到位"的判定。
+        _enginePositionRevision++;
         _enginePosition = value;
         if (value > Duration.zero) _enginePositionSeen = true;
         // 重开期间引擎会先报 0：那是 stop() 的回声，不是用户的位置。

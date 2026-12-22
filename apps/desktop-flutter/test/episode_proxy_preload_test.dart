@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/ad_rules.dart';
+import 'package:webhtv_pc/core/episode_preload.dart';
 import 'package:webhtv_pc/core/proxy_policy.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/proxy_server.dart';
@@ -107,6 +108,7 @@ void main() {
     int durationMs = 40000,
     int startMs = 12000,
     bool immediateNext = true,
+    EpisodePreloadIdentity? identity,
   }) async {
     expect(await proxy.inspectEpisodePrefetch(session, playlist), durationMs);
     final done = log.stream.firstWhere((e) => e.message.startsWith('预取窗口完成'));
@@ -114,6 +116,7 @@ void main() {
       session,
       startMs: startMs,
       immediateNext: immediateNext,
+      identity: identity,
     );
     await done.timeout(const Duration(seconds: 3));
   }
@@ -122,7 +125,7 @@ void main() {
     'next episode reuses post-intro media after the normal manifest GET',
     () async {
       await warm();
-      expect(upstreamHits, ['/next.m3u8', '/s2.ts', '/s3.ts', '/s4.ts']);
+      expect(upstreamHits, ['/next.m3u8', '/s2.ts', '/s3.ts']);
       proxy.cancelPrefetch(); // The current episode's skip-only cleanup is independent.
       expect(proxy.episodePrefetchReady(session), isTrue);
       proxy.finishEpisodePrefetch(session, keepCache: true);
@@ -133,12 +136,77 @@ void main() {
       final links = const LineSplitter()
           .convert(manifest)
           .where((line) => line.startsWith('http'));
-      final segment = await (await client.getUrl(Uri.parse(links.elementAt(2))))
+      final segment = await (await client.getUrl(Uri.parse(links.elementAt(1))))
           .close();
       expect(await segment.expand((chunk) => chunk).toList(), [1, 1]);
       expect(upstreamHits.where((hit) => hit == '/s2.ts'), hasLength(1));
     },
   );
+
+  test(
+    'strict identity keeps a warm resource and invalidates mismatch',
+    () async {
+      final identity = EpisodePreloadIdentity(
+        url: playlist.toString(),
+        headers: const {'User-Agent': 'fixture'},
+        proxyScope: 'loopback/session-a',
+        targetOffsetMs: 12000,
+        subtitleScope: 'en',
+        streamScope: '720p',
+      );
+      await warm(identity: identity);
+      expect(proxy.retainedEpisodeIdentity(session), identity);
+      expect(proxy.retainEpisodePrefetchForIdentity(session, identity), isTrue);
+      expect(proxy.episodePrefetchReady(session), isTrue);
+      expect(upstreamHits.where((path) => path == '/s2.ts'), hasLength(1));
+      proxy.finishEpisodePrefetch(session, keepCache: true);
+      expect(proxy.retainedEpisodeIdentity(session), identity);
+      expect(proxy.retainEpisodePrefetchForIdentity(session, identity), isTrue);
+      final warmed = await (await client.getUrl(
+        Uri.parse(proxy.urlFor(session, playlist.replace(path: '/s2.ts'))),
+      )).close();
+      expect(await warmed.expand((chunk) => chunk).toList(), [1, 1]);
+      expect(
+        proxy.retainEpisodePrefetchForIdentity(
+          session,
+          identity.copyWith(subtitleScope: 'fr'),
+        ),
+        isFalse,
+      );
+      expect(proxy.episodePrefetchReady(session), isFalse);
+    },
+  );
+
+  test('records the edited cut where ad segments were removed', () async {
+    proxy.adRules = const AdRuleSet(
+      hlsRules: [
+        HlsAdRule(
+          id: 'splice',
+          playlistHostSuffixes: ['127.0.0.1'],
+          segmentUrlRegex: [r'/splice[.]ts$'],
+        ),
+      ],
+    );
+    manifests['/next.m3u8'] = [
+      '#EXTM3U',
+      '#EXTINF:5,',
+      's0.ts',
+      '#EXTINF:5,',
+      'splice.ts',
+      '#EXTINF:5,',
+      's2.ts',
+      '#EXT-X-ENDLIST',
+      '',
+    ].join('\n');
+    final playbackUrl = proxy.urlFor(session, playlist);
+    final timeline = proxy.observeEditedHlsTimelineFor(playbackUrl);
+    expect(timeline, isNotNull);
+    final response = await (await client.getUrl(Uri.parse(playbackUrl)))
+        .close();
+    expect(response.statusCode, HttpStatus.ok);
+    await response.drain<void>();
+    expect(timeline!()?.editCutBoundariesMs, [5000]);
+  });
 
   test(
     'one master variant warms media on the heuristic-cleaned timeline',
@@ -452,7 +520,7 @@ void main() {
   });
 
   test(
-    'safe overlap allows manifests but not media bytes during foreground',
+    'foreground requests strictly preempt manifests and segment prefetches',
     () async {
       manifests['/next.m3u8'] = singleVariant;
       final entered = Completer<void>();
@@ -477,7 +545,10 @@ void main() {
         final inspected = proxy.inspectEpisodePrefetch(session, playlist);
         expect(upstreamHits, ['/current.m3u8']);
         proxy.setEpisodePrefetchPaused(false, allowManifestOverlap: true);
-        expect(await inspected.timeout(const Duration(seconds: 2)), 40000);
+        expect(upstreamHits, ['/current.m3u8']);
+        release.complete();
+        await foreground.timeout(const Duration(seconds: 3));
+        expect(await inspected.timeout(const Duration(seconds: 3)), 40000);
         final warmed = log.stream.firstWhere(
           (e) => e.message.startsWith('预取窗口完成'),
         );
@@ -487,9 +558,6 @@ void main() {
           '/next.m3u8',
           '/vod/variant.m3u8',
         ]);
-        expect(proxy.episodePrefetchReady(session), isFalse);
-        release.complete();
-        await foreground.timeout(const Duration(seconds: 3));
         await warmed.timeout(const Duration(seconds: 3));
         expect(proxy.episodePrefetchReady(session), isTrue);
         expect(upstreamHits.last, '/vod/s0.ts');

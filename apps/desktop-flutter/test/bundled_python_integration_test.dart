@@ -115,7 +115,7 @@ void main() {
     });
     final source = Directory(p.join(root.path, 'sources'))..createSync();
     File(p.join(source.path, 'local.py')).writeAsStringSync(
-      'from base.spider import Spider as Base\nimport requests,Crypto,lxml,bs4,os,shutil\n'
+      'from base.spider import Spider as Base\nimport requests,Crypto,lxml,bs4,cryptography,numpy,pywasm,os,shutil\n'
       'assert os.environ.get("PATH")==""\nassert shutil.which("python") is None\nassert shutil.which("py") is None\n'
       'class Spider(Base):\n def homeContent(self,filter):\n  return {"list":[{"vod_id":"native","vod_name":"bundled native"}]}\n',
     );

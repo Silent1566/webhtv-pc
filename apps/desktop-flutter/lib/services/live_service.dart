@@ -9,12 +9,16 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import '../core/app_error.dart';
+import '../core/http_api.dart';
 import '../core/live_playlist.dart';
+import '../core/live_timeshift.dart';
 import '../core/protocol.dart';
+import '../core/request_cancellation.dart';
 import '../core/text_codec.dart';
 
 /// 一次直播清单加载结果。
@@ -107,6 +111,204 @@ class LiveService {
     );
   }
 
+  /// 仅请求声明的时移解析接口，不走站点/嗅探解析，也不操作当前播放器。
+  /// 复用直播宿主的 HttpClient、解码、大小限制；重定向逐跳校验并隔离凭据。
+  Future<LiveTimeshiftResult> resolveTimeshift({
+    required String url,
+    required LiveSource source,
+    required String channelUrl,
+    HeaderMap? channelHeaders,
+    List<HeaderRule> globalHeaders = const [],
+    RequestCancellation? cancellation,
+  }) async {
+    final signal = cancellation ?? RequestCancellation();
+    try {
+      return await signal
+          .bind(
+            _fetchTimeshift(
+              url: url,
+              source: source,
+              channelHeaders: channelHeaders,
+              globalHeaders: globalHeaders,
+              signal: signal,
+            ),
+          )
+          .timeout(timeout);
+    } on TimeoutException catch (error) {
+      final failure = AppError(
+        AppErrorKind.liveHttp,
+        '时移请求超时，已保持当前播放',
+        cause: error,
+        retryable: true,
+      );
+      signal.cancel(failure);
+      throw failure;
+    }
+  }
+
+  static const _credentialHeaders = {
+    'authorization',
+    'cookie',
+    'proxy-authorization',
+  };
+
+  static Uri _timeshiftUri(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        !(uri.isScheme('http') || uri.isScheme('https')) ||
+        uri.port <= 0 ||
+        uri.port > 65535) {
+      throw AppError(AppErrorKind.liveInvalid, '时移解析接口不是有效 HTTP(S) 地址');
+    }
+    return uri;
+  }
+
+  static bool _sameOrigin(Uri a, Uri b) =>
+      a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+      a.host.toLowerCase() == b.host.toLowerCase() &&
+      a.port == b.port;
+
+  Future<LiveTimeshiftResult> _fetchTimeshift({
+    required String url,
+    required LiveSource source,
+    required HeaderMap? channelHeaders,
+    required List<HeaderRule> globalHeaders,
+    required RequestCancellation signal,
+  }) async {
+    var uri = _timeshiftUri(url);
+    var allowCredentials = true;
+    for (var redirects = 0; redirects <= 5; redirects++) {
+      signal.throwIfCancelled();
+      final headers = HeaderMap.merge([
+        HeaderMap({
+          'Accept': '*/*',
+          'User-Agent': source.userAgent ?? userAgent,
+          if (source.referer != null) 'Referer': source.referer,
+        }),
+        globalHeadersFor(globalHeaders, uri.host),
+        // 频道媒体的 Authorization/Digest/Cookie 属于媒体资源，不能套到 resolver。
+        HeaderMap({
+          for (final entry
+              in channelHeaders?.entries ?? <MapEntry<String, String>>[])
+            if (!_credentialHeaders.contains(entry.key.toLowerCase()) &&
+                entry.key.toLowerCase() != 'host')
+              entry.key: entry.value,
+        }),
+      ]);
+      final request = await _client.getUrl(uri);
+      request.followRedirects = false;
+      unawaited(signal.whenCancelled.then((_) => request.abort(signal.reason)));
+      signal.throwIfCancelled();
+      for (final entry in headers.entries) {
+        if (!allowCredentials &&
+            _credentialHeaders.contains(entry.key.toLowerCase())) {
+          continue;
+        }
+        request.headers.set(entry.key, entry.value);
+      }
+      final response = await signal.bind(request.close());
+      final status = response.statusCode;
+      if ({301, 302, 303, 307, 308}.contains(status)) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        await signal.bind(response.drain<void>());
+        if (location == null || redirects == 5) {
+          throw AppError(AppErrorKind.liveHttp, '时移接口重定向无效或过多');
+        }
+        final next = _timeshiftUri(uri.resolve(location).toString());
+        allowCredentials = allowCredentials && _sameOrigin(uri, next);
+        uri = next;
+        continue;
+      }
+      if (status < 200 || status >= 300) {
+        await signal.bind(response.drain<void>());
+        throw AppError(
+          AppErrorKind.liveHttp,
+          '时移接口返回 HTTP $status',
+          statusCode: status,
+          retryable: status >= 500,
+        );
+      }
+      if (response.headers.contentLength > maxBytes) {
+        request.abort();
+        throw AppError(AppErrorKind.liveDecode, '时移响应超过大小上限');
+      }
+      final bytes = await signal.bind(_readBounded(response, uri));
+      signal.throwIfCancelled();
+      final text = _decode(
+        bytes,
+        charsetFromContentType(
+          response.headers.value(HttpHeaders.contentTypeHeader),
+        ),
+      );
+      return _directTimeshiftResult(
+        text,
+        source,
+        channelHeaders,
+        globalHeaders,
+      );
+    }
+    throw AppError(AppErrorKind.liveHttp, '时移接口重定向过多');
+  }
+
+  LiveTimeshiftResult _directTimeshiftResult(
+    String text,
+    LiveSource source,
+    HeaderMap? channelHeaders,
+    List<HeaderRule> globalHeaders,
+  ) {
+    Object? value;
+    try {
+      value = jsonDecode(text);
+    } on FormatException {
+      throw AppError(AppErrorKind.liveDecode, '时移接口未返回有效 JSON Result');
+    }
+    if (value is! Map ||
+        !value.containsKey('url') ||
+        asNonEmptyString(value['playUrl']) != null) {
+      throw AppError(AppErrorKind.liveInvalid, '时移接口必须返回单个 direct Result');
+    }
+    final result = HttpApiResponseParser.parse(text, siteKey: source.name);
+    if (result.msg?.isNotEmpty == true ||
+        (result.parse ?? 0) != 0 ||
+        (result.jx ?? 0) != 0 ||
+        result.qualities.length != 1) {
+      throw AppError(AppErrorKind.liveInvalid, '时移结果为空、多线路或仍需解析');
+    }
+    final media = Uri.tryParse(result.playUrl ?? '');
+    if (media == null ||
+        media.host.isEmpty ||
+        media.userInfo.isNotEmpty ||
+        !{
+          'http',
+          'https',
+          'rtsp',
+          'rtmp',
+          'udp',
+          'rtp',
+        }.contains(media.scheme.toLowerCase()) ||
+        (media.hasPort && (media.port <= 0 || media.port > 65535))) {
+      throw AppError(AppErrorKind.liveInvalid, '时移结果不是受支持的网络媒体地址');
+    }
+    final headers = HeaderMap.merge([
+      HeaderMap({
+        for (final entry
+            in channelHeaders?.entries ?? <MapEntry<String, String>>[])
+          if (!_credentialHeaders.contains(entry.key.toLowerCase()) &&
+              entry.key.toLowerCase() != 'host')
+            entry.key: entry.value,
+      }),
+      globalHeadersFor(globalHeaders, media.host),
+      result.header,
+    ]);
+    return LiveTimeshiftResult(
+      url: media.toString(),
+      headers: headers.asRequestHeaders,
+      format: result.format,
+    );
+  }
+
   Future<String> _readText(String url, LiveSource source) async {
     // Windows 盘符路径（`C:\...` / `C:/...`）不是 URI，必须先于 URI 解析判定，
     // 否则 `Uri.parse` 会把盘符当成 scheme（§7.4.1 本地文件分支同理）。
@@ -152,11 +354,7 @@ class LiveService {
   Future<String> _readFile(String path) async {
     final file = File(path);
     if (!await file.exists()) {
-      throw AppError(
-        AppErrorKind.liveInvalid,
-        '直播清单文件不存在',
-        detail: path,
-      );
+      throw AppError(AppErrorKind.liveInvalid, '直播清单文件不存在', detail: path);
     }
     final bytes = await file.readAsBytes();
     if (bytes.length > maxBytes) {
@@ -172,7 +370,10 @@ class LiveService {
   Future<String> _fetchUrl(Uri uri, LiveSource source) async {
     final request = await _client.getUrl(uri).timeout(timeout);
     request.headers.set(HttpHeaders.acceptHeader, '*/*');
-    request.headers.set(HttpHeaders.userAgentHeader, source.userAgent ?? userAgent);
+    request.headers.set(
+      HttpHeaders.userAgentHeader,
+      source.userAgent ?? userAgent,
+    );
     if (source.referer != null && source.referer!.isNotEmpty) {
       request.headers.set(HttpHeaders.refererHeader, source.referer!);
     }

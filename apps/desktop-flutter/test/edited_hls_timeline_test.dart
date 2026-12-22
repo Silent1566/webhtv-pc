@@ -31,6 +31,17 @@ Uint8List _transport(int pts) {
 }
 
 void main() {
+  test('exposes only explicitly edited interior cut boundaries', () {
+    final edited = EditedHlsTimeline(
+      [
+        (uri: _a, startMs: 0, durationMs: 2000),
+        (uri: _b, startMs: 2000, durationMs: 2000),
+      ],
+      editCutBoundariesMs: [0, 2000, 4000, 2000],
+    );
+    expect(edited.editCutBoundariesMs, [2000]);
+    expect(_clock().editCutBoundariesMs, isEmpty);
+  });
   test(
     'uses segment timestamps, not requested positions or removed duration',
     () {

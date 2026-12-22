@@ -27,7 +27,7 @@ String bundleFixture(
       'pythonVersion': '3.14.10',
       'archive': 'python-runtime.zip',
       'archiveSha256': sha256.convert(zip).toString(),
-      'probeModules': ['requests', 'Crypto', 'lxml', 'bs4'],
+      'probeModules': ['requests', 'Crypto', 'lxml', 'bs4', 'cryptography', 'pywasm', 'numpy'],
       'packages': [
         {'name': 'requests', 'version': '2.34.2'},
       ],
@@ -57,6 +57,9 @@ PythonEnvironmentStatus readyFixture(
     'Crypto': true,
     'lxml': true,
     'bs4': true,
+    'cryptography': true,
+    'pywasm': true,
+    'numpy': true,
   },
 );
 
@@ -86,6 +89,127 @@ void main() {
     await restarted.refresh();
     expect(restarted.status!.ready, isTrue, reason: restarted.error);
     expect(restarted.status!.executable, executable);
+  }, skip: !Platform.isLinux);
+
+  test('Linux refresh upgrades an installed legacy four-module bundle', () async {
+    final root = Directory.systemTemp.createTempSync('linux_python_bundle_upgrade_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final paths = isolatedPaths(root);
+    final bundle = bundleFixture(root);
+    final initial = PythonEnvironment(
+      paths: paths,
+      bundleDirectory: bundle,
+      systemCandidates: const [],
+      probe: readyFixture,
+    );
+    expect(await initial.repair(), isTrue, reason: initial.error);
+
+    final pointer = jsonDecode(
+      File(p.join(paths.dataDir, 'runtime', 'python', 'active.json'))
+          .readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final generation = pointer['generation'] as String;
+    final manifestFile = File(
+      p.join(paths.dataDir, 'runtime', 'python', generation, '.bundle.json'),
+    );
+    final legacyManifest =
+        jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+    legacyManifest['probeModules'] = ['requests', 'Crypto', 'lxml', 'bs4'];
+    manifestFile.writeAsStringSync(jsonEncode(legacyManifest));
+
+    final refreshed = PythonEnvironment(
+      paths: paths,
+      bundleDirectory: bundle,
+      systemCandidates: const [],
+      probe: readyFixture,
+    );
+    await refreshed.refresh();
+    expect(refreshed.status?.ready, isTrue, reason: refreshed.error);
+    expect(refreshed.error, isNull);
+    final upgradedGeneration = (jsonDecode(
+      File(p.join(paths.dataDir, 'runtime', 'python', 'active.json'))
+          .readAsStringSync(),
+    ) as Map<String, dynamic>)['generation'] as String;
+    final upgradedManifest = jsonDecode(
+      File(
+        p.join(
+          paths.dataDir,
+          'runtime',
+          'python',
+          upgradedGeneration,
+          '.bundle.json',
+        ),
+      ).readAsStringSync(),
+    ) as Map<String, dynamic>;
+    expect(upgradedManifest['probeModules'], pythonRuntimeProbeModules);
+    expect(upgradedGeneration, isNot(generation));
+  }, skip: !Platform.isLinux);
+
+  for (final malformed in ['unexpected probe list', 'malformed legacy manifest']) {
+    test('Linux refresh rejects installed $malformed instead of auto-upgrading', () async {
+      final root = Directory.systemTemp.createTempSync('linux_python_manifest_');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final paths = isolatedPaths(root);
+      final bundle = bundleFixture(root);
+      final initial = PythonEnvironment(
+        paths: paths,
+        bundleDirectory: bundle,
+        systemCandidates: const [],
+        probe: readyFixture,
+      );
+      expect(await initial.repair(), isTrue, reason: initial.error);
+      final pointerFile = File(
+        p.join(paths.dataDir, 'runtime', 'python', 'active.json'),
+      );
+      final pointer = pointerFile.readAsStringSync();
+      final generation = (jsonDecode(pointer) as Map<String, dynamic>)['generation'] as String;
+      final manifestFile = File(
+        p.join(paths.dataDir, 'runtime', 'python', generation, '.bundle.json'),
+      );
+      final manifest =
+          jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+      if (malformed == 'unexpected probe list') {
+        manifest['probeModules'] = ['requests', 'Crypto', 'lxml', 'unknown'];
+      } else {
+        manifest['probeModules'] = ['requests', 'Crypto', 'lxml', 'bs4'];
+        (manifest['files'] as List).first['sha256'] = 'invalid-digest';
+      }
+      manifestFile.writeAsStringSync(jsonEncode(manifest));
+      var probes = 0;
+      final refreshed = PythonEnvironment(
+        paths: paths,
+        bundleDirectory: bundle,
+        systemCandidates: const [],
+        probe: (executable, arguments, source, environment) {
+          probes++;
+          return readyFixture(executable, arguments, source, environment);
+        },
+      );
+      await refreshed.refresh();
+      expect(refreshed.status?.ready, isNot(true));
+      expect(refreshed.error, contains('运行时元数据损坏'));
+      expect(pointerFile.readAsStringSync(), pointer);
+      expect(probes, 0);
+    }, skip: !Platform.isLinux);
+  }
+
+  test('Linux rejects a shipped legacy probe-list archive rather than trusting it', () async {
+    final root = Directory.systemTemp.createTempSync('linux_python_legacy_archive_');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final bundle = bundleFixture(root);
+    final manifestFile = File(p.join(bundle, 'bundle.json'));
+    final manifest =
+        jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+    manifest['probeModules'] = ['requests', 'Crypto', 'lxml', 'bs4'];
+    manifestFile.writeAsStringSync(jsonEncode(manifest));
+    final environment = PythonEnvironment(
+      paths: isolatedPaths(root),
+      bundleDirectory: bundle,
+      systemCandidates: const [],
+      probe: readyFixture,
+    );
+    expect(await environment.repair(), isFalse);
+    expect(environment.error, contains('schema'));
   }, skip: !Platform.isLinux);
 
   test(

@@ -11,12 +11,15 @@ class FolderBrowserState extends ChangeNotifier {
     required this.site,
     required this.folder,
     Map<String, String> filters = const {},
-  }) : filters = Map.unmodifiable(filters);
+    List<VodFilterGroup> filterGroups = const [],
+  }) : filters = Map.unmodifiable(Map<String, String>.from(filters)),
+       _filterGroups = List.unmodifiable(filterGroups);
 
   final SiteService service;
   final Site site;
   final Vod folder;
   final Map<String, String> filters;
+  List<VodFilterGroup> _filterGroups;
   List<Vod> _items = const [];
   int _page = 0;
   bool _hasMore = true;
@@ -33,6 +36,18 @@ class FolderBrowserState extends ChangeNotifier {
   bool get loading => _loading;
   AppError? get error => _error;
   bool get failedAppend => _failedAppend;
+  List<VodFilterGroup> get filterGroups => _filterGroups;
+
+  /// Creates an independent browser state for a new filter selection.
+  /// The parent state and its map are never mutated.
+  FolderBrowserState withFilters(Map<String, String> nextFilters) =>
+      FolderBrowserState(
+        service: service,
+        site: site,
+        folder: folder,
+        filters: Map<String, String>.from(nextFilters),
+        filterGroups: filterGroups,
+      );
 
   Future<void> load() => _request(1, append: false);
 
@@ -63,12 +78,21 @@ class FolderBrowserState extends ChangeNotifier {
       )).value;
       if (_disposed || run != _run) return;
       final seen = <String>{};
+      final hasCategory = result.filters.containsKey(folder.vodId);
+      final groups = hasCategory
+          ? result.filters[folder.vodId]!
+          : result.filters.length == 1
+          ? result.filters.values.single
+          : null;
       final merged = <Vod>[
         for (final item in [if (append) ..._items, ...result.list])
           if (seen.add(item.vodId)) item,
       ];
       final added = !append || merged.length > _items.length;
       _items = List.unmodifiable(merged);
+      if (groups != null) {
+        _setFilterGroups(groups);
+      }
       _page = nextPage;
       final count = result.pageCount;
       _hasMore =
@@ -88,6 +112,10 @@ class FolderBrowserState extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  void _setFilterGroups(List<VodFilterGroup> groups) {
+    _filterGroups = List.unmodifiable(groups);
   }
 
   @override

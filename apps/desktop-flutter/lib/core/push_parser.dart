@@ -28,7 +28,16 @@ const String pushDisplayNameExtraKey = 'push_display_name';
 const String pushFallbackTitle = '推送媒体';
 
 /// 播放地址嗅探（安卓 `PUSH_URL`）。
-final RegExp _pushUrlPattern = RegExp(r'(https?|thunder|magnet|ed2k|video):\S+');
+final RegExp _pushUrlPattern = RegExp(
+  r'(https?|thunder|magnet|video):\S+',
+  caseSensitive: false,
+);
+
+/// 带空格文件名的 ed2k 链接（对齐安卓 `PushParser.ED2K_URL`，d309a5d26）。
+final RegExp _ed2kUrlPattern = RegExp(
+  r'ed2k://\|file\|.*?\|\d+\|[0-9a-f]{32}\|/?',
+  caseSensitive: false,
+);
 
 /// 请求头行（安卓 `COMMON_HEADER`）：带 `|` 的整段文字里，这类后缀不是片名。
 final RegExp _commonHeaderPattern = RegExp(
@@ -43,7 +52,10 @@ final RegExp _networkLocationPattern = RegExp(
 );
 
 /// Windows 盘符路径（安卓 `WINDOWS_PATH`）。
-final RegExp _windowsPathPattern = RegExp(r'^[a-z]:[\\/].+', caseSensitive: false);
+final RegExp _windowsPathPattern = RegExp(
+  r'^[a-z]:[\\/].+',
+  caseSensitive: false,
+);
 
 /// 一次推送解析结果。
 class PushParsed {
@@ -112,6 +124,7 @@ bool isObviousMediaLocation(String value) {
   final location = value.trim();
   if (location.isEmpty) return false;
   return _networkLocationPattern.hasMatch(location) ||
+      _ed2kUrlPattern.matchAsPrefix(location)?.end == location.length ||
       location.startsWith('/') ||
       location.startsWith(r'\\') ||
       _windowsPathPattern.hasMatch(location);
@@ -198,9 +211,8 @@ String pushEpisodeLabel(String raw) {
     final episode = int.tryParse(seasonEpisode.group(2) ?? '') ?? 0;
     if (episode > 0) return '第$episode集';
   }
-  final chinese = RegExp(
-    r'第\s*([0-9零〇一二三四五六七八九十百两]+)\s*[集话話]',
-  ).firstMatch(text);
+  final chinese = RegExp(r'第\s*([0-9零〇一二三四五六七八九十百两]+)\s*[集话話]')
+      .firstMatch(text);
   final chineseNumber = chinese?.group(1) ?? '';
   if (chineseNumber.isNotEmpty) return '第$chineseNumber集';
   final bare = RegExp(
@@ -246,13 +258,18 @@ String _fileNameFromLocation(String value) {
   // 直接按斜杠切会把域名当文件名（`cdn.example` → `cdn`）。
   final uri = Uri.tryParse(text);
   if (uri != null && uri.host.isNotEmpty) {
-    final segments = uri.pathSegments.where((s) => s.trim().isNotEmpty).toList();
+    final segments = uri.pathSegments
+        .where((s) => s.trim().isNotEmpty)
+        .toList();
     if (segments.isEmpty) return '';
     return _stemOf(segments.last);
   }
   final cut = text.indexOf(RegExp(r'[?#]'));
   final path = cut >= 0 ? text.substring(0, cut) : text;
-  final parts = path.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+  final parts = path
+      .split(RegExp(r'[/\\]'))
+      .where((s) => s.isNotEmpty)
+      .toList();
   if (parts.isEmpty) return '';
   return _stemOf(parts.last);
 }
@@ -273,6 +290,16 @@ PushParsed _splitTitle(String text) {
   final value = text.trim();
   if (value.isEmpty) return const PushParsed(url: '');
   if (_isStructured(value)) return PushParsed(url: value);
+  final ed2k = _ed2kUrlPattern.firstMatch(value);
+  if (ed2k != null) {
+    final url = value.substring(0, ed2k.end).trim();
+    final rest = value.substring(ed2k.end).trim();
+    if (rest.startsWith('|')) {
+      final title = rest.substring(1).trim();
+      if (_isTitleSuffix(title)) return PushParsed(url: url, title: title);
+    }
+    return PushParsed(url: value);
+  }
   final index = value.lastIndexOf('|');
   if (index <= 0 || index >= value.length - 1) return PushParsed(url: value);
   final url = value.substring(0, index).trim();
@@ -284,7 +311,9 @@ PushParsed _splitTitle(String text) {
 /// 后缀是否真的是剧名（不是第二个地址、不是请求头行、得有文字）。
 bool _isTitleSuffix(String value) {
   if (value.isEmpty) return false;
-  if (_pushUrlPattern.hasMatch(value)) return false;
+  if (_pushUrlPattern.hasMatch(value) || _ed2kUrlPattern.hasMatch(value)) {
+    return false;
+  }
   if (_commonHeaderPattern.hasMatch(value)) return false;
   return _hasTitleText(value);
 }
@@ -306,8 +335,12 @@ bool _isStructured(String value) =>
 /// 嗅探地址（安卓 `sniffUrl`）：结构化串原样返回，否则取文本里的第一个链接。
 String _sniffUrl(String value) {
   if (_isStructured(value)) return value;
-  final match = _pushUrlPattern.firstMatch(value);
-  return _stripTrailingHeader(match?.group(0) ?? value);
+  final push = _pushUrlPattern.firstMatch(value);
+  final ed2k = _ed2kUrlPattern.firstMatch(value);
+  if (ed2k != null && (push == null || ed2k.start < push.start)) {
+    return ed2k.group(0)!;
+  }
+  return _stripTrailingHeader(push?.group(0) ?? value);
 }
 
 /// 请求头名字前缀（`User-Agent:` / `Referer=` …）。

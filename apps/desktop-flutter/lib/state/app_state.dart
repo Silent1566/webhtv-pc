@@ -20,6 +20,7 @@ import '../core/resume_migration.dart';
 import '../core/resume_matching.dart';
 import '../services/navigation_playback_session.dart';
 import '../core/episode_aggregation.dart';
+import '../core/episode_preload.dart';
 import '../core/episode_manual_match.dart';
 import 'detail_recommendation_state.dart';
 import 'home_hero_session.dart';
@@ -129,6 +130,7 @@ import '../core/site_injection.dart';
 import '../core/site_group_rules.dart';
 import '../core/site_order.dart';
 import '../core/search_site_scope.dart';
+import '../core/skip_plan.dart' show RawSkipSegment;
 import '../core/skip_segments.dart';
 import '../core/subtitle_provider.dart';
 import '../core/subtitle_settings.dart';
@@ -177,6 +179,7 @@ import '../services/proxy_server.dart';
 import '../services/python_environment.dart';
 import '../services/realtime_sync_engine.dart';
 import '../services/search_suggest_service.dart';
+import '../services/search_preferences_store.dart';
 import '../services/parse_service.dart';
 import '../services/site_service.dart';
 import '../services/spider_cache_retention.dart';
@@ -216,6 +219,8 @@ import '../services/tmdb_stores.dart';
 import 'local_site_sources.dart';
 import 'playback_source_context.dart';
 import 'search_state.dart';
+import '../core/sync_coordinator.dart';
+import 'lan_mesh_sync.dart';
 import 'sync_state.dart';
 import 'webdav_sync_state.dart';
 import 'tmdb_state.dart';
@@ -458,9 +463,11 @@ final class EpisodePreload {
   late final Future<void> prepared;
   final _cancellation = RequestCancellation();
   ProxySession? _session;
+  Uri? _target;
   PlaybackDecision? _decision;
   int _startMs = 0;
   int _durationMs = 0;
+  EpisodePreloadOpeningHandoff? _opening;
 }
 
 /// 在这一次打开详情时复用刚核验的站源响应，避免再次请求分享链接。
@@ -677,6 +684,7 @@ class AppState extends ChangeNotifier
         return () => epoch == _configMutationEpoch;
       },
       onBridgeConfigSaved: _acceptCurrentBridgeTmdbCredential,
+      meshHandler: _handleMeshRequest,
       bridgeService: _injectedBridgeService,
       client: _injectedSyncClient,
       serverFactory: _injectedSyncServerFactory,
@@ -1047,6 +1055,45 @@ class AppState extends ChangeNotifier
   late final SyncState syncState;
   late final WebDavSyncState webDavSyncState;
 
+  LanMeshSync? _lanMesh;
+  LanMeshSync get lanMesh => _lanMesh ??= LanMeshSync(this);
+  StreamSubscription<void>? _portableChanges;
+
+  void _onPortableMutation() {
+    if (_disposed || incognito || SyncCoordinator.isAnyApplying) return;
+    _lanMesh?.onLocalMutation();
+  }
+
+  Future<bool> _handleMeshRequest(HttpRequest request) async {
+    final mesh = _lanMesh;
+    if (_disposed || incognito || mesh == null) return false;
+    return request.uri.path.startsWith('/p2p/v1/')
+        ? mesh.httpHandler(request)
+        : mesh.webManageHandler(request);
+  }
+
+  Future<void> _startLanMesh() async {
+    if (_disposed || _database == null) return;
+    await _portableChanges?.cancel();
+    if (_disposed) return;
+    _portableChanges = _database?.portableUpdates.listen(
+      (_) => _onPortableMutation(),
+    );
+    try {
+      await lanMesh.startDaemon(incognito: incognito);
+    } catch (_) {
+      if (!_disposed) log.warning('网格未能启动，可在设置中重试', scope: 'sync');
+    }
+  }
+
+  Future<void> _stopLanMesh() async {
+    final mesh = _lanMesh;
+    mesh?.cancel();
+    await _portableChanges?.cancel();
+    _portableChanges = null;
+    await mesh?.stopDaemon();
+  }
+
   StartupInfo? _startupInfo;
   List<String> _storageWarnings = const [];
   LoadPhase _configPhase = LoadPhase.idle;
@@ -1084,6 +1131,8 @@ class AppState extends ChangeNotifier
   /// 没有它时，用户「切到别的分类」与「上一分类第 2 页的响应」会赛跑：迟到
   /// 的追加会把旧分类的内容拼到新分类列表后面。
   int _homeRunId = 0;
+  int? _silentHomeRun;
+  bool get refreshingHome => _silentHomeRun == _homeRunId;
   int _categoryRunId = 0;
   int _categoryLoadGeneration = 0;
   RequestCancellation? _categoryLoadCancel;
@@ -1145,6 +1194,34 @@ class AppState extends ChangeNotifier
   /// 并发度直接决定「搜一轮要等多久」，但太高会打满对端或触发限流，
   /// 所以做成设置项而不是写死。
   int get searchThread => _uiPreferences?.searchThread ?? 20;
+
+  SearchPreferencesStore? _searchPreferences;
+  SearchPreferencesStore get _aggregateSearchPreferences =>
+      _searchPreferences ??= SearchPreferencesStore(
+        path: p.join(paths.configDir, 'aggregate-search.json'),
+        log: log,
+      );
+  bool get searchAggregate => _aggregateSearchPreferences.aggregate;
+  bool get searchAggregateMerge => _aggregateSearchPreferences.merge;
+  List<String>? get aggregateSearchSiteKeys =>
+      _aggregateSearchPreferences.siteKeys;
+
+  /// Search-page preferences only; quick/source-swap searches keep their scope.
+  Future<bool> setAggregateSearchPreferences({
+    bool? aggregate,
+    bool? merge,
+    List<String>? siteKeys,
+    bool resetSiteKeys = false,
+  }) async {
+    final saved = await _aggregateSearchPreferences.save(
+      aggregate: aggregate,
+      merge: merge,
+      siteKeys: siteKeys,
+      resetSiteKeys: resetSiteKeys,
+    );
+    if (saved && !_disposed) notifyListeners();
+    return saved;
+  }
 
   /// 最近一次播放决策，供播放器页与日志页展示。
   PlaybackDecision? _lastDecision;
@@ -2785,6 +2862,19 @@ class AppState extends ChangeNotifier
   /// 命名与 [searchHistory]（按关键词查播放历史的方法）区分，避免两者混淆。
   List<String> get recentSearchKeywords => _searchHistory;
 
+  Future<bool> rememberMeshSearchKeywords(List<String> values) async {
+    final store = _uiPreferences;
+    if (store == null || _disposed || incognito) return false;
+    if (!await store.replaceSearchKeywords(values) ||
+        _disposed ||
+        !identical(_uiPreferences, store)) {
+      return false;
+    }
+    _searchHistory = store.searchKeywords;
+    _notifyIfAlive();
+    return true;
+  }
+
   /// 读取某部作品上次使用的播放器画面模式。
   String? playerVideoFitModeFor({
     required String siteKey,
@@ -2808,6 +2898,15 @@ class AppState extends ChangeNotifier
           ) ??
           Future<void>.value(),
     );
+  }
+
+  Map<String, TrackChoice> get meshTrackChoices =>
+      _uiPreferences?.trackChoices ?? const {};
+
+  Future<bool> rememberMeshTrackChoice(String key, TrackChoice choice) {
+    final store = _uiPreferences;
+    if (store == null || _disposed || incognito) return Future.value(false);
+    return store.rememberTrackChoice(key, choice);
   }
 
   /// 读取某部作品某线路某集记下的轨道选择；没有记录时返回 null。
@@ -3589,7 +3688,14 @@ class AppState extends ChangeNotifier
   Future<bool> setIncognito(bool value) async {
     final store = _uiPreferences;
     if (store == null) return false;
-    final ok = await store.rememberIncognito(value);
+    final saved = store.rememberIncognito(value);
+    if (value) _lanMesh?.cancel();
+    try {
+      await _lanMesh?.onIncognitoChanged(incognito);
+    } catch (_) {
+      if (!_disposed) log.warning('网格状态切换失败', scope: 'sync');
+    }
+    final ok = await saved;
     _notifyIfAlive();
     return ok;
   }
@@ -4899,6 +5005,7 @@ class AppState extends ChangeNotifier
 
     // UI 偏好（最近使用的站点）：同样不阻塞启动。
     final uiPreferences = UiPreferencesStore(
+      onPersisted: _onPortableMutation,
       path: paths.settingsPath,
       log: log,
     );
@@ -5030,6 +5137,7 @@ class AppState extends ChangeNotifier
     }
     // 追番调度：应用运行期间生效；关闭时不会创建定时器（测试也不会残留 Timer）。
     _restartFollowingTimer();
+    await _startLanMesh();
     _notifyIfAlive();
   }
 
@@ -5218,6 +5326,7 @@ class AppState extends ChangeNotifier
   /// 数据交换前清空所有引用旧库/旧配置的内存状态。
   Future<void> _prepareForDataSwap() async {
     webDavSyncState.prepareForDatabaseChange();
+    await _stopLanMesh();
     cancelNavigationPlayback(null, 'data_swap');
     _cancelSearchWork();
     _tmdbSubscription.clear();
@@ -8177,6 +8286,78 @@ class AppState extends ChangeNotifier
     if (current()) _notifyIfAlive();
   }
 
+  /// 静默按站刷新首页（对齐 Android `6bd82bf27`）：
+  ///
+  /// 不切回加载态、失败时保留当前首页与分类状态；仅在成功刷新时替换首页结果
+  /// 并清空已缓存分类分页。本地 WebHome 站点跳过。
+  Future<bool> refreshHomeSilent(Site site) async {
+    final service = _siteService;
+    final config = effectiveConfig;
+    if (_disposed ||
+        webHomeKeyOfSite(site) != null ||
+        service == null ||
+        !identical(selectedSite, site) ||
+        _contentPhase == LoadPhase.loading ||
+        refreshingHome) {
+      return false;
+    }
+    final categoryRun = _categoryRunId;
+    final runId = ++_homeRunId;
+    _silentHomeRun = runId;
+    _notifyIfAlive();
+    bool current() =>
+        !_disposed &&
+        runId == _homeRunId &&
+        categoryRun == _categoryRunId &&
+        identical(service, _siteService) &&
+        identical(effectiveConfig, config) &&
+        identical(selectedSite, site);
+    try {
+      await _waitForPythonSite(site, service: service);
+      if (!current()) return false;
+      final outcome = await service.home(site);
+      if (!current()) return false;
+      // 先取首分类，避免首页无推荐时短暂显示空网格，或分类请求失败丢失旧页。
+      final first = outcome.value.list.isEmpty
+          ? outcome.value.classes.firstOrNull
+          : null;
+      final category = first == null
+          ? null
+          : (await service.category(site, typeId: first.typeId)).value;
+      if (!current()) return false;
+      _homeResult = outcome.value;
+      _categoryResult = category;
+      _selectedTypeId = first?.typeId;
+      _categoryFilters = const {};
+      _resetCategoryPaging();
+      if (category != null) _categoryHasMore = _hasNextPage(category);
+      _contentPhase = LoadPhase.ready;
+      _lastError = null;
+      log.info(
+        '静默刷新首页成功 site=${site.key} class=${outcome.value.classes.length} '
+        'list=${outcome.value.list.length} '
+        'elapsed=${outcome.latency.inMilliseconds}ms',
+        scope: 'site',
+      );
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      final failure = error is AppError
+          ? error
+          : AppError(AppErrorKind.unknown, '$error', cause: error);
+      log.warning(
+        '静默刷新首页失败（保留现有内容）site=${site.key} ${failure.logLine}',
+        scope: 'site',
+      );
+      return false;
+    } finally {
+      if (_silentHomeRun == runId) {
+        _silentHomeRun = null;
+        _notifyIfAlive();
+      }
+    }
+  }
+
   /// 作废分类分页状态（换站点 / 换配置 / 回首页时调用）。
   ///
   /// 递增运行号是必须的：不递增时，「上一个分类下一页」的迟到响应仍会被判定为
@@ -9612,6 +9793,43 @@ class AppState extends ChangeNotifier
       if (!current()) {
         unawaited(owner?.close());
         return null;
+      }
+      // 仅保留同一站源、同一普通 HTTP 会话里仍新鲜的转正预载。
+      // 受管地址、JVM owner 和探测播放列表始终重建，不复用旧授权。
+      final session = _proxySession;
+      final prior = retainedCurrentEpisodePreloadIdentity;
+      final target = Uri.tryParse(outcome.value.url ?? '')?.removeFragment();
+      if (prior != null &&
+          session != null &&
+          target != null &&
+          owner == null &&
+          !inspectAndroidPlaylist &&
+          !inspectJvmMedia &&
+          session.targetResolver == null &&
+          !session.inspectPlaylistContent &&
+          playerOptions.preloadNext &&
+          identical(site, _lastPlaybackSite) &&
+          identical(service, _lastPlaybackService) &&
+          outcome.value.action == PlaybackAction.direct &&
+          retainCurrentEpisodePrefetchForIdentity(
+            _resolvedEpisodeIdentity(
+              session: session,
+              decision: outcome.value,
+              target: target,
+              episodeTarget: episodeTarget,
+              flag: flag ?? '',
+              vodId: vodId ?? '',
+              offsetMs: prior.targetOffsetMs,
+            ),
+          )) {
+        final retained = _proxiedPlaybackDecision(
+          outcome.value,
+          _proxy.urlFor(session, target),
+        );
+        _lastDecision = retained;
+        _lastError = null;
+        _notifyIfAlive();
+        return retained;
       }
       _revokeHttpProxySession();
       // 逻辑起点取自**本次决策返回的 URL**；归属记录取自这次解析的播放上下文
@@ -11238,6 +11456,9 @@ class AppState extends ChangeNotifier
         title: title,
         subtitle: subtitle,
         vodPic: vodPic,
+        sourceDigest: kind == 'vod' && activeSourceKey.isNotEmpty
+            ? webDavSourceDigest(activeSourceKey)
+            : '',
       );
     }
     notifyListeners();
@@ -13391,6 +13612,7 @@ class AppState extends ChangeNotifier
       stage = 'opening_mark';
       final point = await startAt(durationMs);
       if (!current() || point < 0 || point >= durationMs) return;
+      preload._target = target;
       preload._startMs = point;
       preload._durationMs = durationMs;
       preload._decision = _proxiedPlaybackDecision(
@@ -13403,6 +13625,12 @@ class AppState extends ChangeNotifier
       );
       _proxy.primeEpisodePrefetch(
         session,
+        identity: episodePreloadIdentityFor(
+          preload,
+          episodeTarget: episodeTarget,
+          flag: flag,
+          vodId: vodId,
+        ),
         startMs: point,
         immediateNext: immediateNext,
       );
@@ -13429,7 +13657,126 @@ class AppState extends ChangeNotifier
         _proxy.episodePrefetchReady(session);
   }
 
-  ({PlaybackDecision decision, int startMs, int durationMs})?
+  // 只比较解析后的实际资源，不把临时的回环 URL 当作上游身份。
+  EpisodePreloadIdentity _resolvedEpisodeIdentity({
+    required PlaybackDecision decision,
+    required Uri target,
+    required ProxySession session,
+    required String episodeTarget,
+    required String flag,
+    required String vodId,
+    required int offsetMs,
+  }) => EpisodePreloadIdentity(
+    url: target.toString(),
+    headers:
+        (decision.upstreamHeaders ?? decision.headers)?.asRequestHeaders ??
+        const {},
+    proxyScope: jsonEncode([
+      session.fingerprint,
+      session.siteKey,
+      vodId,
+      flag,
+      episodeTarget,
+    ]),
+    targetOffsetMs: offsetMs,
+    subtitleScope: jsonEncode([
+      for (final s in decision.subs) [s.url, s.name, s.lang, s.format, s.flag],
+    ]),
+    streamScope: jsonEncode([
+      decision.qualityIndex,
+      decision.format,
+      decision.parseSource,
+      for (final q in decision.qualities) [q.name, q.url],
+    ]),
+  );
+
+  EpisodePreloadIdentity? episodePreloadIdentityFor(
+    EpisodePreload preload, {
+    required String episodeTarget,
+    required String flag,
+    required String vodId,
+  }) {
+    final session = preload._session;
+    final decision = preload._decision;
+    final target = preload._target;
+    if (session == null ||
+        decision == null ||
+        target == null ||
+        !_ownsEpisodePreload(preload)) {
+      return null;
+    }
+    return _resolvedEpisodeIdentity(
+      session: session,
+      decision: decision,
+      target: target,
+      episodeTarget: episodeTarget,
+      flag: flag,
+      vodId: vodId,
+      offsetMs: preload._startMs,
+    );
+  }
+
+  EpisodePreloadIdentity? retainedEpisodePreloadIdentity(
+    EpisodePreload preload,
+  ) {
+    final session = preload._session;
+    if (session == null || !_ownsEpisodePreload(preload)) return null;
+    return _proxy.retainedEpisodeIdentity(session);
+  }
+
+  bool retainEpisodePrefetchForIdentity(
+    EpisodePreload preload,
+    EpisodePreloadIdentity identity,
+  ) {
+    final session = preload._session;
+    if (session == null || !_ownsEpisodePreload(preload)) return false;
+    return _proxy.retainEpisodePrefetchForIdentity(session, identity);
+  }
+
+  void invalidateEpisodePreloadIdentity(EpisodePreload preload) {
+    final session = preload._session;
+    if (session == null) return;
+    _proxy.invalidateEpisodePreloadIdentity(session);
+  }
+
+  EpisodePreloadIdentity? get retainedCurrentEpisodePreloadIdentity {
+    final session = _proxySession;
+    if (session == null) return null;
+    return _proxy.retainedEpisodeIdentity(session);
+  }
+
+  bool retainCurrentEpisodePrefetchForIdentity(
+    EpisodePreloadIdentity identity,
+  ) {
+    final session = _proxySession;
+    if (session == null) return false;
+    return _proxy.retainEpisodePrefetchForIdentity(session, identity);
+  }
+
+  void invalidateCurrentEpisodePreloadIdentity() {
+    final session = _proxySession;
+    if (session == null) return;
+    _proxy.invalidateEpisodePreloadIdentity(session);
+  }
+
+  /// 将片头识别结果绑定到实际预载令牌，取消或重新预载同一集时不能误用。
+  void attachEpisodeOpening(
+    EpisodePreload preload, {
+    required List<RawSkipSegment> segments,
+    required bool lookupAttempted,
+  }) {
+    final identity = retainedEpisodePreloadIdentity(preload);
+    if (identity == null || preload._durationMs <= 0) return;
+    preload._opening = EpisodePreloadOpeningHandoff(
+      offsetMs: preload._startMs,
+      preparedDurationMs: preload._durationMs,
+      identity: identity,
+      segments: segments,
+      lookupAttempted: lookupAttempted,
+    );
+  }
+
+  ({PlaybackDecision decision, int startMs, int durationMs, EpisodePreloadOpeningHandoff? opening})?
   takeEpisodePreload(EpisodePreload preload, {EpisodePreload? followup}) {
     if (!episodePreloadReady(preload)) {
       discardEpisodePreload(preload);
@@ -13462,6 +13809,7 @@ class AppState extends ChangeNotifier
       decision: decision,
       startMs: preload._startMs,
       durationMs: preload._durationMs,
+      opening: preload._opening,
     );
   }
 
@@ -14310,6 +14658,8 @@ class AppState extends ChangeNotifier
     _backgroundYields.clear();
     webDavSyncState.removeListener(notifyListeners);
     webDavSyncState.dispose();
+    unawaited(_portableChanges?.cancel());
+    _lanMesh?.dispose();
     progressRevision.dispose();
     historyMetadataRevision.dispose();
     revokeProxySession();

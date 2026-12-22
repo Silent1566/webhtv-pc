@@ -487,7 +487,8 @@ void main() {
     final rawHeaders = <String>[];
     final reader = _RawRequestReader(rawHeaders);
     final body = utf8.encode('雪é');
-    final head = 'PUT /sync/upload.tmp HTTP/1.1\r\nContent-Length: ${body.length}';
+    final head =
+        'PUT /sync/upload.tmp HTTP/1.1\r\nContent-Length: ${body.length}';
     expect(reader.add(ascii.encode('$head\r\n\r\n')), isNull);
     expect(reader.add(body.sublist(0, 1)), isNull);
     expect(reader.add(body.sublist(1, 3)), isNull);
@@ -564,10 +565,12 @@ void main() {
       ),
       isTrue,
     );
-    expect(
-      rawHeaders.map((head) => head.split(' ').first),
-      ['PUT', 'GET', 'MOVE', 'PUT'],
-    );
+    expect(rawHeaders.map((head) => head.split(' ').first), [
+      'PUT',
+      'GET',
+      'MOVE',
+      'PUT',
+    ]);
     expect(
       rawHeaders[0],
       allOf(
@@ -672,6 +675,234 @@ void main() {
       expect(lateReq.aborted, isTrue);
     },
   );
+
+  test(
+    'Nutstore root /dav/ defaults to /dav/WebHTV/ while subpaths stay intact',
+    () {
+      expect(
+        HttpWebDavTransport.normalizeEndpoint('https://dav.jianguoyun.com/dav/')
+            .toString(),
+        'https://dav.jianguoyun.com/dav/WebHTV/webhtv-pc-sync-v1.json',
+      );
+      expect(
+        HttpWebDavTransport.normalizeEndpoint('https://dav.jianguoyun.com/dav')
+            .toString(),
+        'https://dav.jianguoyun.com/dav/WebHTV/webhtv-pc-sync-v1.json',
+      );
+      expect(
+        HttpWebDavTransport.normalizeEndpoint(
+          'https://dav.jianguoyun.com/dav/MySync/',
+        ).toString(),
+        'https://dav.jianguoyun.com/dav/MySync/webhtv-pc-sync-v1.json',
+      );
+    },
+  );
+
+  test('regular WebDAV retains restricted bare ETags', () {
+    expect(HttpWebDavTransport.isUsableEtag('abc+123:rev=456'), isFalse);
+    expect(HttpWebDavTransport.isUsableEtag('a' * 201), isFalse);
+    expect(HttpWebDavTransport.isUsableEtag('a' * 200), isTrue);
+    final dav = Uri.parse('https://dav.jianguoyun.com/dav/');
+    bool accepts(String tag) =>
+        HttpWebDavTransport.isUsableEtag(tag, endpoint: dav);
+    expect(accepts('abc+123:rev=456'), isTrue);
+    expect(accepts('a' * 1024), isTrue);
+    expect(accepts('a' * 1025), isFalse);
+    expect(accepts('W/"weak"'), isFalse);
+    expect(accepts('*'), isFalse);
+  });
+
+  test(
+    'a persistent missing parent is not a conflict and is retried only once',
+    () async {
+      final calls = <String>[];
+      final server = await serve((request) async {
+        calls.add(request.method);
+        await request.drain<void>();
+        if (request.method == 'MKCOL') {
+          request.response.statusCode = 405;
+        } else {
+          request.response.statusCode = 409;
+          request.response.write('<exception>AncestorsNotFound</exception>');
+        }
+        await request.response.close();
+      });
+      final client = transport(server);
+      final empty = WebDavSyncDocument.empty();
+      await expectLater(
+        client.put(
+          empty,
+          WebDavFetchedDocument(document: empty, etag: null, exists: false),
+        ),
+        hasCode('HTTP_409'),
+      );
+      expect(calls, ['PUT', 'MKCOL', 'PUT']);
+    },
+  );
+
+  test('GET 409 AncestorsNotFound treats remote as missing and PUT recursively MKCOLs parents', () async {
+    const missingParentXml =
+        '<d:error xmlns:d="DAV:" xmlns:s="http://ns.jianguoyun.com"><s:exception>AncestorsNotFound</s:exception></d:error>';
+    final existingDirs = <String>{'/'};
+    final requests = <String>[];
+    String? storedBody;
+    final server = await serve((request) async {
+      requests.add('${request.method} ${request.uri.path}');
+      if (request.method == 'GET' && request.uri.path.endsWith('.json')) {
+        if (!existingDirs.contains('/dav/WebHTV/Nested/')) {
+          request.response.statusCode = 409;
+          request.response.write(missingParentXml);
+          await request.response.close();
+          return;
+        }
+        request.response.statusCode = 404;
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'MKCOL') {
+        final segments = request.uri.pathSegments
+            .where((s) => s.isNotEmpty)
+            .toList();
+        final parent = segments.length <= 1
+            ? '/'
+            : '/${segments.sublist(0, segments.length - 1).join('/')}/';
+        if (!existingDirs.contains(parent)) {
+          request.response.statusCode = 409;
+          request.response.write(missingParentXml);
+          await request.response.close();
+          return;
+        }
+        existingDirs.add('/${segments.join('/')}/');
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'PUT') {
+        storedBody = await utf8.decoder.bind(request).join();
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'GET' && request.uri.path.endsWith('.tmp')) {
+        request.response.statusCode = 200;
+        request.response.headers.set('etag', '"tmp-v1"');
+        request.response.write(storedBody ?? '');
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'MOVE') {
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 500;
+      await request.response.close();
+    });
+    final client = HttpWebDavTransport(
+      endpointUrl: [
+        'https://127.0.0.1:',
+        server.port,
+        '/dav/WebHTV/Nested/',
+      ].join(),
+      username: 'user',
+      password: 'pass',
+      allowLoopbackHttpForTest: true,
+      overrideEndpointForTest: Uri.parse(
+        [
+          'http://127.0.0.1:',
+          server.port,
+          '/dav/WebHTV/Nested/webhtv-pc-sync-v1.json',
+        ].join(),
+      ),
+    );
+    addTearDown(client.close);
+
+    final fetched = await client.get();
+    expect(fetched.exists, isFalse);
+    expect(await client.put(WebDavSyncDocument.empty(), fetched), isTrue);
+    expect(
+      existingDirs,
+      containsAll(['/dav/', '/dav/WebHTV/', '/dav/WebHTV/Nested/']),
+    );
+    expect(requests.where((r) => r.startsWith('MKCOL ')).toList(), [
+      'MKCOL /dav/WebHTV/Nested/',
+      'MKCOL /dav/WebHTV/',
+      'MKCOL /dav/',
+      'MKCOL /dav/WebHTV/',
+      'MKCOL /dav/WebHTV/Nested/',
+    ]);
+  });
+
+  test('PUT encountering 409 AncestorsNotFound creates parent dir and retries once', () async {
+    const missingParentXml =
+        '<error><exception>AncestorsNotFound</exception></error>';
+    var dirCreated = false;
+    String? storedBody;
+    final server = await serve((request) async {
+      if (request.method == 'MKCOL') {
+        dirCreated = true;
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'PUT') {
+        if (!dirCreated) {
+          request.response.statusCode = 409;
+          request.response.write(missingParentXml);
+          await request.response.close();
+          return;
+        }
+        storedBody = await utf8.decoder.bind(request).join();
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'GET') {
+        request.response.statusCode = 200;
+        request.response.headers.set('etag', '"tmp-v2"');
+        request.response.write(storedBody ?? '');
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'MOVE') {
+        request.response.statusCode = 201;
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 500;
+      await request.response.close();
+    });
+    final client = transport(server);
+    final ok = await client.put(
+      WebDavSyncDocument.empty(),
+      WebDavFetchedDocument(
+        document: WebDavSyncDocument.empty(),
+        etag: null,
+        exists: false,
+      ),
+    );
+    expect(ok, isTrue);
+    expect(dirCreated, isTrue);
+  });
+
+  test('plain 409 without AncestorsNotFound still fails GET and marks PUT as conflict', () async {
+    final server = await serve((request) async {
+      request.response.statusCode = 409;
+      request.response.write('<error>conflict</error>');
+      await request.response.close();
+    });
+    final client = transport(server);
+    await expectLater(client.get(), hasCode('HTTP_409'));
+    final ok = await client.put(
+      WebDavSyncDocument.empty(),
+      WebDavFetchedDocument(
+        document: WebDavSyncDocument.empty(),
+        etag: null,
+        exists: false,
+      ),
+    );
+    expect(ok, isFalse);
+  });
 }
 
 class _PendingOpenUrlHttpClient implements HttpClient {

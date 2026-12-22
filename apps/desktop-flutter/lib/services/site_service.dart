@@ -617,6 +617,7 @@ class SiteService {
           final result = HttpApiResponseParser.parse(
             _toJsonText(cached),
             siteKey: site.key,
+            responseUri: site.type <= 1 ? Uri.tryParse(site.api) : null,
           );
           return SiteCallResult(
             value: result,

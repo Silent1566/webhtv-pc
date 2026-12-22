@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/source_key.dart';
 import 'package:webhtv_pc/core/webdav_sync.dart';
+import 'package:webhtv_pc/core/sync_coordinator.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/webdav_sync_service.dart';
 
@@ -80,23 +81,64 @@ void main() {
     });
     tearDown(() => db.dispose());
 
-    test('unmapped remote history imports under its opaque source digest', () async {
-      final remote = _history(digest: _digestB);
-      final result = await store.apply(
-        WebDavSyncDocument(history: {remote.matchKey: remote}),
-        await store.snapshot(),
-      );
+    test(
+      'unmapped remote history imports under its opaque source digest',
+      () async {
+        final remote = _history(digest: _digestB);
+        final result = await store.apply(
+          WebDavSyncDocument(history: {remote.matchKey: remote}),
+          await store.snapshot(),
+        );
 
-      expect(result.after.history, hasLength(1));
-      expect(result.after.history.single.matchKey, remote.matchKey);
-      final saved = db.allHistory().single;
-      final source = parseSourceKey(saved.sourceKey);
-      expect(source.isWebDav, isTrue);
-      expect(source.webDavDigest, _digestB);
-      expect(saved.episodeId, webDavEpisodeIdDigest(remote.episodeId));
-      expect((await store.snapshot()).history.single.sourceDigest, _digestB);
-      expect((await store.snapshot()).knownHistorySourceDigests, isNot(contains(_digestB)));
-    });
+        expect(result.after.history, hasLength(1));
+        expect(result.after.history.single.matchKey, remote.matchKey);
+        final saved = db.allHistory().single;
+        final source = parseSourceKey(saved.sourceKey);
+        expect(source.isWebDav, isTrue);
+        expect(source.webDavDigest, _digestB);
+        expect(saved.episodeId, webDavEpisodeIdDigest(remote.episodeId));
+        expect((await store.snapshot()).history.single.sourceDigest, _digestB);
+        expect(
+          (await store.snapshot()).knownHistorySourceDigests,
+          isNot(contains(_digestB)),
+        );
+      },
+    );
+
+    test(
+      'database and preference application run under the WebDAV applying guard',
+      () async {
+        final prefs = _GuardCheckingPreferencesStore();
+        final guarded = StorageWebDavSyncStore(
+          db,
+          selection: const WebDavSyncSelection(
+            history: false,
+            favorites: false,
+            subscriptions: false,
+            preferences: true,
+          ),
+          preferencesStore: prefs,
+        );
+        const incoming = WebDavPreferences(
+          enabled: true,
+          textScale: 1.1,
+          opacity: 0.8,
+          updatedAt: 200,
+        );
+        final before = await guarded.snapshot();
+        final applied = await guarded.apply(
+          WebDavSyncDocument(preferences: incoming),
+          before,
+        );
+
+        expect(prefs.sawApplying, isTrue);
+        expect(applied.settledKeys, contains('p'));
+        expect(
+          SyncCoordinator.isApplying(SyncCoordinator.channelWebDav),
+          isFalse,
+        );
+      },
+    );
 
     test('unmapped opaque history upgrades cleanly once matching local config is added', () async {
       const url = 'https://late.example/config.json';
@@ -146,27 +188,34 @@ void main() {
       expect(db.allHistory().single.sourceKey, 'webdav|$_digestA');
     });
 
-    test('disappearing read-only rows never invent cloud deletion intent', () async {
-      final first = _history(digest: _digestB, vod: 'one');
-      final second = _history(digest: _digestB, vod: 'two');
-      final cloud = WebDavSyncDocument(
-        history: {first.matchKey: first, second.matchKey: second},
-      );
-      await store.apply(cloud, await store.snapshot());
-      final journal = WebDavSyncJournal(
-        document: cloud,
-        historyFingerprints: {
-          first.matchKey: WebDavSyncEngine.historyFingerprint(first),
-          second.matchKey: WebDavSyncEngine.historyFingerprint(second),
-        },
-      );
-      db.removeDuplicateHistoryForWebDav(db.allHistory().singleWhere((row) => row.vodId == 'one').id);
-      final captured = WebDavSyncEngine.captureLocalChanges(
-        journal: journal, snapshot: await store.snapshot(), nowMs: 300,
-      );
-      expect(captured.document.historyTombstones, isEmpty);
-      expect(captured.document.history.keys, containsAll(cloud.history.keys));
-    });
+    test(
+      'disappearing read-only rows never invent cloud deletion intent',
+      () async {
+        final first = _history(digest: _digestB, vod: 'one');
+        final second = _history(digest: _digestB, vod: 'two');
+        final cloud = WebDavSyncDocument(
+          history: {first.matchKey: first, second.matchKey: second},
+        );
+        await store.apply(cloud, await store.snapshot());
+        final journal = WebDavSyncJournal(
+          document: cloud,
+          historyFingerprints: {
+            first.matchKey: WebDavSyncEngine.historyFingerprint(first),
+            second.matchKey: WebDavSyncEngine.historyFingerprint(second),
+          },
+        );
+        db.removeDuplicateHistoryForWebDav(
+          db.allHistory().singleWhere((row) => row.vodId == 'one').id,
+        );
+        final captured = WebDavSyncEngine.captureLocalChanges(
+          journal: journal,
+          snapshot: await store.snapshot(),
+          nowMs: 300,
+        );
+        expect(captured.document.historyTombstones, isEmpty);
+        expect(captured.document.history.keys, containsAll(cloud.history.keys));
+      },
+    );
 
     test('unmapped webdav rows never leak into resume, identity mutation, following, or LAN sync', () async {
       const localSource = 'local|https://real.example/config.json';
@@ -197,7 +246,11 @@ void main() {
       );
 
       // #1: global findHistory (exact & byName) skips webdav rows BEFORE LIMIT 1.
-      final foundExact = db.findHistory(siteKey: 'site', vodId: 'show', flag: 'line');
+      final foundExact = db.findHistory(
+        siteKey: 'site',
+        vodId: 'show',
+        flag: 'line',
+      );
       expect(foundExact?.sourceKey, localSource);
       expect(foundExact?.positionMs, 10);
       final foundByName = db.findHistory(
@@ -208,7 +261,10 @@ void main() {
         episodeName: '第1集',
       );
       expect(foundByName?.sourceKey, localSource);
-      expect(db.findHistory(siteKey: 'site', vodId: 'show', sourceKey: cloudSource), isNull);
+      expect(
+        db.findHistory(siteKey: 'site', vodId: 'show', sourceKey: cloudSource),
+        isNull,
+      );
 
       // #2: unscoped TMDB identity write-back never mutates webdav rows.
       final updated = db.updateHistoryIdentity(
@@ -218,15 +274,25 @@ void main() {
         mediaType: 'tv',
       );
       expect(updated, 1);
-      final cloudRow = db.allHistory().singleWhere((r) => r.sourceKey == cloudSource);
+      final cloudRow = db.allHistory().singleWhere(
+        (r) => r.sourceKey == cloudSource,
+      );
       expect(cloudRow.tmdbId, 0);
       expect(cloudRow.mediaType, isEmpty);
 
       // #6: historyForVod, historySyncIndex, and recentHistory exclude webdav rows.
-      expect(db.historyForVod(siteKey: 'site', vodId: 'show').map((r) => r.sourceKey), [localSource]);
+      expect(
+        db
+            .historyForVod(siteKey: 'site', vodId: 'show')
+            .map((r) => r.sourceKey),
+        [localSource],
+      );
       final syncIndex = db.historySyncIndex();
       expect(syncIndex.values.map((e) => e.episodeId), ['ep-raw']);
-      expect(db.recentHistory(limit: 1, sourceKey: '').single.sourceKey, localSource);
+      expect(
+        db.recentHistory(limit: 1, sourceKey: '').single.sourceKey,
+        localSource,
+      );
     });
 
     test('rebind clears stale webdav tombstone and snapshot max-merges duplicate deletion keys', () async {
@@ -243,10 +309,17 @@ void main() {
         WebDavSyncDocument(historyTombstones: {remote.matchKey: 200}),
         await store.snapshot(),
       );
-      expect(db.webDavHistoryDeletions().map((r) => r['source_key']), ['webdav|$digest']);
+      expect(db.webDavHistoryDeletions().map((r) => r['source_key']), [
+        'webdav|$digest',
+      ]);
 
       // Add matching local config and rebind newer remote history at t=300.
-      db.saveConfig(name: 'Tomb', origin: url, json: {}, sourceKey: localSource);
+      db.saveConfig(
+        name: 'Tomb',
+        origin: url,
+        json: {},
+        sourceKey: localSource,
+      );
       final revived = _history(digest: digest, updatedAt: 300, position: 50);
       await store.apply(
         WebDavSyncDocument(history: {revived.matchKey: revived}),
@@ -283,7 +356,12 @@ void main() {
       );
       final cloudId = db.allHistory().firstWhere((r) => r.vodId == 'dup').id;
       db.deleteHistoryForWebDav(cloudId, deletedAt: 400);
-      final dupKey = _history(digest: digest, site: 'site', vod: 'dup', episode: 'ep-dup').matchKey;
+      final dupKey = _history(
+        digest: digest,
+        site: 'site',
+        vod: 'dup',
+        episode: 'ep-dup',
+      ).matchKey;
       expect((await store.snapshot()).historyDeletions[dupKey], 900);
     });
 
@@ -697,4 +775,19 @@ void main() {
       expect((await store.read()).document.history, contains(item.matchKey));
     });
   });
+}
+
+final class _GuardCheckingPreferencesStore implements WebDavPreferencesStore {
+  bool sawApplying = false;
+  @override
+  Future<WebDavPreferences?> snapshot() async => null;
+  @override
+  Future<bool> apply(
+    WebDavPreferences incoming,
+    WebDavPreferences? before, {
+    bool Function()? isCancelled,
+  }) async {
+    sawApplying = SyncCoordinator.isApplying(SyncCoordinator.channelWebDav);
+    return true;
+  }
 }

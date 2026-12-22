@@ -460,6 +460,8 @@ void main() {
         expect(find.text('次字幕'), findsNothing);
         expect(find.text('搜索字幕…'), findsOneWidget);
         expect(find.text('选择本地字幕文件…'), findsOneWidget);
+        expect(find.text('字幕内容'), findsNothing);
+        expect(find.text('翻译字幕'), findsNothing);
 
         await _closePage(tester);
       },
@@ -649,10 +651,25 @@ void main() {
 
         await _openSubtitleMenu(tester);
         expect(find.textContaining('当前次字幕'), findsOneWidget);
+        expect(find.text('字幕内容'), findsOneWidget);
+        expect(find.text('翻译字幕'), findsOneWidget);
+        await _tapRow(tester, '字幕内容');
+        await _settle(tester);
+        expect(find.textContaining('中文字幕', findRichText: true), findsWidgets);
+        expect(find.textContaining('English Line', findRichText: true), findsWidgets);
+        await tester.tap(find.byKey(const ValueKey('subtitle-content-row-0')));
+        await _settle(tester);
+        expect(_nativeKernel!.state.position, const Duration(seconds: 1));
+
+        await _openSubtitleMenu(tester);
+        await _tapRow(tester, '翻译字幕');
+        await _settle(tester);
+        expect(find.text('翻译整轨'), findsOneWidget);
+        expect(find.text('开启逐句翻译'), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        expect(find.text('关闭字幕'), findsNothing);
+        expect(find.text('翻译整轨'), findsNothing);
         expect(tester.takeException(), isNull);
 
         await _closePage(tester);

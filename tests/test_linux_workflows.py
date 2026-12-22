@@ -125,7 +125,9 @@ class LinuxWorkflowTests(unittest.TestCase):
             self.assertNotIn("continue-on-error", integration)
             self.assertIn("--python-runtime-dir runtime/python", step(document, "Package AppImage and deb")["run"])
             smoke = python_body(step(document, "Smoke test both Linux packages")["run"])
-            for required in ("validate_bundle", "bin/python3", "-I", "3.14.10", "requests", "Crypto", "lxml", "bs4"):
+            for required in ("validate_bundle", "bin/python3", "-I", "3.14.10", "requests", "Crypto", "lxml", "bs4",
+                             "cryptography", "numpy", "pywasm", "chicory-runtime-android.jar",
+                             "LICENSE-Chicory.txt", "LICENSE-FongMi.txt"):
                 self.assertIn(required, smoke)
 
     def test_release_unit_test_timeout_covers_full_suite(self):
@@ -299,10 +301,13 @@ class LinuxWorkflowTests(unittest.TestCase):
             package = root / 'package'
             app = package / 'opt/webhtv-pc'
             for directory in ('lib', 'data', 'runtime/node', 'sidecars/spider-host-python',
-                              'sidecars/spider-host-js', 'sidecars/spider-host-jvm'):
+                              'sidecars/spider-host-js', 'sidecars/spider-host-jvm/lib'):
                 (app / directory).mkdir(parents=True, exist_ok=True)
             for relative in ('sidecars/spider-host-python/host.py', 'sidecars/spider-host-js/host.js',
-                             'sidecars/spider-host-jvm/host.jar'):
+                             'sidecars/spider-host-jvm/host.jar',
+                             'sidecars/spider-host-jvm/lib/chicory-runtime-android.jar',
+                             'sidecars/spider-host-jvm/lib/LICENSE-Chicory.txt',
+                             'sidecars/spider-host-jvm/lib/LICENSE-FongMi.txt'):
                 (app / relative).write_text('fixture')
             node = app / 'runtime/node/node'
             node.write_text('#!/bin/sh\necho fixture-node\n')
@@ -321,7 +326,7 @@ int main(void) {
   char path[4096]; if (!getcwd(path, sizeof(path))) return 1;
   const char *mode = getenv("FIXTURE_MODE");
   const char *version = mode && !strcmp(mode, "invalid-python-version") ? "3.14.9" : "3.14.10";
-  printf("{\"version\":\"%s\",\"prefix\":\"%s\",\"modules\":[\"%s/requests\",\"%s/Crypto\",\"%s/lxml\",\"%s/bs4\"]}\n", version, path, path, path, path, path);
+  printf("{\"version\":\"%s\",\"prefix\":\"%s\",\"modules\":[\"%s/requests\",\"%s/Crypto\",\"%s/lxml\",\"%s/bs4\",\"%s/cryptography\",\"%s/numpy\",\"%s/pywasm\"]}\n", version, path, path, path, path, path, path, path, path);
   return 0;
 }
 ''')

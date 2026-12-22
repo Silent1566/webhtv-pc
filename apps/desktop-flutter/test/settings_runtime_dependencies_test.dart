@@ -114,7 +114,15 @@ void main() {
     executable: r'C:\py\python.exe',
     version: '3.11.9',
     source: PythonEnvironmentSource.bundled,
-    dependencies: {'requests': true, 'Crypto': true, 'lxml': true, 'bs4': true},
+    dependencies: {
+      'requests': true,
+      'Crypto': true,
+      'lxml': true,
+      'bs4': true,
+      'cryptography': true,
+      'pywasm': true,
+      'numpy': true,
+    },
   );
 
   testWidgets('分类页只留一个区块入口：旧的单行入口已并入，点得进区块页', (tester) async {

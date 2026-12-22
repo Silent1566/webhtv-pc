@@ -34,13 +34,13 @@ void main() {
     preparingForSeek: preparingForSeek,
   )?.name;
 
-  test('long episode warms 25 wall seconds before eligible outro', () {
-    expect(batch(1089999, rate: 2), isNull);
-    expect(batch(1090000, rate: 2), 'ending');
-    expect(batch(1090000, rate: 2, handled: {'manual|outro'}), isNull);
-    expect(batch(1090000, rate: 2, mode: SkipMode.confirm), isNull);
+  test('long episode warms 32 wall seconds before eligible outro', () {
+    expect(batch(1075999, rate: 2), isNull);
+    expect(batch(1076000, rate: 2), 'ending');
+    expect(batch(1076000, rate: 2, handled: {'manual|outro'}), isNull);
+    expect(batch(1076000, rate: 2, mode: SkipMode.confirm), isNull);
     expect(batch(1150000, rate: 2, mode: SkipMode.confirm), 'ending');
-    expect(batch(1090000, rate: 2, buffered: 1091000), isNull);
+    expect(batch(1076000, rate: 2, buffered: 1077000), isNull);
   });
 
   test(
@@ -64,7 +64,7 @@ void main() {
   test('a tail seek can prepare before new buffer arrives, but not already inside the skip', () {
     expect(batch(1125000, buffered: 15000), isNull);
     expect(batch(1125000, buffered: 15000, preparingForSeek: true), 'ending');
-    expect(batch(1110000, buffered: 15000, preparingForSeek: true), isNull);
+    expect(batch(1110000, buffered: 15000, preparingForSeek: true), 'ending');
     expect(batch(1140000, buffered: 15000, preparingForSeek: true), isNull);
     expect(
       batch(1125000, buffered: 15000, preparingForSeek: true, ending: true),
@@ -136,7 +136,8 @@ void main() {
         seekCooldownRemainingMs: 2500,
       ),
       isNull,
-      reason: 'Active seek cooldown must suppress speculative next-episode preload',
+      reason:
+          'Active seek cooldown must suppress speculative next-episode preload',
     );
     expect(
       episodePreloadBatch(
@@ -172,5 +173,153 @@ void main() {
       ),
       EpisodePreloadBatch.ending,
     );
+  });
+
+  test('preload identity matches only the exact warmed media scope', () {
+    final original = EpisodePreloadIdentity(
+      url: 'https://media.invalid/episode.m3u8?sig=one',
+      headers: const {
+        'User-Agent': 'Fixture',
+        'Referer': 'https://site.invalid',
+      },
+      proxyScope: 'loopback:1234/session-a',
+      targetOffsetMs: 32000,
+      subtitleScope: 'en:srt:one',
+      streamScope: 'video:720p:audio:1',
+    );
+    expect(
+      original.matches(
+        EpisodePreloadIdentity(
+          url: 'https://media.invalid/episode.m3u8?sig=one',
+          headers: const {
+            'referer': 'https://site.invalid',
+            'user-agent': 'Fixture',
+          },
+          proxyScope: 'loopback:1234/session-a',
+          targetOffsetMs: 32000,
+          subtitleScope: 'en:srt:one',
+          streamScope: 'video:720p:audio:1',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      original.matches(
+        original.copyWith(url: 'https://media.invalid/episode.m3u8?sig=two'),
+      ),
+      isFalse,
+    );
+    expect(
+      original.matches(
+        original.copyWith(headers: const {'User-Agent': 'Changed'}),
+      ),
+      isFalse,
+    );
+    expect(original.matches(original.copyWith(targetOffsetMs: 33000)), isFalse);
+    expect(
+      original.matches(
+        original.copyWith(proxyScope: 'loopback:1234/session-b'),
+      ),
+      isFalse,
+    );
+    expect(
+      original.matches(original.copyWith(subtitleScope: 'fr:srt:one')),
+      isFalse,
+    );
+    expect(
+      original.matches(original.copyWith(streamScope: 'video:1080p:audio:1')),
+      isFalse,
+    );
+  });
+
+  test('opening handoff is single-use and rejects duration drift', () {
+    final handoff = EpisodePreloadOpeningHandoff(
+      offsetMs: 32000,
+      preparedDurationMs: 180000,
+      identity: EpisodePreloadIdentity(
+        url: 'https://media.invalid/episode.m3u8',
+        headers: const {},
+        proxyScope: 'loopback:1234/session-a',
+        targetOffsetMs: 32000,
+      ),
+    );
+    expect(
+      handoff.consume(actualDurationMs: 181000, identity: handoff.identity),
+      32000,
+    );
+    expect(
+      handoff.consume(actualDurationMs: 181000, identity: handoff.identity),
+      isNull,
+    );
+    expect(
+      EpisodePreloadOpeningHandoff(
+        offsetMs: 32000,
+        preparedDurationMs: 180000,
+        identity: handoff.identity,
+      ).consume(actualDurationMs: 25000, identity: handoff.identity),
+      isNull,
+    );
+  });
+
+  test('zero-offset online lookup result is still handed off once', () {
+    final handoff = EpisodePreloadOpeningHandoff(
+      offsetMs: 0,
+      preparedDurationMs: 180000,
+      identity: EpisodePreloadIdentity(
+        url: 'https://media.invalid/episode.m3u8',
+        headers: const {},
+        proxyScope: 'episode',
+        targetOffsetMs: 0,
+      ),
+      lookupAttempted: true,
+    );
+    expect(handoff.lookupAttempted, isTrue);
+    expect(handoff.consume(actualDurationMs: 181000), 0);
+    expect(handoff.consumed, isTrue);
+    expect(handoff.consume(actualDurationMs: 181000), isNull);
+  });
+
+  test('zero-offset lookup handoff still rejects duration drift', () {
+    final handoff = EpisodePreloadOpeningHandoff(
+      offsetMs: 0,
+      preparedDurationMs: 180000,
+      identity: EpisodePreloadIdentity(
+        url: 'https://media.invalid/episode.m3u8',
+        headers: const {},
+        proxyScope: 'episode',
+        targetOffsetMs: 0,
+      ),
+      lookupAttempted: true,
+    );
+    expect(handoff.consume(actualDurationMs: 200000), isNull);
+    expect(handoff.consumed, isFalse);
+  });
+
+  test('strict retention invalidates every non-identical resource', () {
+    var invalidations = 0;
+    final identity = EpisodePreloadIdentity(
+      url: 'https://media.invalid/episode.m3u8',
+      headers: const {'User-Agent': 'Fixture'},
+      proxyScope: 'loopback:1234/session-a',
+      targetOffsetMs: 32000,
+    );
+    expect(
+      retainEpisodePreloadIdentity(
+        retained: identity,
+        next: identity.copyWith(),
+        invalidate: () => invalidations++,
+      ),
+      isTrue,
+    );
+    expect(invalidations, 0);
+    expect(
+      retainEpisodePreloadIdentity(
+        retained: identity,
+        next: identity.copyWith(headers: const {'User-Agent': 'Changed'}),
+        invalidate: () => invalidations++,
+      ),
+      isFalse,
+    );
+    expect(invalidations, 1);
   });
 }

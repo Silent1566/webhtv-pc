@@ -125,7 +125,10 @@ List<String> _normalizeSearchSiteKeys(Iterable<String> values) {
 }
 
 class UiPreferencesStore {
-  UiPreferencesStore({required this.path, LogService? log}) : _log = log;
+  UiPreferencesStore({required this.path, LogService? log, this.onPersisted})
+    : _log = log;
+
+  final void Function()? onPersisted;
 
   /// `settings.json` 的绝对路径（`AppPaths.settingsPath`）。
   final String path;
@@ -561,6 +564,7 @@ class UiPreferencesStore {
 
   /// 读取某个记忆键下的轨道选择；没有记录返回 null。
   TrackChoice? trackChoice(String key) => _trackChoices[key];
+  Map<String, TrackChoice> get trackChoices => Map.unmodifiable(_trackChoices);
 
   /// 从磁盘读取。文件不存在或解析失败时保持默认值并记日志（不阻塞启动）。
   Map<String, Object?> _aiIntegrationSettings = {};
@@ -923,6 +927,16 @@ class UiPreferencesStore {
     if (normalized == _themeMode) return true;
     _themeMode = normalized;
     return _persist();
+  }
+
+  Future<bool> replaceSearchKeywords(List<String> values) async {
+    final next = _dedupeKeywords(values.map((value) => value.trim()).toList());
+    final previous = _searchKeywords;
+    if (_listEquals(previous, next)) return true;
+    _searchKeywords = next;
+    if (await _persist()) return true;
+    if (identical(_searchKeywords, next)) _searchKeywords = previous;
+    return false;
   }
 
   /// 记住一次搜索关键词：提到最前、去重、裁剪到上限 10
@@ -1774,6 +1788,7 @@ class UiPreferencesStore {
       _log?.error('保存 UI 偏好失败：${result.error}', scope: 'ui');
       return false;
     }
+    onPersisted?.call();
     return true;
   }
 }

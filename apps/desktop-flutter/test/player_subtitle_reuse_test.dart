@@ -224,6 +224,35 @@ void main() {
   }
 
   test(
+    'translated subtitle uses the active session only, not the source loader',
+    () async {
+      final loader = _Loader();
+      final media = _NativeSubtitleIO();
+      final controller = PlayerController(
+        player: Player(platformPlayer: media),
+        subtitleLoader: loader,
+      );
+      _disposeController(controller, media);
+      controller.setExternalSubtitles([_info(_a, 'A')]);
+      final original = controller.externalOptions.single;
+      expect(await controller.selectSubtitle(original), isTrue);
+      const text = '1\n00:00:01,000 --> 00:00:02,000\n字幕译文\n';
+      expect(await controller.applyTranslatedSubtitle(text, 'srt'), isTrue);
+      final translated = controller.selectedSubtitle!;
+      expect(controller.selectedSubtitleDocument?.text, text);
+      expect(await File(media.addedFiles.last).readAsString(), text);
+      expect(await controller.selectSubtitle(original), isTrue);
+      expect(await controller.selectSubtitle(translated), isTrue);
+      expect(controller.selectedSubtitleDocument?.text, text);
+      expect(loader.calls, [_a]);
+      expect(media.addedFiles, hasLength(2));
+      expect(await controller.applyTranslatedSubtitle(text, '../srt'), isFalse);
+      expect(controller.selectedSubtitle, translated);
+    },
+    skip: skipWithoutLibmpv,
+  );
+
+  test(
     'native subtitle switching reuses loaded MPV ids without reloading',
     () async {
       final loader = _Loader();
@@ -235,19 +264,14 @@ void main() {
       );
       _disposeController(controller, media);
       controller.setExternalSubtitles([_info(_a, 'A'), _info(_b, 'B')]);
+      final originalA = controller.externalOptions[0];
 
-      expect(
-        await controller.selectSubtitle(controller.externalOptions[0]),
-        isTrue,
-      );
+      expect(await controller.selectSubtitle(originalA), isTrue);
       expect(
         await controller.selectSubtitle(controller.externalOptions[1]),
         isTrue,
       );
-      expect(
-        await controller.selectSubtitle(controller.externalOptions[0]),
-        isTrue,
-      );
+      expect(await controller.selectSubtitle(originalA), isTrue);
 
       expect(loader.calls, [_a, _b]);
       expect(media.mpvCommands.map((command) => command.first), [
@@ -267,6 +291,41 @@ void main() {
       expect(media.subtitleTrackCalls, isEmpty);
     },
   );
+
+  test('reselecting an external subtitle pins it first with latest metadata and cached track', () async {
+    final loader = _Loader();
+    final media = _NativeSubtitleIO();
+    final controller = PlayerController(
+      player: Player(platformPlayer: media),
+      subtitleLoader: loader,
+    );
+    _disposeController(controller, media);
+    controller.setExternalSubtitles([_info(_a, 'A'), _info(_b, 'B')]);
+    final a = controller.externalOptions[0];
+    final b = controller.externalOptions[1];
+    expect(await controller.selectSubtitle(a), isTrue);
+    expect(await controller.selectSubtitle(b), isTrue);
+    expect(controller.externalOptions.map((option) => option.url), [_b, _a]);
+    final updated = SubtitleOption(
+      id: 'external:provider',
+      label: 'A updated',
+      kind: SubtitleSourceKind.external,
+      url: _a,
+      format: 'srt',
+      providerId: 'provider-new',
+      sourceLabel: 'Latest source',
+    );
+    expect(await controller.selectSubtitle(updated), isTrue);
+    expect(controller.externalOptions.map((option) => option.url), [_a, _b]);
+    expect(controller.externalOptions.first.label, 'A updated');
+    expect(controller.externalOptions.first.providerId, 'provider-new');
+    expect(controller.externalOptions.first.sourceLabel, 'Latest source');
+    expect(controller.selectedSubtitle?.id, a.id);
+    expect(controller.selectedSubtitle?.label, 'A updated');
+    expect(loader.calls, [_a, _b]);
+    expect(media.mpvCommands, hasLength(2));
+    expect(media.properties['sid'], '1');
+  });
 
   test(
     'a rejected external add preserves the last selected subtitle',
@@ -467,134 +526,189 @@ void main() {
     },
   );
 
-  test(
-    'headless libmpv switches SRT and ASS in one paused media session',
-    () async {
-      final player = Player(
-        configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
+  test('headless libmpv switches SRT and ASS in one paused media session', () async {
+    final player = Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
+    );
+    final native = player.platform! as NativePlayer;
+    await native.setProperty('ao', 'null');
+    await native.setProperty('vo', 'null');
+    final files = Directory.systemTemp.createTempSync(
+      'webhtv-subtitle-native-',
+    );
+    final srt = File('${files.path}/a.srt')
+      ..writeAsStringSync('1\n00:00:01,000 --> 00:00:04,000\nSRT A\n');
+    final ass = File('${files.path}/b.ass')
+      ..writeAsStringSync(
+        '[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,ASS B\n',
       );
-      final native = player.platform! as NativePlayer;
-      await native.setProperty('ao', 'null');
-      await native.setProperty('vo', 'null');
-      final files = Directory.systemTemp.createTempSync(
-        'webhtv-subtitle-native-',
-      );
-      final srt = File('${files.path}/a.srt')
-        ..writeAsStringSync('1\n00:00:01,000 --> 00:00:04,000\nSRT A\n');
-      final ass = File('${files.path}/b.ass')
-        ..writeAsStringSync(
-          '[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,ASS B\n',
+    final invalid = File('${files.path}/bad.srt')
+      ..writeAsStringSync('<html>not a subtitle</html>');
+    final service = SubtitleService();
+    final loader = _CountingLoader(service);
+    final controller = PlayerController(player: player, subtitleLoader: loader);
+    native.isVideoControllerAttached = false;
+    addTearDown(() async {
+      final released = Completer<void>();
+      native.release.add(() async => released.complete());
+      controller.dispose();
+      await released.future.timeout(const Duration(seconds: 10));
+      service.close();
+      if (files.existsSync()) files.deleteSync(recursive: true);
+    });
+    final mediaPath = File('../../packages/test-fixtures/media/sample.mp4')
+        .absolute
+        .path;
+    expect(
+      (await controller.open(
+        mediaPath,
+        awaitFirstFrame: false,
+        play: false,
+      )).succeeded,
+      isTrue,
+    );
+    await controller.setRate(1.75);
+    await player.seek(const Duration(seconds: 2));
+    controller.setExternalSubtitles([
+      _info(srt.path, 'SRT A'),
+      _info(ass.path, 'ASS B'),
+    ]);
+    final sourceA = controller.externalOptions[0];
+    final sourceB = controller.externalOptions[1];
+    expect(
+      await controller.selectSubtitle(sourceA),
+      isTrue,
+      reason: controller.subtitleError,
+    );
+    final sidA = await native.getProperty('sid');
+    expect(
+      await controller.selectSubtitle(sourceB),
+      isTrue,
+      reason: controller.subtitleError,
+    );
+    final sidB = await native.getProperty('sid');
+    expect(sidB, isNot(sidA));
+    expect(
+      await controller.selectSubtitle(sourceA),
+      isTrue,
+      reason: controller.subtitleError,
+    );
+    expect(
+      controller.rawSubtitleTrackInfos.map((t) => t.id),
+      containsAll([sidA, sidB]),
+    );
+    expect(
+      controller.embeddedOptions.map((o) => o.id),
+      isNot(contains('embedded:$sidA')),
+    );
+    expect(
+      controller.embeddedOptions.map((o) => o.id),
+      isNot(contains('embedded:$sidB')),
+    );
+    expect(await controller.selectSecondarySubtitle(sidB), isTrue);
+    expect(await native.getProperty('secondary-sid'), sidB);
+    expect(await native.getProperty('sid'), sidA);
+    final lines = await player.stream.subtitle
+        .firstWhere(
+          (cue) =>
+              cue.join(' ').contains('SRT A') &&
+              cue.join(' ').contains('ASS B'),
+        )
+        .timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => player.state.subtitle,
         );
-      final invalid = File('${files.path}/bad.srt')
-        ..writeAsStringSync('<html>not a subtitle</html>');
-      final service = SubtitleService();
-      final loader = _CountingLoader(service);
+    const expected = ['SRT A', 'ASS B'];
+    final primary = await native.getProperty('sub-text');
+    final secondary = await native.getProperty('secondary-sub-text');
+    debugPrint(
+      '[cue] sid=$sidA secondary-sid=$sidB sub-text=$primary secondary-sub-text=$secondary stream=$lines',
+    );
+    expect([primary, secondary], expected);
+    expect(lines, expected);
+    final beforePosition = double.parse(await native.getProperty('time-pos'));
+    final beforePlaylist = await native.getProperty('playlist-pos');
+    final beforeAid = await native.getProperty('aid');
+    expect(
+      await controller.selectSubtitle(sourceA),
+      isTrue,
+      reason: controller.subtitleError,
+    );
+    expect(loader.calls, [srt.path, ass.path]);
+    expect(await native.getProperty('sid'), sidA);
+    expect(player.state.track.subtitle.id, sidA);
+    expect(await native.getProperty('secondary-sid'), sidB);
+    expect(await native.getProperty('playlist-pos'), beforePlaylist);
+    expect(await native.getProperty('aid'), beforeAid);
+    expect(await native.getProperty('pause'), 'yes');
+    expect(double.parse(await native.getProperty('speed')), 1.75);
+    expect(
+      double.parse(await native.getProperty('time-pos')),
+      closeTo(beforePosition, 0.05),
+    );
+    expect(controller.selectedSubtitleDocument?.sourceUrl, srt.path);
+    expect(
+      await controller.selectSubtitle(
+        externalSubtitleOptions([_info(invalid.path, 'Invalid')]).single,
+      ),
+      isFalse,
+    );
+    expect(await native.getProperty('sid'), sidA);
+    expect(controller.selectedSubtitle?.url, srt.path);
+    expect(controller.subtitleError, isNotNull);
+    expect(controller.externalOptions.map((option) => option.url), [
+      srt.path,
+      ass.path,
+    ]);
+    expect(
+      await controller.selectSubtitle(sourceB),
+      isTrue,
+      reason: controller.subtitleError,
+    );
+    expect(await native.getProperty('sid'), sidB);
+    expect(await native.getProperty('secondary-sid'), 'no');
+    expect(controller.secondarySubtitleId, 'no');
+    expect(loader.calls.where((file) => file == ass.path), hasLength(1));
+  }, skip: skipWithoutLibmpv);
+
+  test(
+    'secondary document reads only confirmed current-session cache',
+    () async {
+      final loader = _Loader();
+      final media = _NativeSubtitleIO();
       final controller = PlayerController(
-        player: player,
+        player: Player(platformPlayer: media),
         subtitleLoader: loader,
       );
-      native.isVideoControllerAttached = false;
-      addTearDown(() async {
-        final released = Completer<void>();
-        native.release.add(() async => released.complete());
-        controller.dispose();
-        await released.future.timeout(const Duration(seconds: 10));
-        service.close();
-        if (files.existsSync()) files.deleteSync(recursive: true);
-      });
-      final mediaPath = File('../../packages/test-fixtures/media/sample.mp4')
-          .absolute
-          .path;
-      expect(
-        (await controller.open(
-          mediaPath,
-          awaitFirstFrame: false,
-          play: false,
-        )).succeeded,
-        isTrue,
+      _disposeController(controller, media);
+      controller.setExternalSubtitles([_info(_a, 'A'), _info(_b, 'B')]);
+      expect(controller.secondarySubtitleDocument, isNull);
+      final a = controller.externalOptions[0];
+      final b = controller.externalOptions[1];
+      expect(await controller.selectSubtitle(a), isTrue);
+      expect(await controller.selectSubtitle(b), isTrue);
+      expect(await controller.selectSubtitle(a), isTrue);
+      expect(await controller.selectSecondarySubtitle('2'), isTrue);
+      final snapshot = controller.secondarySubtitleDocument;
+      expect(snapshot?.sourceUrl, _b);
+      expect(identical(controller.secondarySubtitleDocument, snapshot), isTrue);
+      expect(loader.calls, [_a, _b]);
+      expect(await controller.selectSecondarySubtitle('999'), isFalse);
+      expect(identical(controller.secondarySubtitleDocument, snapshot), isTrue);
+      expect(await controller.selectSecondarySubtitle('no'), isTrue);
+      expect(controller.secondarySubtitleDocument, isNull);
+      expect(await controller.selectSecondarySubtitle('2'), isTrue);
+      final opened = await controller.open(
+        'https://video.test/next.mkv',
+        awaitFirstFrame: false,
+        play: false,
       );
-      await controller.setRate(1.75);
-      await player.seek(const Duration(seconds: 2));
-      controller.setExternalSubtitles([
-        _info(srt.path, 'SRT A'),
-        _info(ass.path, 'ASS B'),
-      ]);
-      final sourceA = controller.externalOptions[0];
-      final sourceB = controller.externalOptions[1];
-      expect(
-        await controller.selectSubtitle(sourceA),
-        isTrue,
-        reason: controller.subtitleError,
-      );
-      final sidA = await native.getProperty('sid');
-      expect(
-        await controller.selectSubtitle(sourceB),
-        isTrue,
-        reason: controller.subtitleError,
-      );
-      final sidB = await native.getProperty('sid');
-      expect(sidB, isNot(sidA));
-      expect(
-        await controller.selectSubtitle(sourceA),
-        isTrue,
-        reason: controller.subtitleError,
-      );
-      expect(controller.rawSubtitleTrackInfos.map((t) => t.id), containsAll([sidA, sidB]));
-      expect(controller.embeddedOptions.map((o) => o.id), isNot(contains('embedded:$sidA')));
-      expect(controller.embeddedOptions.map((o) => o.id), isNot(contains('embedded:$sidB')));
-      expect(await controller.selectSecondarySubtitle(sidB), isTrue);
-      expect(await native.getProperty('secondary-sid'), sidB);
-      expect(await native.getProperty('sid'), sidA);
-      final lines = await player.stream.subtitle
-          .firstWhere((cue) => cue.join(' ').contains('SRT A') && cue.join(' ').contains('ASS B'))
-          .timeout(const Duration(seconds: 3), onTimeout: () => player.state.subtitle);
-      const expected = ['SRT A', 'ASS B'];
-      final primary = await native.getProperty('sub-text');
-      final secondary = await native.getProperty('secondary-sub-text');
-      debugPrint('[cue] sid=$sidA secondary-sid=$sidB sub-text=$primary secondary-sub-text=$secondary stream=$lines');
-      expect([primary, secondary], expected);
-      expect(lines, expected);
-      final beforePosition = double.parse(await native.getProperty('time-pos'));
-      final beforePlaylist = await native.getProperty('playlist-pos');
-      final beforeAid = await native.getProperty('aid');
-      expect(
-        await controller.selectSubtitle(sourceA),
-        isTrue,
-        reason: controller.subtitleError,
-      );
-      expect(loader.calls, [srt.path, ass.path]);
-      expect(await native.getProperty('sid'), sidA);
-      expect(player.state.track.subtitle.id, sidA);
-      expect(await native.getProperty('secondary-sid'), sidB);
-      expect(await native.getProperty('playlist-pos'), beforePlaylist);
-      expect(await native.getProperty('aid'), beforeAid);
-      expect(await native.getProperty('pause'), 'yes');
-      expect(double.parse(await native.getProperty('speed')), 1.75);
-      expect(
-        double.parse(await native.getProperty('time-pos')),
-        closeTo(beforePosition, 0.05),
-      );
-      expect(controller.selectedSubtitleDocument?.sourceUrl, srt.path);
-      expect(
-        await controller.selectSubtitle(
-          externalSubtitleOptions([_info(invalid.path, 'Invalid')]).single,
-        ),
-        isFalse,
-      );
-      expect(await native.getProperty('sid'), sidA);
-      expect(controller.selectedSubtitle?.url, srt.path);
-      expect(controller.subtitleError, isNotNull);
-      expect(controller.externalOptions.map((option) => option.url), [
-        srt.path,
-        ass.path,
-      ]);
-      expect(await controller.selectSubtitle(sourceB), isTrue, reason: controller.subtitleError);
-      expect(await native.getProperty('sid'), sidB);
-      expect(await native.getProperty('secondary-sid'), 'no');
-      expect(controller.secondarySubtitleId, 'no');
-      expect(loader.calls.where((file) => file == ass.path), hasLength(1));
+      expect(opened.succeeded, isTrue);
+      expect(controller.secondarySubtitleDocument, isNull);
+      expect(await controller.selectSecondarySubtitle('2'), isFalse);
+      expect(controller.secondarySubtitleDocument, isNull);
+      expect(loader.calls, [_a, _b]);
     },
-    skip: skipWithoutLibmpv,
   );
 
   test('non-native players continue to use setSubtitleTrack', () async {

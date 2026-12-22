@@ -1,0 +1,119 @@
+// Dart-VM-only white-box lifecycle tests. Mirrors provide private constructors
+// without adding clock injection or test-only APIs to the frozen production API.
+// Kept as a VM fixture, since Flutter deliberately does not expose dart:mirrors.
+import 'dart:io';
+import 'dart:mirrors';
+import 'dart:typed_data';
+
+import 'package:webhtv_pc/core/lan_mesh.dart';
+import 'package:webhtv_pc/core/lan_mesh_session.dart';
+
+void main() {
+  final library = reflectClass(MeshClientSession).owner as LibraryMirror;
+  Symbol private(String value) => MirrorSystem.getSymbol(value, library);
+  dynamic field(Object value, String name) =>
+      reflect(value).getField(private(name)).reflectee;
+  dynamic construct(String type, List<dynamic> args, [String ctor = '']) =>
+      (library.declarations[private(type)] as ClassMirror)
+          .newInstance(ctor.isEmpty ? const Symbol('') : private(ctor), args)
+          .reflectee;
+  void check(bool ok) {
+    if (!ok) throw StateError('TTL lifecycle contract mismatch');
+  }
+
+  void rejected(void Function() callback) {
+    try {
+      callback();
+    } on MeshException {
+      return;
+    }
+    throw StateError('Expired lifecycle operation unexpectedly succeeded');
+  }
+
+  final now = DateTime.now().millisecondsSinceEpoch;
+  const ttl = 15 * 60 * 1000;
+  bool expired(int start, int at) =>
+      library.invoke(private('_expired'), [start, at]).reflectee as bool;
+  check(!expired(now, now));
+  check(!expired(now, now + ttl - 1));
+  check(expired(now, now + ttl));
+  check(expired(now, now - 1));
+
+  for (final start in [now - ttl - 1000, now + ttl]) {
+    final c2s = Uint8List(32)..fillRange(0, 32, 1);
+    final s2c = Uint8List(32)..fillRange(0, 32, 2);
+    final keys = construct('_Keys', [c2s, s2c]);
+    final session = construct('MeshClientSession', [
+      'A' * 22,
+      'peer',
+      '电视',
+      keys,
+      start,
+    ], '_') as MeshClientSession;
+    rejected(() => session.packet('GET /index', Uint8List(0)));
+    check(c2s.every((byte) => byte == 0) && s2c.every((byte) => byte == 0));
+    session.close();
+  }
+
+  for (final viaResponse in [false, true]) {
+    final secret = Uint8List.fromList(List.generate(32, (i) => i + 1));
+    final server = MeshSessionServer(
+      actorId: 'server',
+      name: '电视',
+      secret: secret,
+    );
+    final handshake = MeshClientHandshake(
+      actorId: 'client',
+      name: 'PC',
+      secret: secret,
+    );
+    final client = handshake.accept(
+      server.hello('192.168.50.2', handshake.request()),
+    );
+    final packet = client.packet('GET /index', Uint8List.fromList([1, 2, 3]));
+    final sessions = field(server, '_sessions') as Map;
+    final active = sessions[packet.sessionId];
+    final aged = construct('_ServerSession', [
+      field(active, 'sourceIp'),
+      field(active, 'peerId'),
+      field(active, 'keys'),
+      field(active, 'nonceA'),
+      now - ttl - 1000,
+    ]);
+    sessions[packet.sessionId] = aged;
+    MeshFrame? frame;
+    if (viaResponse) {
+      // Seed a pending request through the real open path *before* replacing its
+      // private session constructor timestamp. Then retain the frame ownership.
+      sessions[packet.sessionId] = active;
+      frame = server.open('192.168.50.2', packet, 'GET /index');
+      final pending = field(aged, 'pending') as Map;
+      final original = frame;
+      frame = construct('MeshFrame', [
+        server,
+        aged,
+        packet.sequence,
+        '${packet.sessionId} GET /index',
+        original.plaintext,
+      ], '_') as MeshFrame;
+      pending[packet.sequence] = frame;
+      reflect(aged).setField(private('pendingBytes'), 3);
+      sessions[packet.sessionId] = aged;
+      rejected(() => server.respond(frame!, Uint8List(0)));
+      check(frame.plaintext.every((byte) => byte == 0));
+    } else {
+      rejected(() => server.open('192.168.50.2', packet, 'GET /index'));
+    }
+    check(sessions.isEmpty);
+    check(
+      field(server, '_pendingFrames') == 0 &&
+          field(server, '_pendingBytes') == 0,
+    );
+    final keys = field(aged, 'keys');
+    check((field(keys, 'c2s') as Uint8List).every((byte) => byte == 0));
+    client.close();
+    handshake.close();
+    server.close();
+  }
+  stdout.writeln('TTL lifecycle checks passed');
+}
