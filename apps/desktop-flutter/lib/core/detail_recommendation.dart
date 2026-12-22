@@ -1,3 +1,5 @@
+import 'external_meta.dart';
+import 'meta_source.dart';
 import 'tmdb_identity.dart';
 
 class RecommendationSeed {
@@ -34,6 +36,18 @@ class RecommendationEntry {
   final String reason;
   final String? doubanId;
   final double doubanRating;
+
+  /// 导航时保留来源作品 ID，不把它当成 TMDB ID 或用户手动匹配。
+  TmdbItem get detailItem {
+    final identity = MetaIdentity.of(
+      MetaSourceKind.douban,
+      item.mediaType,
+      int.tryParse(doubanId?.trim() ?? '', radix: 10),
+    );
+    return identity == null
+        ? item
+        : item.copyWith(externalIdentityKey: identity.key);
+  }
 
   String get key =>
       item.identity?.key ??

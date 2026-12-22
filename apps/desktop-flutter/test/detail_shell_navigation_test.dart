@@ -858,6 +858,7 @@ void main() {
       expect(state.detailResult, isNull);
       expect(state.detailLoads, [
         flowVod.vodId,
+        '',
         'recommendation-child',
         flowVod.vodId,
       ]);

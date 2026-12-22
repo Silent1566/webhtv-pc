@@ -356,6 +356,22 @@ void main() {
     kind, TmdbMediaType.tv, kind == MetaSourceKind.douban ? 35588177 : 431299,
   )!;
 
+  for (final kind in [MetaSourceKind.douban, MetaSourceKind.bangumi]) {
+    test('direct $kind hint bypasses title lookup without pinning the provider', () async {
+      final requests = <String>[];
+      final service = fieldService(requests);
+      final identity = fieldIdentity(kind);
+      final query = MetaQuery(title: '同名作品', identityHint: identity);
+      final result = await service.resolveFields(query, source: fieldSource,
+        pipeline: fieldPipeline({MetaField.overview: [kind]}));
+      expect(result.primary?.identity, identity);
+      expect(result.pinnedKind, isNull);
+      expect(requests.any((path) => path.contains('${identity.id}')), isTrue);
+      expect(requests.where((path) => path.contains('search') || path.contains('suggest')), isEmpty);
+      expect(query.key, isNot(const MetaQuery(title: '同名作品').key));
+    });
+  }
+
   test('successful pin leaves explicitly disabled poster and work fields empty', () async {
     final service = fieldService([]);
     final pipeline = fieldPipeline({MetaField.overview: [MetaSourceKind.douban]});

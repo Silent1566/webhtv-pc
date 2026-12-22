@@ -43,11 +43,13 @@ import '../core/tmdb_media.dart';
 import '../services/tmdb_service.dart';
 import 'glass_dialog.dart';
 import 'glass_widgets.dart';
+import 'async_action_feedback.dart';
 import 'shell_navigation.dart';
 import 'poster_image.dart';
 import 'backdrop_scrim.dart';
 import 'common.dart';
 import 'cinematic_title.dart';
+import 'toast.dart';
 import 'detail_control_palette.dart';
 import 'layout_scale.dart';
 import 'tmdb_episode_detail.dart';
@@ -3304,6 +3306,7 @@ class TmdbPersonPage extends StatefulWidget {
     required this.service,
     required this.person,
     this.onOpenItem,
+    this.onOpenItemAsync,
     this.onOpenPhoto,
     this.externalLoader,
     this.photoLoader,
@@ -3320,6 +3323,10 @@ class TmdbPersonPage extends StatefulWidget {
 
   /// 点击作品：进入该作品的 TMDB 详情。
   final ValueChanged<TmdbItem>? onOpenItem;
+
+  /// 点击作品的异步路由准备；上下文由当前人物页提供，便于反馈和取消。
+  final Future<void> Function(BuildContext context, TmdbItem item)?
+  onOpenItemAsync;
 
   /// 点击照片（默认打开内置查看器）。
   final void Function(List<String> urls, String url)? onOpenPhoto;
@@ -3344,6 +3351,22 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
   String _mediaFilter = PersonWorkMedia.all;
   bool _externalUnavailable = false;
   List<String> _extraPhotos = const [];
+
+  Future<void> _openWork(TmdbItem item) async {
+    final open = widget.onOpenItemAsync;
+    if (open == null) return;
+    final feedback = AsyncActionFeedback.begin(context, '正在查找详情：${item.title}');
+    if (feedback == null) return;
+    try {
+      await open(context, item);
+    } catch (_) {
+      if (feedback.isCurrent) {
+        showToast('打开作品详情失败，请稍后重试。', kind: ToastKind.error);
+      }
+    } finally {
+      feedback.close();
+    }
+  }
 
   @override
   void initState() {
@@ -3796,7 +3819,9 @@ class _TmdbPersonPageState extends State<TmdbPersonPage> {
                   final key = work.item.identity?.key ?? 'work-$index';
                   return InkWell(
                     key: ValueKey('tmdb-person-work-$key'),
-                    onTap: widget.onOpenItem != null
+                    onTap: widget.onOpenItemAsync != null
+                        ? () => unawaited(_openWork(work.item))
+                        : widget.onOpenItem != null
                         ? () => widget.onOpenItem!(work.item)
                         : work.item.identity == null &&
                               widget.onSearchTitle != null

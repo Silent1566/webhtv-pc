@@ -546,6 +546,10 @@ class ExternalMetaService {
     MetaSourceKind source, {
     required bool Function() isCurrent,
   }) async {
+    final hint = query.identityHint;
+    if (hint != null && hint.kind == source) {
+      return isCurrent() ? MetaCandidate(identity: hint, title: query.title) : null;
+    }
     Future<List<MetaCandidate>> search(MetaQuery q) => switch (source) {
       MetaSourceKind.douban =>
         _douban?.searchMeta(q) ?? Future.value(const <MetaCandidate>[]),

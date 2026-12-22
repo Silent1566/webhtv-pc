@@ -9343,7 +9343,15 @@ class AppState extends ChangeNotifier
     if (site != null && site.key == _selectedSite?.key) {
       cancelCategoryPrefetch(reason: '进入详情，暂停分类预载', notify: false);
     }
+    // 命中站源时只接续刚才那张卡片正在加载的 TMDB 请求；同名不能作为判据。
+    final continuing = !synthetic &&
+        vod.recommendation != null &&
+        _selectedVod?.vodId.isEmpty == true &&
+        identical(_selectedVod?.recommendation, vod.recommendation) &&
+        identical(this.tmdb.vod, _selectedVod) &&
+        this.tmdb.belongsTo('', siteKey: site?.key);
     final runId = ++_detailRunId;
+    if (continuing) _tmdbRunId = runId;
     final captureAllowed = !incognito;
     final activeSourceAtStart = activeSourceKey;
     final originalContext = _playbackContexts.values
@@ -9381,7 +9389,9 @@ class AppState extends ChangeNotifier
           'routerScope=${identical(service?.router, _router) ? 'active' : 'source'} '
           'preparedBefore=${site != null && service?.router.preparedAvailability(site) != null}',
     );
-    if (site != null) await _waitForPythonSite(site, service: service);
+    if (!synthetic && site != null) {
+      await _waitForPythonSite(site, service: service);
+    }
     if (_disposed || runId != _detailRunId) return;
     trace.mark('runtime_ready');
     // TMDB 与站源详情**并行**启动：整条 TMDB 链（匹配→详情→季度→剧集→视频）以前排在
@@ -9390,29 +9400,30 @@ class AppState extends ChangeNotifier
     // 这里只能用列表条目自带的线路（folder 还没展开）；站源详情回来后会再用 effective
     // 的权威线路补一次映射，见下面的串行等待。
     final tmdb = this.tmdb;
-    if (!tmdb.belongsTo(vod.vodId)) {
-      // 保留的数据属于别的作品：先清掉。归属门是渲染侧的防线，这里清状态本身，
-      // 保证新作品页连一帧旧标题/旧海报的机会都没有。
-      tmdb.clear();
+    if (!continuing) {
+      if (!tmdb.belongsTo(vod.vodId)) {
+        // 保留的数据属于别的作品：先清掉。归属门是渲染侧的防线，这里清状态本身，
+        // 保证新作品页连一帧旧标题/旧海报的机会都没有。
+        tmdb.clear();
+      }
+      _tmdbRunId = runId;
+      _pendingTmdbLoad = tmdb.loadForVod(
+        vod,
+        siteKey: site?.key ?? '',
+        siteName: site?.name ?? '',
+        configId: tmdbConfigId,
+        lines: playLinesOf(vod),
+        // `indexs == 1` 是用户拍板的导航源判据（`Site.indexs`）；合成条目另算，
+        // 见 [_navSourceFor]。其余站点一律按普通站点加载，行为与以前逐字一致。
+        navSource: _navSourceFor(site, vod),
+        preDetail: !synthetic,
+        knownIdentity: _knownIdentityWithoutPlayback(site, vod),
+      );
     }
-    _tmdbRunId = runId;
-    _pendingTmdbLoad = tmdb.loadForVod(
-      vod,
-      siteKey: site?.key ?? '',
-      siteName: site?.name ?? '',
-      configId: tmdbConfigId,
-      lines: playLinesOf(vod),
-      // `indexs == 1` 是用户拍板的导航源判据（`Site.indexs`）；合成条目另算，
-      // 见 [_navSourceFor]。其余站点一律按普通站点加载，行为与以前逐字一致。
-      navSource: _navSourceFor(site, vod),
-      preDetail: !synthetic,
-      knownIdentity: _knownIdentityWithoutPlayback(site, vod),
-    );
     _notifyIfAlive();
     if (synthetic) {
       // 只等并行的 TMDB 链落地：合成条目的剧集卡片、换源入口与播放入口全部来自它。
       final pending = _pendingTmdbLoad;
-      _pendingTmdbLoad = null;
       if (pending != null) {
         try {
           await pending;
@@ -9424,6 +9435,7 @@ class AppState extends ChangeNotifier
         }
       }
       if (runId != _detailRunId) return;
+      _pendingTmdbLoad = null;
       trace.mark('tmdb_joined');
       _detailPhase = LoadPhase.ready;
       trace.mark('detail_ready', fields: 'result=synthetic');

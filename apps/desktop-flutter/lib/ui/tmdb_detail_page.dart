@@ -63,6 +63,7 @@ class TmdbDetailPage extends StatefulWidget {
     this.ratingService,
     this.omdbApiKey = '',
     this.onOpenItem,
+    this.onOpenItemAsync,
     this.initialViewMode = UiEpisodeViewMode.fallback,
     this.onViewModeChanged,
     this.aiRecommendations,
@@ -100,6 +101,10 @@ class TmdbDetailPage extends StatefulWidget {
 
   /// 相关推荐 / 人物作品点击（默认在当前页内继续打开 TMDB 详情）。
   final ValueChanged<TmdbItem>? onOpenItem;
+
+  /// 人物作品跳转，可保留发起该操作的人物页上下文。
+  final Future<void> Function(BuildContext context, TmdbItem item)?
+  onOpenItemAsync;
 
   /// 选集视图模式的**初值**（`grid` / `list`，已归一化）。
   ///
@@ -626,6 +631,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
           onSearchTitle: widget.onSearchTitle,
           onSearchSource: widget.onSearchSource,
           onOpenItem: _openItem,
+          onOpenItemAsync: widget.onOpenItemAsync,
           service: widget.service,
           externalMeta: widget.externalMeta,
           item: TmdbItem(
@@ -673,13 +679,25 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         builder: (_) => TmdbPersonPage(
           service: widget.service,
           person: person,
-          onOpenItem: (item) => _openItem(item),
+          onOpenItemAsync: (actionContext, item) async {
+            final openWithContext = widget.onOpenItemAsync;
+            if (openWithContext != null) {
+              await openWithContext(actionContext, item);
+              return;
+            }
+            final external = widget.onOpenItem;
+            if (external != null) {
+              external(item);
+              return;
+            }
+            _openItem(item, actionContext: actionContext);
+          },
         ),
       ),
     );
   }
 
-  void _openItem(TmdbItem item) {
+  void _openItem(TmdbItem item, {BuildContext? actionContext}) {
     final external = widget.onOpenItem;
     if (external != null) {
       external(item);
@@ -690,7 +708,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       widget.onSearchTitle?.call(item.title);
       return;
     }
-    Navigator.of(context).push(
+    Navigator.of(actionContext ?? context).push(
       MaterialPageRoute<void>(
         builder: (_) => TmdbDetailPage(
           service: widget.service,
@@ -706,6 +724,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
           onOpenVideo: widget.onOpenVideo,
           onCopyVideo: widget.onCopyVideo,
           onOpenItem: widget.onOpenItem,
+          onOpenItemAsync: widget.onOpenItemAsync,
           // 页内继续打开下一部作品时沿用当前视图模式，并把写盘能力继续往下传：
           // 否则用户在二级页切换后偏好不会落盘，返回后又被初值覆盖。
           initialViewMode: _episodeGridMode

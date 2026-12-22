@@ -1,16 +1,11 @@
 /// 推荐卡片的点击去向（纯逻辑，不依赖 Flutter、网络与状态层）。
 ///
-/// 规则（用户决策 2026-11，见 task-4 brief）：
-/// - **当前站点按标题命中**这部作品 → 打开该站点的真实详情页，选中那条 `Vod`
-///   可以直接播放；
-/// - **当前站点搜不到 / 搜索失败** → 打开同一作品的「导航源形态」详情页：剧集卡片
-///   由 TMDB 提供，播放只能经既有「换源」流程取得，绝不伪造可播放身份；
-/// - **没有 TMDB 身份的条目** → 同样先查当前站点，未命中才按标题搜索。
-///
-/// 为什么单独成文件：两个详情页（站源详情页与纯 TMDB 详情页）共用同一条规则。
-/// 把判定做成纯函数，页面只负责「发一次搜索 + 按结果跳转」，两边不可能各写一套。
+/// 有作品身份的卡片先开详情，再在页内匹配站源；纯标题先搜站源。
+/// 未命中或搜索失败时，前者保留元数据详情，后者沿用标题回退。
 library;
 
+import 'external_meta.dart';
+import 'meta_source.dart';
 import 'protocol.dart';
 import 'search_result_filter.dart';
 import 'tmdb_identity.dart';
@@ -73,18 +68,30 @@ final class RecommendationTitleSearchTarget extends RecommendationTarget {
   final String title;
 }
 
-/// 导航源回退页的合成条目。
-///
-/// `vodId` 必须为空：它没有任何站源身份，空 id 让 [AppState.loadDetail] **跳过
-/// 站源详情请求**（`ids=` 空串只会换来一条业务错误），只跑 TMDB 链。因此本条目
-/// 也不会写进 TMDB 匹配缓存（`TmdbMatchCache` 对空 vodId 读写都返回空），
-/// 不会把不同作品的匹配结论串到一起。
+extension RecommendationIdentity on TmdbItem {
+  MetaIdentity? get externalIdentity {
+    final hint = MetaIdentity.parse(externalIdentityKey);
+    if (hint == null || hint.mediaType != mediaType) return null;
+    return hint.kind == MetaSourceKind.douban || hint.kind == MetaSourceKind.bangumi
+        ? hint
+        : null;
+  }
+
+  bool get hasWorkIdentity => identity != null || externalIdentity != null;
+}
+
+/// 无站源身份的元数据条目；空 vodId 让详情层跳过站源详情请求。
 Vod recommendationFallbackVod(TmdbItem item) => Vod(
+  recommendation: item,
   vodId: '',
   vodName: item.title,
   vodPic: item.posterUrl,
   vodContent: item.overview,
-  extra: {'tmdb_id': item.tmdbId, 'media_type': item.mediaType.wireName},
+  vodYear: item.year > 0 ? '${item.year}' : null,
+  extra: {
+    if (item.identity != null) 'tmdb_id': item.tmdbId,
+    'media_type': item.mediaType.wireName,
+  },
 );
 
 /// 根据「搜索结果」判定跳转目标（纯函数，搜索结果由调用方先行取得）。
@@ -102,11 +109,13 @@ RecommendationTarget recommendationTargetFor({
           similarityPercent: similarityPercent,
         );
   if (match != null) return RecommendationSiteTarget(match);
-  if (item.identity == null) return RecommendationTitleSearchTarget(item.title);
+  if (!item.hasWorkIdentity) {
+    return RecommendationTitleSearchTarget(item.title);
+  }
   return RecommendationNavSourceTarget(recommendationFallbackVod(item));
 }
 
-/// 先搜索 [site] 再判定跳转目标（页面点击的统一入口）。
+/// 站源匹配：有作品身份时由详情页调用，纯标题时由入口调用。
 ///
 /// 契约：
 /// - 没有可用站点 / 导航站 / 标题为空 → 不搜索；
@@ -119,9 +128,8 @@ Future<RecommendationTarget> resolveRecommendationTarget({
   required Future<List<Vod>?> Function(Site site, String keyword) search,
 }) async {
   final targetSite = site;
-  if (targetSite == null) return RecommendationTitleSearchTarget(item.title);
   final keyword = recommendationSearchKeyword(item);
-  if (targetSite.indexs == 1 || keyword.isEmpty) {
+  if (targetSite == null || targetSite.indexs == 1 || keyword.isEmpty) {
     return recommendationTargetFor(
       item: item,
       similarityPercent: similarityPercent,

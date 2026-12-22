@@ -33,6 +33,7 @@ import '../core/detail_play_label.dart';
 import '../core/media_spec.dart';
 import '../core/poster_badge.dart';
 import '../core/detail_ratings.dart';
+import '../core/detail_source_merge.dart';
 import '../core/external_detail_meta.dart';
 import '../core/external_meta.dart';
 import '../core/meta_source.dart';
@@ -85,6 +86,7 @@ import 'detail_metadata_projection.dart';
 import 'detail_comments_section.dart';
 import 'detail_reviews_section.dart';
 import 'detail_recommendations.dart';
+import 'recommendation_detail_route.dart';
 import 'layout_scale.dart';
 import 'episode_match_dialog.dart';
 import 'tmdb_detail_view.dart';
@@ -1650,6 +1652,7 @@ class DetailPage extends StatefulWidget {
     this.entryTrace,
     this.navigationTarget,
     this.siteOverride,
+    this.onSourceMatched,
     this.fromFolder = false,
   });
 
@@ -1686,6 +1689,10 @@ class DetailPage extends StatefulWidget {
   final ResumeSeed? resumeSeed;
   final NavigationPlaybackTarget? navigationTarget;
   final Site? siteOverride;
+
+  /// 导航元数据始终属于同一张卡片；命中前 vod 没有任何站源身份。
+  TmdbItem? get recommendation => vod.recommendation;
+  final ValueChanged<Vod>? onSourceMatched;
   final bool fromFolder;
 
   @override
@@ -1709,6 +1716,10 @@ class _DetailPageState extends State<DetailPage> {
   Timer? _pageFrameDeadline;
   bool _holdingRecommendationDetail = false;
   bool _observingRecommendationExit = false;
+
+  /// 返回后恢复原详情的完成信号；恢复期间再次点推荐作品时等待它，
+  /// 而不是在搜索反馈消失后静默丢弃这次导航。
+  Completer<void>? _recommendationRestore;
 
   /// 本页加载详情/播放用的**站点**。
   ///
@@ -2005,6 +2016,10 @@ class _DetailPageState extends State<DetailPage> {
         : state.detailRequestVodId == widget.vod.vodId
         ? state.selectedVod ?? widget.vod
         : widget.vod;
+    if (widget.recommendation != null &&
+        identical(tmdb.vod?.recommendation, widget.recommendation)) {
+      return true;
+    }
     if (vod.vodId.isNotEmpty) return tmdb.belongsTo(vod.vodId);
     if (tmdb.vodId.isNotEmpty) return false;
     // 合成条目页（推荐 / 缺站详情）没有 id 可判归属：空 id 的残留数据只属于
@@ -2016,6 +2031,9 @@ class _DetailPageState extends State<DetailPage> {
     if (declared != null) {
       final retained = tmdb.identity;
       return retained == null || retained == declared;
+    }
+    if (widget.recommendation?.externalIdentity != null) {
+      return identical(tmdb.vod, widget.vod);
     }
     final retainedTitle = tmdb.vod?.vodName;
     return retainedTitle == null || retainedTitle == vod.vodName;
@@ -2052,6 +2070,7 @@ class _DetailPageState extends State<DetailPage> {
   );
 
   bool get _navigationDefaultAvailable =>
+      !_matchingRecommendation &&
       (_navSourceFallback || _pageSite?.indexs == 1) &&
       !_hasHistoryPlaybackLine(_currentVod ?? widget.vod) &&
       _navigationMode != NavigationPlaybackMode.legacy &&
@@ -2104,6 +2123,64 @@ class _DetailPageState extends State<DetailPage> {
     _scheduleInitialLoad();
   }
 
+  late final Vod? _recommendationMetadata = widget.recommendation == null
+      ? null
+      : widget.vod;
+
+  late bool _matchingRecommendation = widget.recommendation != null &&
+      widget.onSourceMatched != null && _pageSite != null &&
+      _navSourceFallback &&
+      _pageSite?.indexs != 1 &&
+      widget.vod.vodName.trim().isNotEmpty;
+
+  @override
+  void didUpdateWidget(DetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.recommendation != null &&
+        oldWidget.vod.vodId.isEmpty && !_navSourceFallback) {
+      _initialLoadPending = true;
+      _scheduleInitialLoad();
+    }
+  }
+
+  /// 与元数据并行。旧页面、已换源或已切换配置时，结果不能占用全局详情槽。
+  Future<void> _matchRecommendation(Future<void> detailLoaded) async {
+    final state = widget.state;
+    final site = _pageSite!;
+    final source = state.activeSourceKey;
+    final service = state.siteService;
+    final trace = state.detailLoadTrace;
+    final target = await resolveRecommendationTarget(
+      item: widget.recommendation!,
+      site: site,
+      similarityPercent: state.searchSimilarity,
+      search: (site, keyword) async {
+        final result = await state.search(site, keyword: keyword, quick: true);
+        return result?.list.where((vod) =>
+            vod.vodId.trim().isNotEmpty &&
+            SpiderAccountAction.fromVod(vod) == null).toList();
+      },
+    );
+    if (!mounted) return;
+    setState(() => _matchingRecommendation = false);
+    if (ModalRoute.isCurrentOf(context) == false ||
+        _holdingRecommendationDetail || _externalLines.isNotEmpty ||
+        source != state.activeSourceKey ||
+        !identical(service, state.siteService) ||
+        site.key != state.selectedSite?.key ||
+        !identical(trace, state.detailLoadTrace)) {
+      return;
+    }
+    if (target case RecommendationSiteTarget(:final vod)) {
+      widget.onSourceMatched!(mergeSourceDetailDisplay(
+        detail: vod,
+        listing: widget.vod,
+      ));
+    } else {
+      _queueNavigationDiscovery(detailLoaded);
+    }
+  }
+
   bool _initialLoadPending = false;
   bool _initialLoadScheduled = false;
   Stopwatch? _initialLoadClock;
@@ -2132,7 +2209,11 @@ class _DetailPageState extends State<DetailPage> {
       final detailLoaded = _loadPageDetail(
         mountToShell: _initialLoadClock?.elapsed,
       );
-      _queueNavigationDiscovery(detailLoaded);
+      if (_matchingRecommendation) {
+        unawaited(_matchRecommendation(detailLoaded));
+      } else {
+        _queueNavigationDiscovery(detailLoaded);
+      }
       _initialLoadClock = null;
     });
   }
@@ -3056,8 +3137,14 @@ class _DetailPageState extends State<DetailPage> {
     final imdb = detail.imdbId;
     if (imdb.isEmpty) return;
     final state = widget.state;
-    if (!state.tmdbConfig.isReady) return;
-    if (_ownedTmdb?.hasMatch == true) return;
+    bool canBind() => mounted &&
+        ModalRoute.isCurrentOf(context) != false &&
+        identical(_externalMeta, detail) &&
+        widget.vod.vodId == vod.vodId &&
+        _ownedTmdb?.hasMatch != true &&
+        _ownedTmdb?.phase != TmdbLoadPhase.loading &&
+        widget.recommendation?.identity == null;
+    if (!state.tmdbConfig.isReady || !canBind()) return;
     final key = '${vod.vodId}|$imdb';
     if (_autoTmdbKey == key) return;
     _autoTmdbKey = key;
@@ -3066,11 +3153,11 @@ class _DetailPageState extends State<DetailPage> {
       MetaSourceKind.tmdb,
       0,
     );
-    if (!mounted || identity == null) return;
+    if (identity == null || !canBind()) return;
     final item = await state.resolveTmdbProviderId(
       '${identity.mediaType.name}:${identity.id}',
     );
-    if (!mounted || item == null) return;
+    if (item == null || !canBind()) return;
     await state.matchTmdbManual(item: item, sourceTitle: vod.vodName);
   }
 
@@ -3385,9 +3472,10 @@ class _DetailPageState extends State<DetailPage> {
       _externalMetaPolicyFingerprint = policyFingerprint;
       _externalMetaPolicyFingerprintEpoch = _notificationEpoch;
     }
-    if (state.detailPhase == LoadPhase.loading ||
+    final waitForMetadata = state.detailPhase == LoadPhase.loading ||
         tmdb?.phase == TmdbLoadPhase.loading ||
-        (tmdb?.phase == TmdbLoadPhase.idle && config.isReady) ||
+        (tmdb?.phase == TmdbLoadPhase.idle && config.isReady);
+    if ((widget.recommendation == null && waitForMetadata) ||
         vod.vodName.trim().isEmpty) {
       return;
     }
@@ -3504,10 +3592,13 @@ class _DetailPageState extends State<DetailPage> {
       remarks: vod.vodRemarks,
       playLines: playLines,
     );
+    final recommendation = widget.recommendation;
     return MetaQuery(
+      identityHint: widget.state.metaOverrides.of(vod.vodId) ??
+          recommendation?.externalIdentity,
       title: vod.vodName.trim(),
       year: firstYear(vod.vodYear ?? ''),
-      isTv: _tvHintOf(typeName.toLowerCase()),
+      isTv: recommendation?.isTv ?? _tvHintOf(typeName.toLowerCase()),
       episodeCount: evidence.observedCount,
       aliases: includeAliases
           ? [
@@ -3943,6 +4034,9 @@ class _DetailPageState extends State<DetailPage> {
     _externalRoutes.clear();
     _externalStatus.clear();
     _holdingRecommendationDetail = false;
+    final restore = _recommendationRestore;
+    _recommendationRestore = null;
+    if (restore != null && !restore.isCompleted) restore.complete();
     widget.state.clearDetail();
     Navigator.of(context).pop();
   }
@@ -5988,10 +6082,18 @@ class _DetailPageState extends State<DetailPage> {
         ? _syncRatings(ratingRequest)
         : const DetailRatings();
     _measureEntryWork(DetailEntryWork.externalPrepare, () {
-      _ensureExternalMeta(vod, owned ? tmdb : null);
-      _ensureComments(vod);
-      _ensureRatings(vod);
-      _ensureVideos(vod);
+      // 卡片与命中后的站源是同一作品。外部解析沿用首帧输入，不因 TMDB
+      // 加载阶段或线路变化而清空、重发；字段投影仍实时使用站源和 TMDB。
+      final card = widget.vod.recommendation;
+      final pinned = state.metaOverrides.of(vod.vodId);
+      final match = owned ? tmdb.matchResult : null;
+      final useCard = card != null && pinned == null &&
+          !(match is TmdbMatchHit && match.record.isManual);
+      final metadataVod = useCard ? _recommendationMetadata! : vod;
+      _ensureExternalMeta(metadataVod, owned && !useCard ? tmdb : null);
+      _ensureComments(metadataVod);
+      _ensureRatings(metadataVod);
+      _ensureVideos(metadataVod);
     });
     // 评分行站名固定：管线分替换老链路的同位值（[_chipsRatings]），只有评分行
     // 装不下的来源（Bangumi 等）才在后面追加——同一个站名不允许出现两次。
@@ -6042,6 +6144,28 @@ class _DetailPageState extends State<DetailPage> {
         !headerData.posterUrls.any((url) => url.trim().isNotEmpty);
     _backdropReadiness.resetFor(headerData.backdropUrls);
     final actions = <Widget>[
+      if (_matchingRecommendation)
+        Padding(
+          key: const ValueKey('async-action-feedback'),
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+          child: Center(
+            child: Semantics(
+              label: '正在查找片源',
+              excludeSemantics: true,
+              liveRegion: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const LoadingBlock(size: 16, center: false),
+                  if (MediaQuery.sizeOf(context).width >= 600) ...[
+                    const SizedBox(width: AppSpace.sm),
+                    Text('正在查找片源', style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
       // 合成条目没有站源身份：收藏/追番都以 `vodId` 为键，写进去只会得到一条
       // 点不开的空记录，因此回退页不给这两个入口（换源后落在真实条目上的页面照旧）。
       if (!_navSourceFallback)
@@ -6140,7 +6264,15 @@ class _DetailPageState extends State<DetailPage> {
       if (_navigationDefaultAvailable && lines.isNotEmpty) {
         leadingContent.add(_buildNavigationLineSelector(lines));
       }
-      if (_navSourceMode) {
+      if (lines.isEmpty && widget.recommendation != null &&
+          (_matchingRecommendation || (loading && !_navSourceFallback))) {
+        if (!_matchingRecommendation) {
+          leadingContent.add(Text(
+            '正在加载播放线路…',
+            style: Theme.of(context).textTheme.bodySmall,
+          ));
+        }
+      } else if (_navSourceMode) {
         episodeSlivers.addAll(_buildNavSourceEpisodes(context, _ownedTmdb));
       } else if (noLineAggregating) {
         episodeSlivers.add(
@@ -6315,7 +6447,7 @@ class _DetailPageState extends State<DetailPage> {
                 ],
               ),
               heroActions: _navSourceMode || lines.isEmpty
-                  ? (_navSourceMode &&
+                  ? (!_matchingRecommendation && _navSourceMode &&
                             _navigationMode != NavigationPlaybackMode.legacy
                         ? FilledButton.icon(
                             key: const ValueKey('detail-navigation-play'),
@@ -6436,7 +6568,7 @@ class _DetailPageState extends State<DetailPage> {
                 readiness: _backdropReadiness,
               ),
             ),
-            if (loading && lines.isEmpty)
+            if (loading && lines.isEmpty && widget.recommendation == null)
               const Positioned.fill(child: Center(child: LoadingBlock()))
             else
               buildScrollView(),
@@ -6740,13 +6872,18 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  /// 推荐卡片点击：先在**当前选中站点**按标题搜一次，再交给纯逻辑判定去向。
-  ///
-  /// 规则只有一份（见 [resolveRecommendationTarget]），两个详情页共用：命中 →
-  /// 该站点的真实条目（可直接播放）；没命中 / 搜索失败 → 导航源形态的回退页
-  /// （TMDB 剧集卡片 + 换源）；没有 TMDB 身份的豆瓣条目 → 既有按标题搜索。
+  /// 等待上一条详情恢复后，交给首页与人物作品共用的推荐入口。
   void _openRecommendation(TmdbItem item, {required Site? site}) {
-    unawaited(_navigateRecommendation(item, site: site));
+    final feedback = AsyncActionFeedback.begin(context, '正在查找详情：${item.title}');
+    if (feedback == null) return;
+    unawaited(
+      _navigateRecommendation(
+        item,
+        site: site,
+        actionContext: context,
+        feedback: feedback,
+      ),
+    );
   }
 
   /// 纯 TMDB 详情页上的推荐点击：站点是**生效配置的选中站点**。
@@ -6759,35 +6896,42 @@ class _DetailPageState extends State<DetailPage> {
   Future<void> _navigateRecommendation(
     TmdbItem item, {
     required Site? site,
+    required BuildContext actionContext,
+    AsyncActionFeedback? feedback,
   }) async {
-    final target = await resolveRecommendationTarget(
-      item: item,
-      site: site,
-      similarityPercent: widget.state.searchSimilarity,
-      // 快搜与换源浮层同一口径（安卓 `startInlineSourceSearch` 也是 quick）。
-      search: (site, keyword) async => (await widget.state.search(
-        site,
-        keyword: keyword,
-        quick: true,
-      ))?.list,
-    );
-    if (!mounted) return;
-    switch (target) {
-      case RecommendationSiteTarget(:final vod):
-        await _pushRecommendationDetail(vod, site: site);
-      case RecommendationNavSourceTarget(:final vod):
-        await _pushRecommendationDetail(vod, site: site);
-      case RecommendationTitleSearchTarget(:final title):
-        _searchRecommendationTitle(title);
+    try {
+      if (!mounted || !actionContext.mounted) return;
+      if (_holdingRecommendationDetail) {
+        // 上一个推荐详情返回后仍在后台恢复原页；等待恢复完成再继续，
+        // 期间保持反馈可见，避免 spinner 收起却什么都没发生。
+        final restore = _recommendationRestore;
+        if (restore == null) return;
+        await restore.future;
+        if (!mounted || !actionContext.mounted) return;
+        if (ModalRoute.of(actionContext)?.isCurrent == false) return;
+      }
+      if (feedback != null) {
+        if (!feedback.isCurrent) return;
+        feedback.dismiss();
+        // 路由一旦开始推送，等待过程属于目标页；入口锁不能拖到返回后的
+        // 二次详情刷新结束，否则回来立刻点下一张卡片会静默无响应。
+        feedback.close();
+      }
+      await openRecommendationDetail(
+        actionContext,
+        widget.state,
+        item,
+        site: site,
+        pushDetail: _pushRecommendationDetail,
+        showFeedback: feedback != null,
+      );
+    } finally {
+      feedback?.close();
     }
   }
 
-  /// 打开推荐作品在站源侧的详情页。
-  ///
-  /// 命中与回退只差 `vod` 本身：命中是站点真实条目（可直接播放），回退是合成
-  /// 条目（`vodId` 为空 → 页面按导航源形态渲染）。共用一个路由构造，避免长出
-  /// 第二条「推荐 → 详情」的跳转路径。
-  Future<void> _pushRecommendationDetail(Vod vod, {required Site? site}) async {
+  /// 在子路由存续期间保留当前详情布局，返回时恢复共享详情槽。
+  Future<void> _pushRecommendationDetail(Widget detail) async {
     if (_holdingRecommendationDetail) return;
     if (!_observingRecommendationExit) {
       _observingRecommendationExit = true;
@@ -6796,6 +6940,9 @@ class _DetailPageState extends State<DetailPage> {
         ModalRoute.of(context)?.popped.then((_) {
           if (!_holdingRecommendationDetail) return;
           _holdingRecommendationDetail = false;
+          final restore = _recommendationRestore;
+          _recommendationRestore = null;
+          if (restore != null && !restore.isCompleted) restore.complete();
           if (widget.state.detailRequestVodId == widget.vod.vodId) {
             widget.state.clearDetail();
           }
@@ -6803,19 +6950,22 @@ class _DetailPageState extends State<DetailPage> {
       );
     }
     _holdingRecommendationDetail = true;
+    Completer<void>? restore;
     try {
       await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) =>
-              DetailPage(state: widget.state, vod: vod, siteOverride: site),
-        ),
+        MaterialPageRoute<void>(builder: (_) => detail),
       );
       if (!mounted) return;
+      restore = Completer<void>();
+      _recommendationRestore = restore;
       await _loadPageDetail();
     } finally {
+      _recommendationRestore = null;
+      _holdingRecommendationDetail = false;
       if (mounted) {
-        setState(() => _holdingRecommendationDetail = false);
+        setState(() {});
       }
+      if (restore != null && !restore.isCompleted) restore.complete();
     }
   }
 
@@ -6870,7 +7020,8 @@ class _DetailPageState extends State<DetailPage> {
         builder: (_) => TmdbPersonPage(
           service: state.tmdbService,
           person: person,
-          onOpenItem: _openPersonWorkDetail,
+          onOpenItemAsync: (actionContext, item) =>
+              _openPersonWorkDetail(actionContext, item),
           onSearchTitle: _searchRecommendationTitle,
           externalLoader: ref == null ? null : state.externalMetaService.person,
           photoLoader: photoLoader,
@@ -6879,8 +7030,14 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
-  void _openPersonWorkDetail(TmdbItem item) =>
-      _openRecommendationOnSelectedSite(item);
+  Future<void> _openPersonWorkDetail(
+    BuildContext actionContext,
+    TmdbItem item,
+  ) => _navigateRecommendation(
+    item,
+    site: widget.state.selectedSite,
+    actionContext: actionContext,
+  );
 
   /// 站源剧集里的相关推荐与人物作品也走当前选中站点。
   void _openItemDetail(TmdbItem item) =>
@@ -7817,6 +7974,11 @@ class _DetailPageState extends State<DetailPage> {
           ),
         ),
         onOpenItem: _openItemDetail,
+        onOpenItemAsync: (actionContext, item) => _navigateRecommendation(
+          item,
+          site: widget.state.selectedSite,
+          actionContext: actionContext,
+        ),
         service: widget.state.tmdbService,
         item: tmdb?.hasMatch == true ? tmdb?.item : null,
         sourcePayload: tmdb?.sourcePayload,

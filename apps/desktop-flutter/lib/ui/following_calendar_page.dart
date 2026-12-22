@@ -475,13 +475,13 @@ class _FollowingCalendarViewState extends State<FollowingCalendarView> {
       externalMeta: _state.externalMetaService,
       recommendationDependencies: _state.recommendationDependencies,
       onSearchTitle: (title) => _searchRecommendation(title),
-      onOpenItem: (item) => unawaited(
-        openRecommendationDetail(
-          context,
-          _state,
-          item,
-          site: _state.selectedSite,
-        ),
+      onOpenItemAsync: (actionContext, item) => openRecommendationDetail(
+        actionContext,
+        _state,
+        item,
+        site: _state.selectedSite,
+        // 人物页已经为这次点击显示并持有了等待反馈。
+        showFeedback: false,
       ),
       onSearchSource: (title, identity) =>
           _searchRecommendation(title, identityHint: identity),
