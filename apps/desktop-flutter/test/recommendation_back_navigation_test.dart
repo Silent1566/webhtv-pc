@@ -580,6 +580,50 @@ void main() {
     });
   }
 
+  testWidgets('restore pending: tapping another recommendation waits then opens it', (
+    tester,
+  ) async {
+    await setup(tester, routed: true);
+    final state =
+        tester.widget<DetailPage>(find.byType(DetailPage)).state
+            as _BackState;
+    await _openFallback(tester);
+    final gate = Completer<void>();
+    state._service.delay = gate.future;
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.byType(DetailPage), findsOneWidget);
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
+      'origin',
+    );
+
+    await _reveal(tester, _recommendation());
+    await tester.tap(_recommendation());
+    await _settle(tester);
+    expect(
+      find.byKey(const ValueKey('async-action-feedback')),
+      findsOneWidget,
+      reason: '原页恢复期间的新导航必须保持可见反馈，不能收起后静默丢弃',
+    );
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
+      'origin',
+      reason: '恢复完成前不得覆盖原页详情状态',
+    );
+
+    gate.complete();
+    await _settle(tester);
+    expect(find.byType(DetailPage), findsOneWidget);
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
+      isEmpty,
+      reason: '恢复完成后应继续打开刚才点击的推荐回退详情，而不是停在原页',
+    );
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('abandoning old restore does not clear a newer detail route', (
     tester,
   ) async {

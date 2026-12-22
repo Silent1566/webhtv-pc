@@ -96,7 +96,7 @@ class _DetailRecommendationsState extends State<DetailRecommendations> {
   void _open(RecommendationEntry entry) {
     final open = widget.onOpenItem;
     if (open != null) {
-      open(entry.item);
+      open(entry.detailItem);
     } else {
       widget.onSearchTitle?.call(entry.item.title);
     }

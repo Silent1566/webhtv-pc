@@ -20,6 +20,7 @@ import '../core/detail_recommendation.dart';
 import '../core/protocol.dart' show HeaderRule;
 import '../core/home_feed.dart';
 import '../core/home_recommendation_signal.dart';
+import '../core/recommendation_target.dart';
 import '../core/tmdb_home_recommendation.dart';
 import '../core/home_hot.dart';
 import '../core/tmdb_identity.dart';
@@ -741,7 +742,7 @@ class _HomePageState extends State<HomePage> {
     overview: item.overview,
     reason: item.reason,
     credit: item.entry?.item.credit,
-    openLabel: item.entry?.item.identity == null ? '去找片源' : '详情',
+    openLabel: item.entry?.detailItem.hasWorkIdentity == true ? '详情' : '去找片源',
   );
 
   Future<void> _showRecommendationInfo(HomeItem item) {
@@ -752,7 +753,7 @@ class _HomePageState extends State<HomePage> {
       watched: _session.watched,
       work: entry == null ? null : RecommendationWork.fromEntry(entry),
       onOpen: () => unawaited(
-        item.entry?.item.identity == null
+        entry?.detailItem.hasWorkIdentity != true
             ? _searchRecommendation(item.title)
             : _activate(context, item, primary: true),
       ),
@@ -801,14 +802,15 @@ class _HomePageState extends State<HomePage> {
   Future<void> _openRecommendationDetail(BuildContext context, HomeItem item) {
     final entry = item.entry;
     if (entry == null) return _showRecommendationInfo(item);
+    final detailItem = entry.detailItem;
     return openRecommendationDetail(
       context,
       _state,
-      entry.item,
+      detailItem,
       site: _state.selectedSite,
-      onTitleFallback: entry.item.identity == null
-          ? () => _showRecommendationInfo(item)
-          : null,
+      onTitleFallback: detailItem.hasWorkIdentity
+          ? null
+          : () => _showRecommendationInfo(item),
     );
   }
 
@@ -847,6 +849,9 @@ class _HomePageState extends State<HomePage> {
           ? exact.single
           : await _chooseHotDetail(item, exact.isEmpty ? candidates : exact);
       if (!mounted || !feedback.isCurrent || selected == null) return;
+      // 站源详情路由会启动自己的异步反馈。先释放 TMDB 热门查询的入口锁，
+      // 让下一阶段可以在同一个 Home 路由上接管反馈。
+      feedback.close();
       await openRecommendationDetail(
         context,
         _state,

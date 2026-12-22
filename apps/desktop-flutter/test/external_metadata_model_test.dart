@@ -214,12 +214,29 @@ void main() {
       'https://img.example/work.jpg',
     );
     expect(person.castWorks.first.character, '王响');
+    expect(person.castWorks.first.item.externalIdentityKey, 'douban:tv:35588177');
     expect(person.castWorks.every((w) => w.item.identity == null), isTrue);
     expect(
       PersonWorkFilters.from(person.castWorks, person.crewWorks).all.length,
       2,
     );
   });
+  test('Bangumi 同名人物作品保留各自的 subject ID，不伪造 TMDB 身份', () {
+    final person = ExternalPersonMeta.bangumi(
+      ref: const MetaPersonRef(kind: MetaSourceKind.bangumi, id: 23),
+      person: {'name': '制作人'},
+      subjects: [
+        {'id': 431299, 'name_cn': '作品'},
+        {'id': 431300, 'name_cn': '作品'},
+        {'id': -1, 'name_cn': '无效作品'},
+      ],
+    )!;
+    final works = PersonWorkFilters.from([], person.crewWorks).all;
+    expect(works.map((w) => w.item.externalIdentityKey),
+        unorderedEquals(['bangumi:tv:431299', 'bangumi:tv:431300', null]));
+    expect(works.every((w) => w.item.identity == null), isTrue);
+  });
+
   test('unknown Bangumi eps does not hide total episodes or infobox cast', () {
     final value = ExternalDetailMeta.bangumi(
       identity: MetaIdentity.of(

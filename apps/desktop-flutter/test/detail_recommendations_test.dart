@@ -194,12 +194,13 @@ class SourceState extends AppState with ExternalMetaOff {
 }
 
 class _Task6EmptyService implements SiteService {
-  _Task6EmptyService({required this.router, this.withIdentity = true});
+  _Task6EmptyService({required this.router, this.withIdentity = true, this.playable = false});
   @override
   final SpiderRouter router;
   @override
   AppConfig get appConfig => AppConfig(sites: [_currentSite()]);
   final bool withIdentity;
+  final bool playable;
 
   @override
   Future<SiteCallResult<SiteResult>> detail(
@@ -214,6 +215,8 @@ class _Task6EmptyService implements SiteService {
         Vod(
           vodId: vodId,
           vodName: '已知推荐剧',
+          vodPlayFrom: playable ? '主线' : null,
+          vodPlayUrl: playable ? r'第1集$https://fixture.invalid/1.mp4' : null,
           extra: withIdentity
               ? {'tmdb_id': 1399, 'media_type': 'tv'}
               : const {},
@@ -1157,7 +1160,7 @@ void main() {
   );
 
   testWidgets(
-    'resolved recommendation without a site degrades to the title search page',
+    'resolved recommendation without a site still opens metadata detail',
     (tester) async {
       await size(tester);
       final dir = Directory.systemTemp.createTempSync('task4-resolved-nav');
@@ -1168,8 +1171,6 @@ void main() {
         ),
       );
       addTearDown(service.close);
-      // 没有选中站点：既搜不了站源，导航源回退页也没有站点可加载 TMDB，
-      // 因此只能走既有的按标题搜索——这是唯一不会把用户送进空页的降级。
       final state = SourceState(dir, deps(), tmdbFixture: service);
       await tester.runAsync(state.bootstrap);
 
@@ -1192,11 +1193,11 @@ void main() {
       await tester.tap(card);
       await tester.pumpAndSettle();
       expect(find.byType(TmdbDetailPage, skipOffstage: false), findsNothing);
-      expect(find.byType(SearchPage), findsOneWidget);
-      expect(
-        tester.widget<SearchPage>(find.byType(SearchPage)).initialKeyword,
-        '推荐作品',
-      );
+      expect(find.byType(SearchPage), findsNothing);
+      final page = tester.widget<DetailPage>(find.byType(DetailPage));
+      expect(page.vod.vodId, isEmpty);
+      expect(page.vod.vodName, '推荐作品');
+      expect(state.searchCalls, isEmpty);
     },
   );
 
@@ -1782,6 +1783,7 @@ void main() {
     bool mismatchType = false,
     bool mismatchShape = false,
     bool realNoEpisode = false,
+    bool match = false,
   }) async {
     await size(tester);
     final requests = <String>[];
@@ -1917,15 +1919,36 @@ void main() {
     );
     final card = find.byKey(key);
     await tester.ensureVisible(card);
+    if (match) {
+      state.searchFixture = (_, title) async => SiteResult(
+        list: [Vod(vodId: 'match', vodName: title)],
+      );
+      state.detailService = _Task6EmptyService(
+        router: state.fixtureRouter, withIdentity: false, playable: true,
+      );
+    }
     await _pumpRounds(tester);
     await tester.tap(card);
     await _pumpRounds(tester, rounds: 120);
     expect(
       tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
-      isEmpty,
+      match ? 'match' : '',
     );
     return (state: state, requests: requests, capture: capture, store: store);
   }
+
+  testWidgets('命中真实线路复用首帧推荐身份，不重复检索或重发 TMDB 详情', (tester) async {
+    final fixture = await openKnownFallback(tester, match: true);
+    final state = fixture.state;
+    expect(state.detailRequestVodId, 'match');
+    expect(state.detailResult!.list.single.vodPlayUrl, isNotEmpty);
+    expect(find.byKey(const ValueKey('detail-hero-play')), findsOneWidget);
+    expect(state.tmdb.identity?.key, 'tv:1399');
+    expect(state.tmdb.vodId, 'match');
+    expect(fixture.requests.where((p) => p.endsWith('/search/multi')), isEmpty);
+    expect(fixture.requests.where((p) => p.endsWith('/tv/1399')), hasLength(1));
+  });
+
 
   testWidgets(
     'task6 known series fallback shows every season without title matching',

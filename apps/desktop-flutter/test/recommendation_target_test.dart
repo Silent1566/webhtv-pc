@@ -270,19 +270,29 @@ void main() {
       expect(target, isA<RecommendationNavSourceTarget>());
     });
 
-    test('没有可用站点 → 既有按标题搜索（回退页没有站点也加载不了 TMDB）', () async {
-      final calls = <String>[];
-      final target = await resolveRecommendationTarget(
-        item: _movie,
-        site: null,
-        similarityPercent: 30,
-        search: (site, keyword) async {
-          calls.add(keyword);
-          return const [];
-        },
-      );
-      expect(calls, isEmpty);
-      expect(target, isA<RecommendationTitleSearchTarget>());
+    test('没有可用站点时只为纯标题打开搜索页', () async {
+      for (final item in [_movie, _unboundDouban]) {
+        final target = await resolveRecommendationTarget(
+          item: item,
+          site: null,
+          similarityPercent: 30,
+          search: (_, _) async => fail('无站点不应快搜'),
+        );
+        if (item.identity == null) {
+          expect(target, isA<RecommendationTitleSearchTarget>());
+        } else {
+          expect(target, isA<RecommendationNavSourceTarget>());
+        }
+      }
+    });
+
+    test('只接受有效且类型一致的豆瓣和 Bangumi 作品身份', () {
+      for (final key in ['douban:movie:0', 'bangumi:movie:-1', 'wikidata:movie:1',
+          'tmdb:movie:2', 'douban:tv:3', 'douban:movie:bogus']) {
+        final item = const TmdbItem(tmdbId: 0, mediaType: TmdbMediaType.movie,
+            title: '作品').copyWith(externalIdentityKey: key);
+        expect(item.hasWorkIdentity, isFalse, reason: key);
+      }
     });
 
     test('没有 TMDB 身份时仍先搜索当前站点，命中真实条目', () async {

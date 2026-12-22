@@ -1016,6 +1016,7 @@ class Vod {
     this.vodPlayUrl,
     this.vodTag,
     this.verifiedHistoryIdentity,
+    this.recommendation,
     Map<String, Object?> extra = const {},
   }) : extra = Map.unmodifiable(extra);
 
@@ -1062,6 +1063,9 @@ class Vod {
 
   /// 本次历史详情已核验的作品；不从站源 JSON 读取，也不写入协议或缓存。
   final TmdbIdentity? verifiedHistoryIdentity;
+
+  /// 本次从推荐卡片进入详情的元数据。仅用于同页接续，不读写站源协议或缓存。
+  final TmdbItem? recommendation;
 
   TmdbSourcePayload? get tmdb => TmdbSourcePayload.fromJson(extra['tmdb']);
 

@@ -97,6 +97,7 @@ class TmdbIdentity {
 /// **PC 端不填充** `doubanRating` / `recommendationReason` / `personal*`（`00` §4.3）。
 class TmdbItem {
   const TmdbItem({
+    this.externalIdentityKey,
     required this.tmdbId,
     required this.mediaType,
     required this.title,
@@ -129,6 +130,9 @@ class TmdbItem {
   final String originCountry;
   final List<int> genreIds;
   final String? department;
+
+  /// 推荐与人物作品的外部来源键（如 douban:movie:123），不作为 TMDB ID。
+  final String? externalIdentityKey;
 
   TmdbIdentity? get identity => TmdbIdentity.of(mediaType, tmdbId);
 
@@ -213,6 +217,7 @@ class TmdbItem {
   }
 
   TmdbItem copyWith({
+    String? externalIdentityKey,
     String? title,
     String? subtitle,
     String? overview,
@@ -227,6 +232,7 @@ class TmdbItem {
     String? department,
   }) {
     return TmdbItem(
+      externalIdentityKey: externalIdentityKey ?? this.externalIdentityKey,
       tmdbId: tmdbId,
       mediaType: mediaType,
       title: title ?? this.title,

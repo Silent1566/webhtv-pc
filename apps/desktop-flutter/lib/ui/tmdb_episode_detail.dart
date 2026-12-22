@@ -40,6 +40,7 @@ Future<void> showTmdbEpisodeDetails(
   ValueChanged<String>? onSearchTitle,
   void Function(String title, TmdbIdentity identity)? onSearchSource,
   ValueChanged<TmdbItem>? onOpenItem,
+  Future<void> Function(BuildContext context, TmdbItem item)? onOpenItemAsync,
 }) => Navigator.of(context, rootNavigator: true).push<void>(
   MaterialPageRoute<void>(
     builder: (_) => _EpisodeDetailsPage(
@@ -58,6 +59,7 @@ Future<void> showTmdbEpisodeDetails(
       onSearchTitle: onSearchTitle,
       onSearchSource: onSearchSource,
       onOpenItem: onOpenItem,
+      onOpenItemAsync: onOpenItemAsync,
     ),
   ),
 );
@@ -79,6 +81,7 @@ class _EpisodeDetailsPage extends StatefulWidget {
     required this.onSearchTitle,
     required this.onSearchSource,
     required this.onOpenItem,
+    required this.onOpenItemAsync,
   });
 
   final TmdbEpisodeCard card;
@@ -96,6 +99,8 @@ class _EpisodeDetailsPage extends StatefulWidget {
   final ValueChanged<String>? onSearchTitle;
   final void Function(String title, TmdbIdentity identity)? onSearchSource;
   final ValueChanged<TmdbItem>? onOpenItem;
+  final Future<void> Function(BuildContext context, TmdbItem item)?
+  onOpenItemAsync;
 
   @override
   State<_EpisodeDetailsPage> createState() => _EpisodeDetailsPageState();
@@ -470,27 +475,31 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
           builder: (_) => TmdbPersonPage(
             service: service,
             person: person,
-            onOpenItem: (item) {
+            onOpenItemAsync: (actionContext, item) async {
+              final openWithContext = widget.onOpenItemAsync;
+              if (openWithContext != null) {
+                await openWithContext(actionContext, item);
+                return;
+              }
               if (widget.onOpenItem != null) {
                 widget.onOpenItem!(item);
                 return;
               }
               final identity = item.identity;
               if (identity == null || !navigator.mounted) return;
-              unawaited(
-                navigator.push<void>(
-                  MaterialPageRoute(
-                    builder: (_) => TmdbDetailPage(
-                      service: service,
-                      externalMeta: widget.externalMeta,
-                      identity: identity,
-                      initialItem: item,
-                      recommendationDependencies:
-                          widget.recommendationDependencies,
-                      onSearchTitle: widget.onSearchTitle,
-                      onSearchSource: widget.onSearchSource,
-                      onOpenItem: widget.onOpenItem,
-                    ),
+              await navigator.push<void>(
+                MaterialPageRoute(
+                  builder: (_) => TmdbDetailPage(
+                    service: service,
+                    externalMeta: widget.externalMeta,
+                    identity: identity,
+                    initialItem: item,
+                    recommendationDependencies:
+                        widget.recommendationDependencies,
+                    onSearchTitle: widget.onSearchTitle,
+                    onSearchSource: widget.onSearchSource,
+                    onOpenItem: widget.onOpenItem,
+                    onOpenItemAsync: widget.onOpenItemAsync,
                   ),
                 ),
               );

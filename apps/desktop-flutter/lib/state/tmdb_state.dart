@@ -790,9 +790,15 @@ class TmdbState extends ChangeNotifier {
     );
     // 已核验的历史身份也能用于可播放线路；普通站源声明仍沿用原有校验。
     final verified = vod.verifiedHistoryIdentity;
-    final seededIdentity = verified != null && manualRecord != null
+    final recommendation = vod.recommendation;
+    final sameRecommendation = recommendation != null &&
+        identical(recommendation, _vod?.recommendation);
+    final seededIdentity = manualRecord != null
         ? null
-        : verified ?? (withoutPlayback ? knownIdentity : null);
+        : verified ??
+            recommendation?.identity ??
+            (sameRecommendation ? previousIdentity : null) ??
+            (withoutPlayback ? knownIdentity : null);
     if (manualRecord == null &&
         _matchResult is TmdbMatchHit &&
         (_matchResult as TmdbMatchHit).record.isManual) {
@@ -803,7 +809,9 @@ class TmdbState extends ChangeNotifier {
         _siteKey == siteKey &&
         _configId == configId &&
         _sameConfig(_loadConfig, _config()) &&
-        _isSameTitle(vodId: vod.vodId, sourceTitle: vod.vodName) &&
+        (sameRecommendation ||
+            (recommendation == null &&
+                _isSameTitle(vodId: vod.vodId, sourceTitle: vod.vodName))) &&
         (seededIdentity == null ||
             (seededIdentity == identity && _siteKey == siteKey));
     final generation = beginLoad(

@@ -33,6 +33,7 @@ Vod mergeSourceDetailDisplay({
     vodPlayUrl: detail.vodPlayUrl,
     vodTag: detail.vodTag,
     verifiedHistoryIdentity: listing.verifiedHistoryIdentity,
+    recommendation: listing.recommendation,
     extra: detail.extra,
   );
 }

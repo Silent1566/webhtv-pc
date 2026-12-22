@@ -12,9 +12,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
+import 'package:webhtv_pc/core/external_detail_meta.dart';
+import 'package:webhtv_pc/core/meta_source.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
+import 'package:webhtv_pc/core/tmdb_media.dart';
 import 'package:webhtv_pc/core/watched_recommendation.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
@@ -30,9 +33,11 @@ import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/ai_content/home_ai_recommendation_section.dart';
 import 'package:webhtv_pc/ui/home_cards.dart';
 import 'package:webhtv_pc/ui/home_page.dart';
+import 'package:webhtv_pc/ui/recommendation_detail_route.dart';
 import 'package:webhtv_pc/ui/search_page.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_page.dart';
+import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
 import 'package:webhtv_pc/ui/toast.dart';
 
 import 'support/detail_test_seams.dart';
@@ -101,7 +106,7 @@ class _HomeRecommendationState extends AppState with ExternalMetaOff {
   final TmdbState fakeTmdb;
   Map<HotRankCategory, List<SearchSuggestItem>> hot = const {};
 
-  /// 注入的「当前选中站点」。null = 首页没有选中站点（退回按片名搜索）。
+  /// null 表示无选中站点，不发站源快搜。
   Site? site;
 
   /// 该站点按片名搜到的条目。
@@ -112,6 +117,9 @@ class _HomeRecommendationState extends AppState with ExternalMetaOff {
 
   /// 页面真的发过哪几次站点搜索（关键词，按顺序）。
   final List<String> siteSearches = [];
+
+  /// 可挂起站点搜索，验证首页点击反馈先于慢站点响应出现。
+  Completer<void>? siteSearchGate;
 
   @override
   Future<List<SearchSuggestItem>> searchHotRank(
@@ -137,6 +145,8 @@ class _HomeRecommendationState extends AppState with ExternalMetaOff {
     bool quick = false,
   }) async {
     siteSearches.add(keyword);
+    final gate = siteSearchGate;
+    if (gate != null) await gate.future;
     if (siteSearchFails) throw StateError('fixture site offline');
     return SiteResult(list: siteResults);
   }
@@ -179,6 +189,18 @@ void main() {
           if (pendingLookup != null) return pendingLookup!.future;
           if (lookupFails) throw const SocketException('fixture offline');
           return json({'results': lookupResults});
+        }
+        if (path.endsWith('/person/287')) {
+          return json({
+            'id': 287,
+            'name': '测试人物',
+            'combined_credits': {
+              'cast': [
+                {'id': 42, 'media_type': 'movie', 'title': '人物作品'},
+              ],
+              'crew': <Object>[],
+            },
+          });
         }
         // 回退页的剧集卡片来自 TMDB 全季聚合：一季两集，卡片才铺得出来。
         if (path.endsWith('/season/1')) {
@@ -242,6 +264,22 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
+  Future<void> pumpFrames(WidgetTester tester, {int count = 8}) async {
+    for (var frame = 0; frame < count; frame++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+  }
+
+  Future<void> pumpUntil(
+    WidgetTester tester,
+    bool Function() condition, {
+    int maxFrames = 24,
+  }) async {
+    for (var frame = 0; frame < maxFrames && !condition(); frame++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+  }
+
   /// 详情页读取的 TMDB 状态（与既有详情页用例同一套注入方式）。
   TmdbState buildTmdbState() {
     TmdbConfig config() => TmdbConfig(apiKey: tmdbEnabled ? 'fixture' : '');
@@ -264,6 +302,7 @@ void main() {
   Future<void> pumpHome(
     WidgetTester tester, {
     bool titleOnly = false,
+    bool withDoubanIdentity = false,
     bool hotOnly = false,
     int extraRecommendations = 0,
     List<int>? recommendationOffsets,
@@ -288,7 +327,7 @@ void main() {
           ? RecommendationSource.douban
           : RecommendationSource.tmdb,
       reason: '因为你看过《旧作品》',
-      doubanId: titleOnly ? 'douban-only' : null,
+      doubanId: titleOnly ? (withDoubanIdentity ? '26359270' : 'douban-only') : null,
     );
     final row = titleOnly ? RecommendationRow.douban : RecommendationRow.tmdb;
     final dependencies = DetailRecommendationDependencies(
@@ -447,9 +486,9 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await pumpFrames(tester);
     await tester.pump();
-    await tester.pumpAndSettle();
+    await pumpFrames(tester);
     if (!hotOnly && tmdbEnabled) {
       expect(find.text('查看详情'), findsOneWidget);
       expect(find.text('去找片源'), findsOneWidget);
@@ -478,7 +517,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('首页推荐查看详情先按片名搜当前站点，命中进站点真实详情', (tester) async {
+  testWidgets('首页推荐进入详情后，按片名命中真实站源条目', (tester) async {
     await pumpHome(
       tester,
       site: _site(),
@@ -497,6 +536,195 @@ void main() {
     expect(state.recentSearchKeywords, isEmpty);
     expect(tester.takeException(), isNull);
     await unmount(tester);
+  });
+
+  testWidgets('首页推荐先进入详情页，再在页内等待慢站点搜索', (tester) async {
+    await pumpHome(
+      tester,
+      site: _site(),
+      siteResults: [_siteVod('site-1399', '双轨')],
+    );
+    final gate = Completer<void>();
+    state.siteSearchGate = gate;
+
+    // 同一帧的重复点击不得二次压栈。
+    final button = find.byKey(const ValueKey('home-hero-primary'));
+    final open = tester.widget<FilledButton>(button).onPressed!;
+    await tester.tap(button);
+    open();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+
+    expect(
+      find.byKey(const ValueKey('async-action-feedback')),
+      findsOneWidget,
+      reason: '站源搜索仍在详情页内进行，需要保留明确的异步反馈',
+    );
+    expect(find.byType(DetailPage), findsOneWidget);
+    expect(
+      tester.widget<DetailPage>(find.byType(DetailPage)).vod.vodId,
+      isEmpty,
+      reason: '站源命中前先以推荐元数据进入导航源详情态',
+    );
+    expect(state.siteSearches, ['双轨']);
+    await pumpUntil(tester, () => tmdbState.detail != null);
+    expect(tmdbState.identity?.tmdbId, 1399);
+    expect(find.text('推荐作品的剧情简介'), findsWidgets);
+    final shell = tester.state(find.byType(DetailPage));
+
+    gate.complete();
+    await pumpUntil(
+      tester,
+      () => find.byType(DetailPage).evaluate().isNotEmpty &&
+          pushedDetail(tester).vod.vodId == 'site-1399',
+    );
+    expect(find.byType(DetailPage), findsOneWidget);
+    expect(tester.state(find.byType(DetailPage)), same(shell));
+    expect(pushedDetail(tester).vod.vodId, 'site-1399');
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsNothing);
+
+    await tester.tap(find.byTooltip('返回'));
+    await pumpUntil(tester, () => find.byType(DetailPage).evaluate().isEmpty);
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(DetailPage), findsNothing);
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsNothing);
+    await unmount(tester);
+  });
+
+  testWidgets('只有豆瓣作品 ID 的推荐也先进入详情并在页内找站源', (tester) async {
+    await pumpHome(
+      tester,
+      titleOnly: true,
+      withDoubanIdentity: true,
+      site: _site(),
+      siteResults: [_siteVod('site-douban', '豆瓣独立作品')],
+    );
+    final gate = Completer<void>();
+    state.siteSearchGate = gate;
+
+    await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+
+    expect(find.byType(DetailPage), findsOneWidget);
+    expect(find.byType(SearchPage), findsNothing);
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsOneWidget);
+    expect(state.siteSearches, ['豆瓣独立作品']);
+    expect(pushedDetail(tester).recommendation?.externalIdentityKey,
+        'douban:movie:26359270');
+
+    gate.complete();
+    await pumpUntil(
+      tester,
+      () => find.byType(DetailPage).evaluate().isNotEmpty &&
+          pushedDetail(tester).vod.vodId == 'site-douban',
+    );
+    expect(pushedDetail(tester).vod.vodId, 'site-douban');
+    await unmount(tester);
+  });
+
+  testWidgets('站源搜索结束前离开，迟到命中不能打开新页面', (tester) async {
+    await pumpHome(tester, site: _site(),
+        siteResults: [_siteVod('late', '双轨')]);
+    final gate = state.siteSearchGate = Completer<void>();
+    await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('正在查找片源').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pump();
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(HomePage), findsOneWidget);
+    expect(find.byType(DetailPage), findsNothing);
+    expect(state.detailRequestVodId, isNot('late'));
+    expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  testWidgets('Bangumi 人物作品直接入页，搜索未命中留下换源入口', (tester) async {
+    await pumpHome(tester, site: _site());
+    final gate = state.siteSearchGate = Completer<void>();
+    const ref = MetaPersonRef(kind: MetaSourceKind.bangumi, id: 11);
+    final person = ExternalPersonMeta.bangumi(
+      ref: ref,
+      person: {'name': '演员'},
+      subjects: [
+        {'id': 187187, 'name_cn': '动画作品', 'staff': '主角'},
+      ],
+    );
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(Brightness.dark),
+      home: TmdbPersonPage(
+        service: metadata,
+        person: const TmdbPerson(personId: 11, name: '演员', ref: ref),
+        externalLoader: (_) async => person,
+        onOpenItemAsync: (context, item) => openRecommendationDetail(
+          context, state, item, site: state.selectedSite, showFeedback: false,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('动画作品'));
+    await tester.tap(find.text('动画作品'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final detail = pushedDetail(tester);
+    expect(detail.vod.vodId, isEmpty);
+    expect(detail.recommendation?.identity, isNull);
+    expect(detail.recommendation?.externalIdentityKey, 'bangumi:tv:187187');
+    expect(state.siteSearches, ['动画作品']);
+    gate.complete();
+    await tester.pumpAndSettle();
+    final swap = find.byKey(const ValueKey('nav-source-swap-empty'));
+    await scrollDetailTo(tester, swap);
+    expect(swap, findsOneWidget);
+    expect(find.byType(SearchPage), findsNothing);
+    expect(pushedDetail(tester).vod.vodId, isEmpty);
+    await unmount(tester);
+  });
+
+  testWidgets('人物作品点击后在异步路由准备期间立即显示反馈', (tester) async {
+    await pumpHome(tester);
+    final gate = Completer<void>();
+    var opens = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: TmdbPersonPage(
+          service: metadata,
+          person: const TmdbPerson(personId: 287, name: '测试人物'),
+          onOpenItemAsync: (_, _) async {
+            opens++;
+            await gate.future;
+          },
+        ),
+      ),
+    );
+    await pumpUntil(
+      tester,
+      () => find
+          .byKey(const ValueKey('tmdb-person-work-movie:42'))
+          .evaluate()
+          .isNotEmpty,
+    );
+
+    final work = find.byKey(const ValueKey('tmdb-person-work-movie:42'));
+    await tester.tap(work);
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('async-action-feedback')),
+      findsOneWidget,
+      reason: '人物作品回调尚未完成时不能让点击看起来无响应',
+    );
+    await tester.tap(work);
+    await tester.pump();
+    expect(opens, 1, reason: '异步准备期间连点不应重复打开同一作品');
+
+    gate.complete();
+    await pumpFrames(tester, count: 2);
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsNothing);
+    expect(opens, 1);
   });
 
   testWidgets('首页推荐去找片源带入片名和 TMDB 身份，并执行站源搜索', (tester) async {
@@ -577,15 +805,15 @@ void main() {
     await unmount(tester);
   });
 
-  testWidgets('没有选中站点时查看详情退回按片名搜索站源', (tester) async {
+  testWidgets('没有选中站点也直接打开已知推荐详情，不发站源请求', (tester) async {
     await pumpHome(tester);
     await tester.tap(find.byKey(const ValueKey('home-hero-primary')));
     await tester.pumpAndSettle();
     expect(state.siteSearches, isEmpty, reason: '没有站点就不该发站点搜索');
-    final search = tester.widget<SearchPage>(find.byType(SearchPage));
-    expect(search.initialKeyword, '双轨');
-    expect(search.identityHint, isNull);
-    expect(find.byType(DetailPage), findsNothing);
+    expect(find.byType(SearchPage), findsNothing);
+    expect(pushedDetail(tester).vod.vodId, isEmpty);
+    expect(tmdbState.identity?.tmdbId, 1399);
+    expect(find.byKey(const ValueKey('async-action-feedback')), findsNothing);
     expect(find.byType(TmdbDetailPage), findsNothing);
     expect(browseCalls, 0);
     await unmount(tester);

@@ -749,10 +749,16 @@ TmdbPersonWork? _doubanWork(Map<String, Object?> raw) {
   final rating = _double(_mapOf(work['rating'])['value']);
   final type = _text(work, const ['type']);
   final poster = _doubanCover(Map<String, Object?>.from(work));
+  final mediaType = type == 'tv' ? TmdbMediaType.tv : TmdbMediaType.movie;
   final item = TmdbItem(
     // 兜底源作品没有 TMDB 身份：`identity` 为 null，点开不会误开 TMDB 页。
+    externalIdentityKey: MetaIdentity.of(
+      MetaSourceKind.douban,
+      mediaType,
+      _int(work['id']),
+    )?.key,
     tmdbId: 0,
-    mediaType: type == 'tv' ? TmdbMediaType.tv : TmdbMediaType.movie,
+    mediaType: mediaType,
     title: title,
     subtitle: TmdbItem.buildSubtitle(year, rating),
     posterUrl: poster.isEmpty ? null : poster,
@@ -777,6 +783,11 @@ TmdbPersonWork? _bangumiWork(Map<String, Object?> raw) {
   if (title.isEmpty) return null;
   final image = _text(raw, const ['image']);
   final item = TmdbItem(
+    externalIdentityKey: MetaIdentity.of(
+      MetaSourceKind.bangumi,
+      TmdbMediaType.tv,
+      _int(raw['id']),
+    )?.key,
     tmdbId: 0,
     mediaType: TmdbMediaType.tv,
     title: title,

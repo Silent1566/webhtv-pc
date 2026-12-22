@@ -102,6 +102,7 @@ class MetaIdentity {
 /// 尾巴，而外部站的主标题是干净的中文名，两者都要能命中。
 class MetaQuery {
   const MetaQuery({
+    this.identityHint,
     required this.title,
     this.year = 0,
     this.isTv,
@@ -115,6 +116,9 @@ class MetaQuery {
   final String title;
   final int year;
   final String imdbId;
+
+  /// 跳过该来源的标题检索，不改变字段优先级或用户手动绑定。
+  final MetaIdentity? identityHint;
 
   /// null 表示站源没有可信的电影/剧集类型提示。
   final bool? isTv;
@@ -203,6 +207,7 @@ class MetaQuery {
               : null);
 
     return MetaQuery(
+      identityHint: identityHint,
       title: split.query,
       year: split.year,
       isTv: isTv,
@@ -227,7 +232,8 @@ class MetaQuery {
 
   String get key {
     final base =
-        '${mediaType?.name ?? 'unknown'}|$year|$episodeCount|${normalizeTitle(title)}|${aliases.map(normalizeTitle).join('|')}';
+        '${mediaType?.name ?? 'unknown'}|$year|$episodeCount|${normalizeTitle(title)}|${aliases.map(normalizeTitle).join('|')}'
+        '${identityHint == null ? '' : '|${identityHint!.key}'}';
     if (sourceKind == SourceKind.unknown && episodeEvidence == null) {
       return base;
     }

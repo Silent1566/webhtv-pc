@@ -27,6 +27,7 @@ import 'package:webhtv_pc/services/tmdb_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
+import 'package:webhtv_pc/ui/recommendation_detail_route.dart';
 import 'package:webhtv_pc/ui/detail_metadata_projection.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 import 'package:webhtv_pc/ui/tmdb_detail_view.dart';
@@ -244,11 +245,20 @@ class _MetadataState extends AppState {
   @override
   DetailRecommendationDependencies get recommendationDependencies =>
       fixtureRecommendations;
+  Future<SiteResult?>? siteResult;
+
+  @override
+  Future<SiteResult?> search(Site site, {required String keyword, int page = 1, bool quick = false}) async => siteResult;
+
   @override
   Future<void> loadDetail(Vod vod, {
     SiteService? serviceOverride,
     Site? siteOverride,
-  }) async {}
+  }) async {
+    if (siteResult != null) {
+      await super.loadDetail(vod, siteOverride: siteOverride);
+    }
+  }
 }
 
 class _ImageClient implements HttpClient {
@@ -696,6 +706,44 @@ void main() {
     expect(after.runtime, 55);
     expect(before.runtime, 40);
   });
+
+  testWidgets('推荐的外部元数据不等待站源和 TMDB；返回后丢弃迟到的站源结果',
+      _withImageClient((tester) async {
+    final siteResult = Completer<SiteResult?>();
+    state.siteResult = siteResult.future;
+    final tmdbResult = heldDetail = Completer<http.Response>();
+    detailStarted = Completer<void>();
+    addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildAppTheme(Brightness.dark),
+      home: const Scaffold(),
+    ));
+    final context = tester.element(find.byType(Scaffold));
+    unawaited(openRecommendationDetail(context, state, const TmdbItem(
+      tmdbId: 42, mediaType: TmdbMediaType.movie,
+      title: '推荐电影', overview: '首帧简介', externalIdentityKey: 'douban:movie:7',
+    ), site: state.site));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.text('首帧简介'), findsWidgets);
+    expect(detailStarted!.isCompleted, isTrue);
+    expect(meta.calls, hasLength(1));
+    expect(meta.calls.single.query.identityHint?.key, 'douban:movie:7');
+    expect(meta.calls.single.pinned, isNull);
+    tmdbResult.complete(http.Response(jsonEncode(payload), 200));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
+    expect(meta.calls, hasLength(1));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    siteResult.complete(SiteResult(list: [Vod(vodId: 'late', vodName: '推荐电影')]));
+    await tester.pumpAndSettle();
+    expect(find.byType(DetailPage), findsNothing);
+    expect(state.detailRequestVodId, isNot('late'));
+    expect(tester.takeException(), isNull);
+  }));
 
   testWidgets('equivalent replacements do not call the external resolver again', _withImageClient((tester) async {
     await loadTmdb();
