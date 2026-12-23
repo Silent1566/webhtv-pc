@@ -12,6 +12,8 @@ import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/ui/live_playback_session.dart';
 
+import 'support/temp_dirs.dart';
+
 class FixtureLiveService extends LiveService {
   final loads = <String, Future<LivePlaylist> Function()>{};
   @override
@@ -103,11 +105,11 @@ fixture({
     guide: guide,
   );
   state.sources = [source];
-  addTearDown(() {
+  addTearDown(() async {
     session.dispose();
     state.dispose();
     service.close();
-    temp.deleteSync(recursive: true);
+    await deleteTempDirBestEffort(temp);
   });
   return (state: state, service: service, session: session);
 }
