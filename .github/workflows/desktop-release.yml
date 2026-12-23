@@ -437,9 +437,14 @@ jobs:
           retention-days: 30
 
   build-linux:
-    name: Build and package (Linux x64)
+    name: Build and package (Linux x64, shard ${{ matrix.shardIndex }})
     needs: meta
     runs-on: ubuntu-22.04
+    # Run 51100539094 超过 45 分钟；两片都通过后 publish 才能发布。
+    strategy:
+      fail-fast: false
+      matrix:
+        shardIndex: [0, 1]
     defaults:
       run:
         shell: bash
@@ -507,6 +512,7 @@ jobs:
           jar tf sidecars/spider-host-jvm/host.jar > "$RUNNER_TEMP/jvm-jar-contents.txt"
           test -n "$(git ls-files 'sidecars/spider-host-jvm/lib/*.jar')"
       - name: Install verified appimagetool
+        if: matrix.shardIndex == 0
         run: |-
           set -euo pipefail
           url='https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage'
@@ -517,6 +523,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 "$file" --version
           printf 'APPIMAGETOOL=%s\n' "$file" >> "$GITHUB_ENV"
       - name: Prepare Linux release notes
+        if: matrix.shardIndex == 0
         run: |-
           python3 - <<'PY'
           import os
@@ -542,6 +549,7 @@ jobs:
         run: flutter pub get
         working-directory: apps/desktop-flutter
       - name: Static analysis
+        if: matrix.shardIndex == 0
         run: dart analyze --fatal-infos
         working-directory: apps/desktop-flutter
       - name: Prepare verified offline Linux Python runtime
@@ -557,14 +565,17 @@ jobs:
           APP_VERSION: ${{ needs.meta.outputs.version }}
           APP_TAG: ${{ needs.meta.outputs.tag }}
       - name: Unit tests
-        run: xvfb-run -a flutter test
+        run: xvfb-run -a flutter test --total-shards="$SHARD_COUNT" --shard-index="$SHARD_INDEX"
         working-directory: apps/desktop-flutter
-        # The full Linux suite exceeded 30 minutes before completing (run 48464804684).
         timeout-minutes: 45
         env:
+          SHARD_COUNT: ${{ strategy.job-total }}
+          SHARD_INDEX: ${{ matrix.shardIndex }}
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
+      # 原生集成、打包和上传只执行一次，避免同名产物冲突。
       - name: Linux bundled Python native integration
+        if: matrix.shardIndex == 0
         run: xvfb-run -a flutter test test/linux_bundled_python_integration_test.dart
         working-directory: apps/desktop-flutter
         timeout-minutes: 30
@@ -573,12 +584,16 @@ jobs:
           GDK_BACKEND: x11
           LIBGL_ALWAYS_SOFTWARE: '1'
       - name: Install contract validation dependencies
+        if: matrix.shardIndex == 0
         run: python3 -m pip install jsonschema==4.23.0
       - name: Packaging and workflow contract tests
+        if: matrix.shardIndex == 0
         run: python3 -m unittest discover -s tests -p 'test_*.py'
       - name: Validate protocol and ABI contracts
+        if: matrix.shardIndex == 0
         run: python3 scripts/validate_contracts.py
       - name: Package AppImage and deb
+        if: matrix.shardIndex == 0
         run: |-
           python3 scripts/package_linux.py \
             --build-dir apps/desktop-flutter/build/linux/x64/release/bundle \
@@ -596,9 +611,11 @@ jobs:
           RELEASE_TAG: ${{ needs.meta.outputs.tag }}
           APPIMAGE_EXTRACT_AND_RUN: '1'
       - name: Verify package checksums
+        if: matrix.shardIndex == 0
         run: sha256sum --check SHA256SUMS.txt
         working-directory: dist/linux
       - name: Smoke test both Linux packages
+        if: matrix.shardIndex == 0
         run: |-
           set -euo pipefail
           smoke_dir="$(mktemp -d "$RUNNER_TEMP/webhtv-linux-smoke.XXXXXX")"
@@ -796,6 +813,7 @@ jobs:
           APP_VERSION: ${{ needs.meta.outputs.version }}
           APP_CHANNEL: ${{ needs.meta.outputs.channel }}
       - name: Upload Linux workflow artifact
+        if: matrix.shardIndex == 0
         uses: actions/upload-artifact@v4
         with:
           # 名字必须与 publish 的 Download Linux assets 一字不差：

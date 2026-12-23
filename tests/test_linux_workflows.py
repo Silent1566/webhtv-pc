@@ -130,9 +130,38 @@ class LinuxWorkflowTests(unittest.TestCase):
                              "LICENSE-Chicory.txt", "LICENSE-FongMi.txt"):
                 self.assertIn(required, smoke)
 
-    def test_release_unit_test_timeout_covers_full_suite(self):
-        unit_tests = step(workflow(RELEASE), "Unit tests")
-        self.assertGreaterEqual(int(unit_tests["timeout-minutes"]), 45)
+    def test_release_runs_full_linux_suite_across_shards(self):
+        release = workflow(RELEASE)
+        job = release['jobs'][LINUX_JOB]
+        strategy = job.get('strategy', {})
+        self.assertEqual({'shardIndex': ['0', '1']}, strategy.get('matrix'))
+        self.assertEqual('false', strategy['fail-fast'])
+        self.assertNotIn('continue-on-error', job)
+        unit = step(release, 'Unit tests')
+        self.assertEqual('45', unit['timeout-minutes'])
+        self.assertNotIn('if', unit)
+        self.assertNotIn('continue-on-error', unit)
+        self.assertEqual('${{ strategy.job-total }}', unit['env']['SHARD_COUNT'])
+        self.assertEqual('${{ matrix.shardIndex }}', unit['env']['SHARD_INDEX'])
+        indices = strategy['matrix']['shardIndex']
+        for index in indices:
+            with self.subTest(shard=index):
+                # Capture the actual argv after Bash expands the matrix environment.
+                script = 'xvfb-run() { printf "%s\\n" "$@"; }\n' + unit['run']
+                args = subprocess.check_output(
+                    ['bash', '-eu', '-c', script], text=True,
+                    env=dict(os.environ, SHARD_COUNT=str(len(indices)), SHARD_INDEX=index))
+                self.assertEqual(['-a', 'flutter', 'test', '--total-shards=2',
+                                  f'--shard-index={index}'], args.splitlines())
+
+    def test_only_one_linux_shard_builds_release_artifacts(self):
+        release = workflow(RELEASE)
+        for name in ('Linux bundled Python native integration', 'Package AppImage and deb',
+                     'Verify package checksums', 'Smoke test both Linux packages',
+                     'Upload Linux workflow artifact'):
+            self.assertEqual('matrix.shardIndex == 0', step(release, name).get('if'), name)
+        self.assertEqual(step(release, 'Upload Linux workflow artifact')['with']['name'],
+                         step(release, 'Download Linux assets', 'publish')['with']['name'])
 
     def test_embedded_shell_and_python_have_valid_syntax(self):
         for filename in (CI, RELEASE):
