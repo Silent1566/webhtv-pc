@@ -98,6 +98,7 @@ class TmdbState extends ChangeNotifier {
   /// (季, 集) 上，必须拿到**每一季**的完整列表才判断得了「这一集落在哪一季」。
   /// 它属**作品维度**（不随线路/选季变化），因此只在换作品时清空。
   Map<int, List<TmdbEpisode>> _episodesBySeason = const {};
+  final _pendingSeasons = <int, Future<List<TmdbEpisode>>>{};
 
   /// 本次加载的站点是否为**导航源**（`site.indexs == 1`）。
   ///
@@ -566,6 +567,7 @@ class TmdbState extends ChangeNotifier {
     // 聚合缓存同样是作品维度的：换作品必须清掉，否则新作品会拿到上一部剧的
     // 季集元数据（补卡时会按旧剧的季集数出卡、点开播错集）。
     _episodesBySeason = const {};
+    _pendingSeasons.clear();
     _sourcePayload = null;
     _sourceFilled.clear();
   }
@@ -920,7 +922,7 @@ class TmdbState extends ChangeNotifier {
 
       await loadEpisodes(generation: generation);
       if (!_valid(generation)) return;
-      if (withoutPlayback && seededIdentity?.isTv == true) {
+      if (withoutPlayback && _activeLine == null && seededIdentity?.isTv == true) {
         // loadEpisodes 已拉完首季时直接复用进 _episodesBySeason，避免重复请求，
         // 并立即放行主链进入 detail_ready；多季长剧其余季放到后台补齐，不阻塞首屏。
         if (_selectedSeason >= 0 &&
@@ -1161,6 +1163,30 @@ class TmdbState extends ChangeNotifier {
     );
   }
 
+  /// 目录只追加完整线路。第一条接入原来的刮削代际，后续快照只扩充可切换列表。
+  /// 先到线路时由在途的 loadDetail 解析季度；先到详情时只重用内存详情。
+  Future<void> acceptFolderLines(List<VodPlayLine> lines) async {
+    final generation = _generation;
+    if (!_valid(generation) || _navSource || lines.isEmpty) return;
+    _playLines = lines;
+    if (_activeLine != null) return;
+    _selectedLineFlag = lines.first.flag;
+    _activeLine = sourceLineOf(
+      lines.first,
+      0,
+      seasonSourceScope: _seasonSourceScope,
+    );
+    if (_detail == null || _phase != TmdbLoadPhase.ready || _busy) return;
+    await loadDetail(
+      generation: generation,
+      tmdbSeasons: const [],
+      seasonCounts: const {},
+      allowHeuristicGuessing: _config().heuristicSeasonGuessing,
+      reuseDetail: true,
+    );
+    if (_valid(generation)) await loadEpisodes(generation: generation);
+  }
+
   /// 加载详情 + 季度 + 剧集。
   Future<void> loadDetail({
     required int generation,
@@ -1341,6 +1367,21 @@ class TmdbState extends ChangeNotifier {
     }
   }
 
+  /// 预览、首条线路、完整详情可能先后需要同一季。共用在途请求，但各自
+  /// 仍按自己的代际决定是否接收结果，切换作品时解除共享。
+  Future<List<TmdbEpisode>> _seasonEpisodes(TmdbItem item, int season) {
+    return _pendingSeasons.putIfAbsent(season, () {
+      final request = _service.seasonEpisodes(item, season);
+      late final Future<List<TmdbEpisode>> pending;
+      pending = request.whenComplete(() {
+        if (identical(_pendingSeasons[season], pending)) {
+          _pendingSeasons.remove(season);
+        }
+      });
+      return pending;
+    });
+  }
+
   /// 加载当前季度的剧集元数据（递增元数据代际）。
   Future<void> loadEpisodes({required int generation}) async {
     if (!_valid(generation)) return;
@@ -1366,25 +1407,32 @@ class TmdbState extends ChangeNotifier {
     }
     _metadataGeneration++;
     final metadataGeneration = _metadataGeneration;
+    final season = _selectedSeason;
+    final cached = _episodesBySeason[season];
+    if (cached != null && _sourcePayload == null) {
+      _episodes = cached;
+      notifyListeners();
+      return;
+    }
     try {
-      final episodes = await _service.seasonEpisodes(
-        currentItem,
-        _selectedSeason,
-      );
+      final episodes = await _seasonEpisodes(currentItem, season);
       if (!_valid(generation) || metadataGeneration != _metadataGeneration) {
         return;
       }
       _episodes = episodes;
-      if (_sourcePayload != null) {
-        _episodesBySeason = {..._episodesBySeason, _selectedSeason: episodes};
-        _sourceFilled.add('season:$_selectedSeason');
+      // 目录展开后 vod_tag 已是 file，切线和最终映射仍属于同一个桥接目录。
+      if (_sourcePayload != null || isBridgeFolderVodId(_vodId)) {
+        _episodesBySeason = {..._episodesBySeason, season: episodes};
       }
+      if (_sourcePayload != null) _sourceFilled.add('season:$season');
       notifyListeners();
     } on TmdbCancelledException {
       return;
     } catch (_) {
       // 剧集元数据失败不影响选集（保留来源集名，`04` §3.4）
-      if (!_valid(generation)) return;
+      if (!_valid(generation) || metadataGeneration != _metadataGeneration) {
+        return;
+      }
       _episodes = _sourcePayload == null
           ? const []
           : _sourceEpisodes(_selectedSeason);
@@ -1450,10 +1498,7 @@ class TmdbState extends ChangeNotifier {
           if (!_config().isReady) continue;
         }
         try {
-          final episodes = await _service.seasonEpisodes(
-            currentItem,
-            seasonNumber,
-          );
+          final episodes = await _seasonEpisodes(currentItem, seasonNumber);
           if (!_valid(generation)) return;
           // 整体换新 Map 而不是原地写入：监听者可能正拿着上一份快照渲染，
           // 原地改会让它读到「半季」状态。
@@ -1733,6 +1778,7 @@ class TmdbState extends ChangeNotifier {
     // 聚合缓存与导航源判定都属于「本次作品」：清状态时一并归零，
     // 否则下一次进详情页会带着上一部剧的季集元数据或上一站的站点性质。
     _episodesBySeason = const {};
+    _pendingSeasons.clear();
     _navSource = false;
     _sourcePayload = null;
     _sourceFilled.clear();

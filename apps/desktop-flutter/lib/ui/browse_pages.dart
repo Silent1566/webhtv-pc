@@ -6057,6 +6057,11 @@ class _DetailPageState extends State<DetailPage> {
       }
     }
     final loading = state.detailPhase == LoadPhase.loading;
+    // 只预览已经返回的真实分集，不把季集数占位或上一部作品当作可播线路。
+    final previewEpisodes =
+        (loading || _matchingRecommendation) &&
+        noLineEpisodes.isNotEmpty &&
+        noLineTmdb!.episodesBySeason.isNotEmpty;
     final tmdb = state.tmdb;
     // 归属门：保留的 TMDB 数据不属于本页影片时，整块 TMDB 渲染按「无 TMDB」降级
     // （上一部剧的海报/标题/演职人员绝不能出现在本页，哪怕只有一帧）。
@@ -6264,13 +6269,24 @@ class _DetailPageState extends State<DetailPage> {
       if (_navigationDefaultAvailable && lines.isNotEmpty) {
         leadingContent.add(_buildNavigationLineSelector(lines));
       }
-      if (lines.isEmpty && widget.recommendation != null &&
-          (_matchingRecommendation || (loading && !_navSourceFallback))) {
+      if (previewEpisodes ||
+          (lines.isEmpty && widget.recommendation != null &&
+              (_matchingRecommendation || (loading && !_navSourceFallback)))) {
         if (!_matchingRecommendation) {
           leadingContent.add(Text(
             '正在加载播放线路…',
             style: Theme.of(context).textTheme.bodySmall,
           ));
+        }
+        if (previewEpisodes) {
+          episodeSlivers.addAll(
+            _buildTmdbOnlyEpisodes(
+              context,
+              noLineEpisodes,
+              base: 'preview',
+              onCardTap: null,
+            ),
+          );
         }
       } else if (_navSourceMode) {
         episodeSlivers.addAll(_buildNavSourceEpisodes(context, _ownedTmdb));
@@ -6568,7 +6584,8 @@ class _DetailPageState extends State<DetailPage> {
                 readiness: _backdropReadiness,
               ),
             ),
-            if (loading && lines.isEmpty && widget.recommendation == null)
+            if (loading && lines.isEmpty && widget.recommendation == null &&
+                !previewEpisodes)
               const Positioned.fill(child: Center(child: LoadingBlock()))
             else
               buildScrollView(),
@@ -8317,14 +8334,14 @@ class _DetailPageState extends State<DetailPage> {
     ];
   }
 
-  /// 只由 TMDB 数据铺卡的选集区（导航源与「本片没有线路」共用）。
+  /// 由 TMDB 数据铺卡。等待线路时只读；导航源、确认无线路后仍可点击换源。
   ///
   /// [base] 决定卡片与选集条的 key 前缀，两个调用方各用一套命名空间。
   List<Widget> _buildTmdbOnlyEpisodes(
     BuildContext context,
     List<TmdbEpisode> episodes, {
     required String base,
-    required Future<void> Function(TmdbEpisodeCard card) onCardTap,
+    required Future<void> Function(TmdbEpisodeCard card)? onCardTap,
   }) {
     final ordered = _metadataCardsProjection.resolve(
       [base, episodes, _episodesReversed],
@@ -8411,7 +8428,7 @@ class _DetailPageState extends State<DetailPage> {
         key: ValueKey('tmdb-episode-strip-$base'),
         cards: ordered,
         keyPrefix: 'tmdb-episode-card-$base',
-        actionLabel: navigationActionLabel,
+        actionLabel: onCardTap == null ? '' : navigationActionLabel,
         cardWidth: _episodeCardWidth(context, ordered.length),
         gridMode: _episodeGridMode,
         posterUrl: _dataOf(_ownedTmdb)?.posterUrl ?? widget.vod.vodPic,
@@ -8421,17 +8438,16 @@ class _DetailPageState extends State<DetailPage> {
           _rangeIndex = index;
           _manualRange = true;
         }),
-        // 全部卡片都可点（用户决策 3）：这两条路径都没有可播地址，点击只是换源
-        // 的入口，因此不把任何一张置灰。
-        //
         // 「最近播放」标记不传：历史存的是**线路集下标**，卡片是 TMDB 摊平序，
         // 两者不同构，按位置标注会在多季剧上标错卡。
-        onTap: (_, card) => unawaited(onCardTap(card)),
-        onLongPress: (_, card) => _showEpisodeDetails(
-          card,
-          actionLabel: '换源播放',
-          onAction: () => unawaited(onCardTap(card)),
-        ),
+        onTap: onCardTap == null ? null : (_, card) => unawaited(onCardTap(card)),
+        onLongPress: onCardTap == null
+            ? null
+            : (_, card) => _showEpisodeDetails(
+                card,
+                actionLabel: '换源播放',
+                onAction: () => unawaited(onCardTap(card)),
+              ),
       ),
     ];
   }

@@ -9446,7 +9446,7 @@ class AppState extends ChangeNotifier
     try {
       trace.mark('source_start');
       // 已知 atvp_detail 桥接协议先取资源，再逐个取分享链分集。
-      // 在服务层合并成普通详情后，一次交给标准线路 UI 和 TMDB。
+      // 目录每次返回已完成的线路，选集不等待其余分享链或历史续播解析。
       final checked = vod is _CheckedHistoryShare ? vod.takeResponse() : null;
       final outcome =
           checked ??
@@ -9466,6 +9466,11 @@ class AppState extends ChangeNotifier
                     _detailResult = partial.copyWith(list: [effective]);
                     _selectedVod = effective;
                     trace.mark('first_lines');
+                    if (tmdb.belongsTo(vod.vodId, siteKey: site.key) ||
+                        (continuing &&
+                            identical(tmdb.vod?.recommendation, vod.recommendation))) {
+                      unawaited(tmdb.acceptFolderLines(playLinesOf(effective)));
+                    }
                     _notifyIfAlive();
                   },
                 )
