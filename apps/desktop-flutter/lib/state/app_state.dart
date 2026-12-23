@@ -9468,8 +9468,19 @@ class AppState extends ChangeNotifier
                     trace.mark('first_lines');
                     if (tmdb.belongsTo(vod.vodId, siteKey: site.key) ||
                         (continuing &&
-                            identical(tmdb.vod?.recommendation, vod.recommendation))) {
-                      unawaited(tmdb.acceptFolderLines(playLinesOf(effective)));
+                            identical(
+                              tmdb.vod?.recommendation,
+                              vod.recommendation,
+                            ))) {
+                      unawaited(
+                        tmdb.acceptFolderLines(
+                          playLinesOf(effective),
+                          navSource: _navSourceFor(site, vod),
+                          siteKey: site.key,
+                          vodId: effective.vodId,
+                          sourceTitle: effective.vodName,
+                        ),
+                      );
                     }
                     _notifyIfAlive();
                   },
@@ -9568,6 +9579,21 @@ class AppState extends ChangeNotifier
         'detail_ready',
         fields: 'result=${returnedDetail == null ? 'empty' : 'source'}',
       );
+      final effectiveLines = playLinesOf(effective);
+      if (effectiveLines.isNotEmpty &&
+          (tmdb.belongsTo(vod.vodId, siteKey: site.key) ||
+              (continuing &&
+                  identical(tmdb.vod?.recommendation, vod.recommendation)))) {
+        unawaited(
+          tmdb.acceptFolderLines(
+            effectiveLines,
+            navSource: _navSourceFor(site, vod),
+            siteKey: site.key,
+            vodId: effective.vodId,
+            sourceTitle: effective.vodName,
+          ),
+        );
+      }
       _notifyIfAlive();
       // 等并行启动的那一轮 TMDB 收尾，再用权威线路补一次映射。为什么要等而不是
       // 直接发第二次：同一作品换线路会清掉季度解析，两次调用叠在一起会互相覆盖。

@@ -461,6 +461,7 @@ class TmdbState extends ChangeNotifier {
     String siteName = '',
     int requestSeason = -1,
     bool keepTitleData = false,
+    bool keepLineData = false,
     bool navSource = false,
     TmdbMatchRecord? manualRecord,
     bool scheduleVideos = false,
@@ -489,14 +490,20 @@ class TmdbState extends ChangeNotifier {
       _matchResult = null;
       _clearWorkScoped();
     }
-    _episodes = const [];
-    _availableSeasons = const [];
-    _selectedSeason = requestSeason;
+    final preserveLine = keepTitleData && keepLineData && requestSeason < 0;
+    if (!preserveLine) {
+      _episodes = const [];
+      _availableSeasons = const [];
+      _selectedSeason = requestSeason;
+    }
 
     final config = _config();
     _loadConfig = config;
     if (!config.enabled || !config.isSiteEnabled(siteKey, siteName)) {
       _clearWorkScoped();
+      _episodes = const [];
+      _availableSeasons = const [];
+      _selectedSeason = -1;
       _phase = TmdbLoadPhase.disabled;
       _matchResult = const TmdbMatchDisabled(TmdbMissReason.siteDisabled);
       notifyListeners();
@@ -546,7 +553,9 @@ class TmdbState extends ChangeNotifier {
       return _generation;
     }
 
-    _phase = TmdbLoadPhase.loading;
+    if (!preserveLine || _phase != TmdbLoadPhase.ready) {
+      _phase = TmdbLoadPhase.loading;
+    }
     notifyListeners();
     return _generation;
   }
@@ -620,7 +629,12 @@ class TmdbState extends ChangeNotifier {
         case TmdbMatchDisabled():
           _phase = TmdbLoadPhase.disabled;
         case TmdbMatchConflict():
-          if (_sourcePayload == null) _clearWorkScoped();
+          if (_sourcePayload == null) {
+            _clearWorkScoped();
+            _availableSeasons = const [];
+            _selectedSeason = -1;
+            _episodes = const [];
+          }
           _phase = TmdbLoadPhase.ready;
         case TmdbMatchMiss(:final reason, :final detail):
           // 网络/鉴权失败属可重试错误态；无候选/歧义只是未匹配（`01` §8）。
@@ -646,7 +660,12 @@ class TmdbState extends ChangeNotifier {
               _phase = TmdbLoadPhase.disabled;
             case TmdbMissReason.noCandidates:
             case TmdbMissReason.ambiguous:
-              if (_sourcePayload == null) _clearWorkScoped();
+              if (_sourcePayload == null) {
+                _clearWorkScoped();
+                _availableSeasons = const [];
+                _selectedSeason = -1;
+                _episodes = const [];
+              }
               _phase = TmdbLoadPhase.ready;
           }
         case TmdbMatchHit(:final record):
@@ -816,6 +835,17 @@ class TmdbState extends ChangeNotifier {
                 _isSameTitle(vodId: vod.vodId, sourceTitle: vod.vodName))) &&
         (seededIdentity == null ||
             (seededIdentity == identity && _siteKey == siteKey));
+    final keepLineData =
+        sameTitle &&
+        manualRecord == null &&
+        _sourcePayload?.identity == vod.tmdb?.identity &&
+        _detail != null &&
+        _phase == TmdbLoadPhase.ready &&
+        line != null &&
+        _activeLine != null &&
+        _activeLine!.flagKey == line.flagKey &&
+        _selectedSeason >= 0 &&
+        _episodes.isNotEmpty;
     final generation = beginLoad(
       siteKey: siteKey,
       vodId: vod.vodId,
@@ -825,6 +855,7 @@ class TmdbState extends ChangeNotifier {
       configId: configId,
       siteName: siteName,
       keepTitleData: sameTitle,
+      keepLineData: keepLineData,
       manualRecord: manualRecord,
       scheduleVideos: true,
       // 站点性质是「本次加载」的一部分：换到普通站点必须立刻变回非导航源，
@@ -895,6 +926,9 @@ class TmdbState extends ChangeNotifier {
           currentIdentity != null &&
           previousIdentity != currentIdentity) {
         _clearWorkScoped();
+        _availableSeasons = const [];
+        _selectedSeason = -1;
+        _episodes = const [];
         workScopedReuse = false;
       }
 
@@ -1165,9 +1199,22 @@ class TmdbState extends ChangeNotifier {
 
   /// 目录只追加完整线路。第一条接入原来的刮削代际，后续快照只扩充可切换列表。
   /// 先到线路时由在途的 loadDetail 解析季度；先到详情时只重用内存详情。
-  Future<void> acceptFolderLines(List<VodPlayLine> lines) async {
+  Future<void> acceptFolderLines(
+    List<VodPlayLine> lines, {
+    bool? navSource,
+    String? siteKey,
+    String? vodId,
+    String? sourceTitle,
+  }) async {
     final generation = _generation;
-    if (!_valid(generation) || _navSource || lines.isEmpty) return;
+    final effectiveNavSource = navSource ?? _navSource;
+    if (!_valid(generation) || effectiveNavSource || lines.isEmpty) return;
+    _navSource = false;
+    if (siteKey != null && siteKey.isNotEmpty) _siteKey = siteKey;
+    if (vodId != null && vodId.isNotEmpty) _vodId = vodId;
+    if (sourceTitle != null && sourceTitle.isNotEmpty) {
+      _sourceTitle = sourceTitle;
+    }
     _playLines = lines;
     if (_activeLine != null) return;
     _selectedLineFlag = lines.first.flag;
@@ -1177,14 +1224,92 @@ class TmdbState extends ChangeNotifier {
       seasonSourceScope: _seasonSourceScope,
     );
     if (_detail == null || _phase != TmdbLoadPhase.ready || _busy) return;
-    await loadDetail(
+    // 详情已在内存时，季度解析和缓存剧集命中同步完成，避免首条线路刚落地、
+    // microtask 尚未执行 loadEpisodes 时把预览卡片先覆盖成无刮削状态。
+    final detail = _detail!;
+    final currentItem = item;
+    if (currentItem == null) return;
+    _applyActiveLineSeason(
       generation: generation,
+      currentItem: currentItem,
+      detail: detail,
       tmdbSeasons: const [],
       seasonCounts: const {},
       allowHeuristicGuessing: _config().heuristicSeasonGuessing,
-      reuseDetail: true,
     );
-    if (_valid(generation)) await loadEpisodes(generation: generation);
+    if (!_valid(generation)) return;
+    final hasCached = _selectedSeason >= 0 &&
+        _sourcePayload == null &&
+        _episodesBySeason.containsKey(_selectedSeason);
+    notifyListeners();
+    if (hasCached) return;
+    await loadEpisodes(generation: generation);
+  }
+
+  void _applyActiveLineSeason({
+    required int generation,
+    required TmdbItem currentItem,
+    required Map<String, Object?> detail,
+    required List<int> tmdbSeasons,
+    required Map<int, int> seasonCounts,
+    int requestSeason = -1,
+    bool allowHeuristicGuessing = true,
+  }) {
+    _seasonEpisodeCounts = _seasonCountsFromDetail(detail, seasonCounts);
+    // 季集数以详情响应为权威：调用方未给时从 `seasons[]` 回填（`02` §3）。
+    final effectiveSeasons = tmdbSeasons.isNotEmpty
+        ? tmdbSeasons
+        : (_seasonEpisodeCounts.keys.toList()..sort());
+
+    // 季度解析（含落盘）
+    final line = _activeLine;
+    if (line == null) return;
+    final previousSeason = _selectedSeason;
+    // 换线路时携带的季度意图优先于调用方默认值（见 selectLine 注释）。
+    final preferred = takePreferredSeason();
+    final seasonScope = line.seasonSourceScope ?? _seasonSourceScope;
+    final outcome = _seasonService.resolve(
+      TmdbSeasonResolveRequest(
+        siteKey: seasonScope?.siteKey ?? _siteKey,
+        vodId: seasonScope?.vodId ?? _vodId,
+        sourceTitle: seasonScope?.sourceTitle ?? _sourceTitle,
+        line: line,
+        tmdbId: currentItem.tmdbId,
+        tmdbSeasons: effectiveSeasons,
+        seasonCounts: _seasonEpisodeCounts,
+        requestSeason: preferred >= 0 ? preferred : requestSeason,
+        allowHeuristicGuessing: allowHeuristicGuessing,
+      ),
+      configId: _configId,
+    );
+    if (!_valid(generation)) return;
+    _resolution = outcome.resolution;
+    _availableSeasons = outcome.availableSeasons;
+    // 采纳**解析器确证的季度**（`02` §3.2）。
+    final scope = outcome.resolution.scope;
+    if (scope is KnownSeason) {
+      _selectedSeason = scope.seasonNumber;
+    } else if (_availableSeasons.isNotEmpty) {
+      if (_selectedSeason < 0 || !_availableSeasons.contains(_selectedSeason)) {
+        _selectedSeason = _defaultSeasonOf(_availableSeasons);
+      }
+    } else if (requestSeason < 0) {
+      _selectedSeason = -1;
+    }
+    // 换线路后的自愈：解析出的季度若在该线路上**一集都没有**，
+    // 换成该线路上真有集的那一季（否则剧集区空白，见 reconcileSeasonWithLine）。
+    reconcileSeasonWithLine();
+    // 把最终选定的季度记入线路记忆（含首次自动选定的默认季），
+    // 使「切走 → 切回」能回到同一季。
+    _rememberLineSeason(_selectedLineFlag, _selectedSeason);
+    if (_selectedSeason != previousSeason) {
+      _episodes = _sourcePayload == null && _selectedSeason >= 0
+          ? (_episodesBySeason[_selectedSeason] ?? const [])
+          : const [];
+    } else if (_selectedSeason >= 0 && _sourcePayload == null) {
+      final cached = _episodesBySeason[_selectedSeason];
+      if (cached != null) _episodes = cached;
+    }
   }
 
   /// 加载详情 + 季度 + 剧集。
@@ -1279,60 +1404,16 @@ class TmdbState extends ChangeNotifier {
           ..._service.similarFromDetail(detail),
         ];
       }
-      _seasonEpisodeCounts = _seasonCountsFromDetail(detail, seasonCounts);
-      // 季集数以详情响应为权威：调用方未给时从 `seasons[]` 回填（`02` §3）。
-      final effectiveSeasons = tmdbSeasons.isNotEmpty
-          ? tmdbSeasons
-          : (_seasonEpisodeCounts.keys.toList()..sort());
-
-      // 季度解析（含落盘）
-      final line = _activeLine;
-      if (line != null) {
-        // 换线路时携带的季度意图优先于调用方默认值（见 selectLine 注释）。
-        final preferred = takePreferredSeason();
-        final seasonScope = line.seasonSourceScope ?? _seasonSourceScope;
-        final outcome = _seasonService.resolve(
-          TmdbSeasonResolveRequest(
-            siteKey: seasonScope?.siteKey ?? _siteKey,
-            vodId: seasonScope?.vodId ?? _vodId,
-            sourceTitle: seasonScope?.sourceTitle ?? _sourceTitle,
-            line: line,
-            tmdbId: currentItem.tmdbId,
-            tmdbSeasons: effectiveSeasons,
-            seasonCounts: _seasonEpisodeCounts,
-            requestSeason: preferred >= 0 ? preferred : requestSeason,
-            allowHeuristicGuessing: allowHeuristicGuessing,
-          ),
-          configId: _configId,
-        );
-        if (!_valid(generation)) return;
-        _resolution = outcome.resolution;
-        _availableSeasons = outcome.availableSeasons;
-        // 采纳**解析器确证的季度**（`02` §3.2）。
-        //
-        // 为什么必须优先采纳：请求季度（来自换线路的意图/记忆，或调用方）被
-        // 解析器接受后会体现为 `KnownSeason(n)`。早期实现无条件用
-        // `_defaultSeasonOf(availableSeasons)` 覆盖它，于是「记住的第 2 季」
-        // 被改回第 1 季（用户反馈的「切回线路后又会重新转换一次」）。
-        final scope = outcome.resolution.scope;
-        if (scope is KnownSeason) {
-          _selectedSeason = scope.seasonNumber;
-        } else if (_selectedSeason < 0 && _availableSeasons.isNotEmpty) {
-          // 无法确证单季（或调用方未指定）→ 默认选中第一项，使多季作品
-          // 无需手动切换即有内容（`04` §4.1）。
-          //
-          // 但**特别篇（0）不作为默认**：特别篇是附加内容，默认打开「特别篇」
-          // 会让用户以为正片只有几集。`availableSeasons` 由 `02` §4.3 的可播放
-          // 季度解析器确证，因此从其中挑第一个正片季度不是猜测。
-          _selectedSeason = _defaultSeasonOf(_availableSeasons);
-        }
-        // 换线路后的自愈：解析出的季度若在该线路上**一集都没有**，
-        // 换成该线路上真有集的那一季（否则剧集区空白，见 reconcileSeasonWithLine）。
-        reconcileSeasonWithLine();
-        // 把最终选定的季度记入线路记忆（含首次自动选定的默认季），
-        // 使「切走 → 切回」能回到同一季。
-        _rememberLineSeason(_selectedLineFlag, _selectedSeason);
-      }
+      _applyActiveLineSeason(
+        generation: generation,
+        currentItem: currentItem,
+        detail: detail,
+        tmdbSeasons: tmdbSeasons,
+        seasonCounts: seasonCounts,
+        requestSeason: requestSeason,
+        allowHeuristicGuessing: allowHeuristicGuessing,
+      );
+      if (!_valid(generation)) return;
       _phase = TmdbLoadPhase.ready;
     } on TmdbCancelledException {
       if (!_valid(generation)) return;
@@ -1472,7 +1553,7 @@ class TmdbState extends ChangeNotifier {
     final counts = _seasonEpisodeCounts;
     if (counts.isEmpty) return;
 
-    final seasons = counts.keys.toList()..sort();
+    final seasons = tmdbSeasonDisplayOrder(counts.keys);
     // 已聚合且覆盖全部季 → 直接返回：换线路/重进详情不该白打这些请求。
     if (seasons.every(_episodesBySeason.containsKey)) return;
     if (!stopAfterFirstSuccess && _allSeasonsInFlightGeneration == generation) {
