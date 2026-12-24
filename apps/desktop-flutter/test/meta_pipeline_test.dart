@@ -15,10 +15,14 @@ void main() {
       MetaSourceKind.douban,
       MetaSourceKind.bangumi,
       imdb,
+      ...MetaPipeline.multiPlatformRatingSources,
     ]);
     expect(MetaPipeline.defaults.modeOf(MetaField.rating), MetaFieldMode.aggregate);
     for (final field in MetaField.values.where((f) => f != MetaField.rating)) {
       expect(MetaPipeline.defaults.orderOf(field), isNot(contains(imdb)));
+      for (final platform in MetaPipeline.multiPlatformRatingSources) {
+        expect(MetaPipeline.defaults.orderOf(field), isNot(contains(platform)));
+      }
     }
   });
 
@@ -30,6 +34,13 @@ void main() {
     };
     for (final field in MetaField.values) {
       expect(MetaPipeline.supports(MetaSourceKind.imdb, field), field == MetaField.rating);
+      for (final platform in MetaPipeline.multiPlatformRatingSources) {
+        expect(MetaPipeline.supports(platform, field), field == MetaField.rating);
+        expect(platform.isRatingOnly, isTrue);
+        expect(platform.isFallback, isFalse);
+        expect(MetaPersonRef.of(platform, 123), isNull);
+        expect(MetaIdentity.of(platform, TmdbMediaType.movie, 123), isNull);
+      }
       expect(MetaPipeline.supportsSource(field), sourceFields.contains(field));
       expect(MetaPipeline.supports(MetaSourceKind.source, field), sourceFields.contains(field));
       for (final kind in [MetaSourceKind.tmdb, MetaSourceKind.douban, MetaSourceKind.bangumi, MetaSourceKind.wikidata]) {
@@ -85,7 +96,8 @@ void main() {
     expect(old.modeOf(MetaField.rating), MetaFieldMode.priority);
     expect(old.toggleSource(MetaField.rating, MetaSourceKind.imdb).orderOf(MetaField.rating),
       [MetaSourceKind.bangumi, MetaSourceKind.douban, MetaSourceKind.imdb]);
-    expect(MetaPipeline.fromJson({}).orderOf(MetaField.rating).last, MetaSourceKind.imdb);
+    expect(MetaPipeline.fromJson({}).orderOf(MetaField.rating), contains(MetaSourceKind.imdb));
+    expect(MetaPipeline.fromJson({}).orderOf(MetaField.rating).last, MetaSourceKind.mdblist);
   });
 
   test('默认：文本字段逐字段优先，照片与评论并行聚合', () {
@@ -163,7 +175,7 @@ void main() {
           MetaSourceKind.tmdb => ['a.jpg', 'b.jpg'],
           MetaSourceKind.douban => ['b.jpg', 'c.jpg'],
           MetaSourceKind.bangumi => ['d.jpg'],
-          MetaSourceKind.wikidata || MetaSourceKind.source || MetaSourceKind.imdb => <String>[],
+          _ => <String>[],
         };
       },
     );

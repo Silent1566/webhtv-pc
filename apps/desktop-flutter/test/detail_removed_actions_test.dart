@@ -58,6 +58,7 @@ class _Ratings implements DetailRatingService {
   Future<DetailRatingValues> fetch(
     DetailRatingRequest request, {
     required String omdbApiKey,
+    String mdblistApiKey = '',
   }) async {
     calls++;
     return const DetailRatingValues(
@@ -384,7 +385,7 @@ void main() {
     );
     expect(
       find.descendant(of: footer, matching: find.byType(OutlinedButton)),
-      findsNWidgets(5),
+      findsNWidgets(6),
     );
     expect(
       find.descendant(of: footer, matching: find.byIcon(Icons.star)),

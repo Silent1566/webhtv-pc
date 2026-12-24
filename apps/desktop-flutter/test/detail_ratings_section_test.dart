@@ -10,9 +10,11 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/detail_ratings.dart';
+import 'package:webhtv_pc/core/meta_pipeline.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/detail_rating_service.dart';
 import 'package:webhtv_pc/state/detail_ratings_state.dart';
+import 'package:webhtv_pc/ui/common.dart';
 import 'package:webhtv_pc/ui/detail_ratings_section.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
@@ -39,13 +41,16 @@ class _FakeRatingService implements DetailRatingService {
 
   final DetailRatingValues values = _fullValues;
   int calls = 0;
+  String lastMdblistApiKey = '';
 
   @override
   Future<DetailRatingValues> fetch(
     DetailRatingRequest request, {
     required String omdbApiKey,
+    String mdblistApiKey = '',
   }) async {
     calls++;
+    lastMdblistApiKey = mdblistApiKey;
     return values;
   }
 
@@ -66,7 +71,12 @@ class _CountingCancelService implements DetailRatingService {
   Future<DetailRatingValues> fetch(
     DetailRatingRequest request, {
     required String omdbApiKey,
-  }) => _inner.fetch(request, omdbApiKey: omdbApiKey);
+    String mdblistApiKey = '',
+  }) => _inner.fetch(
+    request,
+    omdbApiKey: omdbApiKey,
+    mdblistApiKey: mdblistApiKey,
+  );
 
   @override
   void cancelPending() => _onCancel();
@@ -231,10 +241,170 @@ void main() {
       );
       expect(tooltip.message, contains('2.4M'));
     });
+
+    testWidgets('支持 MDBList 新增多平台评分标签与投票数提示', (tester) async {
+      const values = DetailRatingValues(
+        doubanRating: 9.4,
+        imdb: '9.2',
+        imdbVotes: '2.4M',
+        rottenTomatoes: '89%',
+        rottenTomatoesVotes: '420',
+        rottenTomatoesAudience: '91%',
+        rottenTomatoesAudienceVotes: '50K',
+        metacritic: '82/100',
+        metacriticVotes: '65',
+        trakt: '78%',
+        traktVotes: '12K',
+        letterboxd: '4.1/5',
+        letterboxdVotes: '88K',
+        myAnimeList: '8.8',
+        myAnimeListVotes: '310K',
+        rogerEbert: '3.5/4',
+        mdblist: '8.6',
+      );
+      await tester.pumpWidget(
+        _host(DetailRatingTags(ratings: _built(values), tmdbRating: 8.4)),
+      );
+
+      expect(find.text('爆米花 91%'), findsOneWidget);
+      expect(find.text('Trakt 78%'), findsOneWidget);
+      expect(find.text('Letterboxd 4.1/5'), findsOneWidget);
+      expect(find.text('MAL 8.8'), findsOneWidget);
+      expect(find.text('RogerEbert 3.5/4'), findsOneWidget);
+      expect(find.text('MDBList 8.6'), findsOneWidget);
+
+      final letterboxdTooltip = tester.widget<Tooltip>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('detail-rating-tag-letterboxd')),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      expect(letterboxdTooltip.message, 'Letterboxd 4.1/5 · 88K 人评分');
+
+      final rogerTooltip = tester.widget<Tooltip>(
+        find.ancestor(
+          of: find.byKey(const ValueKey('detail-rating-tag-rogerebert')),
+          matching: find.byType(Tooltip),
+        ),
+      );
+      expect(rogerTooltip.message, 'RogerEbert 3.5/4');
+    });
+
+    testWidgets('拦截超过各平台量程上限与 0/负值/NaN 分值', (tester) async {
+      const values = DetailRatingValues(
+        imdb: '11.2',
+        rottenTomatoes: '101%',
+        rottenTomatoesAudience: '0%',
+        metacritic: '105/100',
+        trakt: '-10%',
+        letterboxd: '5.5/5',
+        myAnimeList: 'NaN',
+        rogerEbert: '4.5/4',
+        mdblist: '10.5',
+      );
+      await tester.pumpWidget(
+        _host(DetailRatingTags(ratings: _built(values))),
+      );
+
+      expect(find.byKey(const ValueKey('detail-rating-tags')), findsNothing);
+      expect(find.byType(TagChip), findsNothing);
+    });
+
+    testWidgets('按自定义 sourceOrder 排序并过滤未选来源，支持隐藏 TMDB', (tester) async {
+      const values = DetailRatingValues(
+        doubanRating: 9.4,
+        imdb: '9.2',
+        letterboxd: '4.1/5',
+        mdblist: '8.6',
+      );
+      await tester.pumpWidget(
+        _host(
+          DetailRatingTags(
+            ratings: _built(values),
+            tmdbRating: 8.4,
+            sourceOrder: const [
+              RatingSource.mdblist,
+              RatingSource.letterboxd,
+              RatingSource.tmdb,
+              RatingSource.imdb,
+            ],
+          ),
+        ),
+      );
+
+      final labels = tester
+          .widgetList<TagChip>(find.byType(TagChip))
+          .map((chip) => chip.label)
+          .toList();
+      expect(labels, ['MDBList 8.6', 'Letterboxd 4.1/5', 'TMDB 8.4', 'IMDb 9.2']);
+      expect(find.text('豆瓣 9.4'), findsNothing);
+
+      // showTmdbRating=false 时隐藏 TMDB 分。
+      await tester.pumpWidget(
+        _host(
+          DetailRatingTags(
+            ratings: _built(values),
+            tmdbRating: 8.4,
+            showTmdbRating: false,
+            sourceOrder: const [
+              RatingSource.tmdb,
+              RatingSource.letterboxd,
+              RatingSource.imdb,
+            ],
+          ),
+        ),
+      );
+      expect(
+        tester.widgetList<TagChip>(find.byType(TagChip)).map((c) => c.label).toList(),
+        ['Letterboxd 4.1/5', 'IMDb 9.2'],
+      );
+
+      // sourceOrder 为空列表时不渲染任何评分标签。
+      await tester.pumpWidget(
+        _host(
+          DetailRatingTags(
+            ratings: _built(values),
+            tmdbRating: 8.4,
+            sourceOrder: const [],
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('detail-rating-tags')), findsNothing);
+    });
+
+    testWidgets('MetaFieldMode.priority 仅展示顺序中首个有效评分', (tester) async {
+      const values = DetailRatingValues(
+        imdb: '9.2',
+        letterboxd: '5.5/5',
+        mdblist: '8.6',
+      );
+      await tester.pumpWidget(
+        _host(
+          DetailRatingTags(
+            ratings: _built(values),
+            tmdbRating: 8.4,
+            mode: MetaFieldMode.priority,
+            sourceOrder: const [
+              RatingSource.letterboxd,
+              RatingSource.mdblist,
+              RatingSource.tmdb,
+              RatingSource.imdb,
+            ],
+          ),
+        ),
+      );
+
+      // Letterboxd 分值超量程被跳过，仅展示顺序中的下一个有效来源 MDBList。
+      final labels = tester
+          .widgetList<TagChip>(find.byType(TagChip))
+          .map((chip) => chip.label)
+          .toList();
+      expect(labels, ['MDBList 8.6']);
+    });
   });
 
   group('页尾外部链接', () {
-    testWidgets('五个站点都是描边按钮，只显示站名', (tester) async {
+    testWidgets('六个静态站点都是描边按钮，只显示站名（含 MDBList）', (tester) async {
       await tester.pumpWidget(
         _host(DetailRatingsSection(request: _request, ratings: _built())),
       );
@@ -249,6 +419,7 @@ void main() {
         'detail-ratings-imdb',
         'detail-ratings-rotten',
         'detail-ratings-metacritic',
+        'detail-ratings-mdblist',
       ];
       for (final key in keys) {
         final button = find.byKey(ValueKey(key));
@@ -331,6 +502,101 @@ void main() {
       );
       expect(find.byKey(const ValueKey('detail-ratings-tmdb')), findsNothing);
       expect(find.byKey(const ValueKey('detail-ratings-imdb')), findsNothing);
+      expect(find.byKey(const ValueKey('detail-ratings-mdblist')), findsNothing);
+    });
+
+    testWidgets('扩展外链按钮可打开 MDBList/Trakt/Letterboxd/MAL/RogerEbert 及升级直达链', (
+      tester,
+    ) async {
+      const values = DetailRatingValues(
+        rottenTomatoes: '89%',
+        rottenTomatoesUrl: 'https://www.rottentomatoes.com/tv/game_of_thrones',
+        metacritic: '82/100',
+        metacriticUrl: 'https://www.metacritic.com/tv/game-of-thrones',
+        trakt: '81%',
+        traktUrl: 'https://trakt.tv/shows/game-of-thrones',
+        letterboxd: '4.1/5',
+        letterboxdUrl: 'https://letterboxd.com/film/example',
+        myAnimeList: '8.8',
+        myAnimeListUrl: 'https://myanimelist.net/anime/5114',
+        rogerEbert: '3.5/4',
+        rogerEbertUrl: 'https://www.rogerebert.com/reviews/example',
+        mdblist: '8.6',
+        mdblistUrl: 'https://mdblist.com/show/game-of-thrones',
+      );
+      final opened = <String>[];
+      await tester.pumpWidget(
+        _host(
+          DetailRatingsSection(
+            request: _request,
+            ratings: _built(values),
+            onOpen: (url) async {
+              opened.add(url);
+              return true;
+            },
+          ),
+        ),
+      );
+
+      final expectations = <String, String>{
+        'detail-ratings-rotten': 'https://www.rottentomatoes.com/tv/game_of_thrones',
+        'detail-ratings-metacritic': 'https://www.metacritic.com/tv/game-of-thrones',
+        'detail-ratings-trakt': 'https://trakt.tv/shows/game-of-thrones',
+        'detail-ratings-letterboxd': 'https://letterboxd.com/film/example',
+        'detail-ratings-mal': 'https://myanimelist.net/anime/5114',
+        'detail-ratings-rogerebert': 'https://www.rogerebert.com/reviews/example',
+        'detail-ratings-mdblist': 'https://mdblist.com/show/game-of-thrones',
+      };
+      for (final entry in expectations.entries) {
+        await tester.tap(find.byKey(ValueKey(entry.key)));
+        await tester.pump();
+        expect(opened.last, entry.value, reason: entry.key);
+      }
+    });
+
+    testWidgets('外链优先按 sourceOrder 排序，未在顺序中的可打开站点顺延保留', (tester) async {
+      const values = DetailRatingValues(
+        traktUrl: 'https://trakt.tv/shows/game-of-thrones',
+        letterboxdUrl: 'https://letterboxd.com/film/example',
+      );
+      await tester.pumpWidget(
+        _host(
+          DetailRatingsSection(
+            request: _request,
+            ratings: _built(values),
+            sourceOrder: const [
+              RatingSource.mdblist,
+              RatingSource.letterboxd,
+              RatingSource.imdb,
+            ],
+          ),
+        ),
+      );
+
+      final buttonKeys = tester
+          .widgetList<Widget>(
+            find.descendant(
+              of: find.byType(DetailRatingsSection),
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w.key is ValueKey<String> &&
+                    (w.key! as ValueKey<String>).value.startsWith('detail-ratings-') &&
+                    (w.key! as ValueKey<String>).value != 'detail-ratings-section',
+              ),
+            ),
+          )
+          .map((w) => (w.key! as ValueKey<String>).value)
+          .toList();
+      expect(buttonKeys, [
+        'detail-ratings-mdblist',
+        'detail-ratings-letterboxd',
+        'detail-ratings-imdb',
+        'detail-ratings-tmdb',
+        'detail-ratings-douban',
+        'detail-ratings-rotten',
+        'detail-ratings-metacritic',
+        'detail-ratings-trakt',
+      ]);
     });
   });
 
@@ -476,7 +742,7 @@ void main() {
         doubanTitle: '',
         westernQuery: '',
       );
-      expect(links, hasLength(5));
+      expect(links, hasLength(RatingSource.values.length));
       expect(links.every((entry) => !entry.canOpen), isTrue);
       expect(DetailRatings(entries: links).isEmpty, isTrue);
     });

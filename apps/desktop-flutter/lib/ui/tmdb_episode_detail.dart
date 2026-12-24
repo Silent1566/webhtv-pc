@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, Clipboard, ClipboardData;
 
+import '../core/detail_ratings.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
 import '../core/tmdb_detail_model.dart';
@@ -13,6 +14,7 @@ import '../core/tmdb_media.dart';
 import '../core/tmdb_config.dart';
 import '../core/tmdb_source_payload.dart';
 import 'tmdb_widgets.dart' show TmdbVideoTile;
+import '../services/detail_rating_service.dart';
 import '../services/tmdb_service.dart';
 import '../services/external_meta_service.dart';
 import '../state/detail_recommendation_state.dart';
@@ -29,6 +31,11 @@ Future<void> showTmdbEpisodeDetails(
   String sourceName = '',
   TmdbService? service,
   ExternalMetaService? externalMeta,
+  DetailRatingService? ratingService,
+  String omdbApiKey = '',
+  String mdblistApiKey = '',
+  List<RatingSource>? ratingSourceOrder,
+  MetaFieldMode ratingMode = MetaFieldMode.aggregate,
   TmdbItem? item,
   TmdbSourcePayload? sourcePayload,
   TmdbSourcePlan? sourcePlan,
@@ -48,6 +55,11 @@ Future<void> showTmdbEpisodeDetails(
       sourceName: sourceName,
       service: service,
       externalMeta: externalMeta,
+      ratingService: ratingService,
+      omdbApiKey: omdbApiKey,
+      mdblistApiKey: mdblistApiKey,
+      ratingSourceOrder: ratingSourceOrder,
+      ratingMode: ratingMode,
       item: item,
       sourcePayload: sourcePayload,
       sourcePlan: sourcePlan,
@@ -70,6 +82,11 @@ class _EpisodeDetailsPage extends StatefulWidget {
     required this.sourceName,
     required this.service,
     required this.externalMeta,
+    required this.ratingService,
+    required this.omdbApiKey,
+    required this.mdblistApiKey,
+    required this.ratingSourceOrder,
+    required this.ratingMode,
     required this.item,
     required this.sourcePayload,
     required this.sourcePlan,
@@ -88,6 +105,11 @@ class _EpisodeDetailsPage extends StatefulWidget {
   final String sourceName;
   final TmdbService? service;
   final ExternalMetaService? externalMeta;
+  final DetailRatingService? ratingService;
+  final String omdbApiKey;
+  final String mdblistApiKey;
+  final List<RatingSource>? ratingSourceOrder;
+  final MetaFieldMode ratingMode;
   final TmdbItem? item;
   final TmdbSourcePayload? sourcePayload;
   final TmdbSourcePlan? sourcePlan;
@@ -494,6 +516,11 @@ class _EpisodeDetailsPageState extends State<_EpisodeDetailsPage> {
                     externalMeta: widget.externalMeta,
                     identity: identity,
                     initialItem: item,
+                    ratingService: widget.ratingService,
+                    omdbApiKey: widget.omdbApiKey,
+                    mdblistApiKey: widget.mdblistApiKey,
+                    ratingSourceOrder: widget.ratingSourceOrder,
+                    ratingMode: widget.ratingMode,
                     recommendationDependencies:
                         widget.recommendationDependencies,
                     onSearchTitle: widget.onSearchTitle,

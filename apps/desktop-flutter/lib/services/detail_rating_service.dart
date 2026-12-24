@@ -1,18 +1,18 @@
-/// 详情页「外部评分」查询：豆瓣 + OMDb + IMDb 直连合流（见 `core/detail_ratings.dart`）。
+/// 详情页「外部评分」查询：豆瓣 + MDBList + OMDb + IMDb 直连合流（见 `core/detail_ratings.dart`）。
 ///
 /// 边界：
 /// - **不抛异常**：评分是详情页的增强信息，任何失败都退化成空值，详情页不能
 ///   因为评分请求失败而变成错误页。
-/// - 两半**并行**：豆瓣与 OMDb 互不依赖，串行只是把等待叠加；每个分支自己兜住
-///   异常，一半失败不影响另一半。
-/// - 没有 OMDb Key 或没有 imdbId 时**一次都不请求** OMDb（没有 Key 是 PC 端常态，
-///   空 key 打请求只会拿 401，见 `omdb_service.dart`）。
-/// - 没有 Key（PC 端常态）时改用 IMDb 直连取分；有 Key 但 OMDb 没给出 IMDb 分时
-///   同样调用一次直连服务（GraphQL + 可选 HTML 兜底），非法 `imdbId` 不发请求。
-/// - IMDb 直连受 `imdbEnabled` 回调控制（默认开）：关掉时既不发直连请求，也不
-///   返回 IMDb 分/人数（连 OMDb 给的那份也不返回），豆瓣、烂番茄、MC 不受影响。
-/// - 内存缓存按「作品 + 是否带 OMDb Key + IMDb 开关」分键：同一详情页重建多次不
-///   重复请求，用户刚填上 Key 或重新打开 IMDb 时又能立刻补上对应那一半。
+/// - **并行与补缺**：豆瓣与外部评分管线并行发起；有 MDBList Key 且启用了任意
+///   MDBList 覆盖平台时优先走 MDBList，仅当已启用的 OMDb 三家（IMDb / 烂番茄 /
+///   Metacritic）仍有缺失时才调一次 OMDb 补缺（MDBList 优先，OMDb 只补缺）；
+///   未走 MDBList 时直接并行调 OMDb（保持原有零延迟）；前序未拿到 IMDb 分且
+///   IMDb 启用时再补一次免 Key IMDb 直连。
+/// - **逐平台开关**：受 `enabledRatingSources`（与兼容的 `imdbEnabled`）共同控制，
+///   已关闭平台既不额外触发对应查询，也会通过 `filterByEnabled` 清零分值与票数。
+/// - **缓存隔离**：内存缓存键包含作品身份、OMDb/MDBList Key（仅驻内存，不记日志）
+///   与启用的平台集合稳定排序键，改 Key 或切开关互不污染；空结果与请求期间
+///   开关变更均不写入缓存。
 library;
 
 import 'dart:io';
@@ -23,6 +23,7 @@ import '../core/detail_ratings.dart';
 import 'douban_recommendation_service.dart';
 import 'imdb_rating_service.dart';
 import 'log_service.dart';
+import 'mdblist_service.dart';
 import 'omdb_service.dart';
 
 /// 豆瓣评分查询的函数式接口（测试注入假实现，避免真实网络与磁盘）。
@@ -32,25 +33,30 @@ typedef DoubanRatings = Future<double> Function({
   required int year,
 });
 
-/// 一次外部评分查询；IMDb 优先取 OMDb，无 Key 或缺分时走免 Key 直连。
+/// 一次外部评分查询；按启用平台合流豆瓣、MDBList、OMDb 与免 Key IMDb 直连。
 class DetailRatingService {
   DetailRatingService({
     OmdbService? omdb,
+    MdblistService? mdblist,
     ImdbRatingService? imdb,
     DoubanRatings? douban,
     bool Function()? imdbEnabled,
+    Set<RatingSource> Function()? enabledRatingSources,
     this.cacheTtl = const Duration(days: 7),
     LogService? log,
-  }) : // 具名参数 `omdb` / `douban` / `log` 不能作为初始化形参绑定到私有字段。
+  }) : // 具名参数不能作为初始化形参绑定到私有字段。
        // ignore: prefer_initializing_formals
        _omdb = omdb,
+       // ignore: prefer_initializing_formals
+       _mdblist = mdblist,
        // ignore: prefer_initializing_formals
        _imdb = imdb,
        // ignore: prefer_initializing_formals
        _douban = douban,
-       // 具名参数 `imdbEnabled` 不能作为初始化形参绑定到私有字段。
        // ignore: prefer_initializing_formals
        _imdbEnabled = imdbEnabled,
+       // ignore: prefer_initializing_formals
+       _enabledRatingSources = enabledRatingSources,
        _onClose = null,
        // 注入模式下的豆瓣实现由调用方拥有，本服务无权取消它的间隔。
        _doubanOwner = null,
@@ -59,42 +65,60 @@ class DetailRatingService {
 
   DetailRatingService._owned({
     required OmdbService omdb,
+    required MdblistService mdblist,
+    required bool closeMdblist,
     required ImdbRatingService imdb,
     required bool closeImdb,
     required DoubanRecommendationService douban,
     bool Function()? imdbEnabled,
+    Set<RatingSource> Function()? enabledRatingSources,
     LogService? log,
   }) : cacheTtl = const Duration(days: 7),
        // ignore: prefer_initializing_formals
        _omdb = omdb,
        // ignore: prefer_initializing_formals
+       _mdblist = mdblist,
+       // ignore: prefer_initializing_formals
        _imdb = imdb,
        // 复用豆瓣服务自己的队列/缓存/冷却，因此直接绑它的 lookupRating。
        _douban = douban.lookupRating,
        _doubanOwner = douban,
-       // 具名参数 `imdbEnabled` 不能作为初始化形参绑定到私有字段。
        // ignore: prefer_initializing_formals
        _imdbEnabled = imdbEnabled,
-       _onClose = _closeServices(omdb, douban, imdb, closeImdb: closeImdb),
+       // ignore: prefer_initializing_formals
+       _enabledRatingSources = enabledRatingSources,
+       _onClose = _closeServices(
+         omdb,
+         mdblist,
+         douban,
+         imdb,
+         closeMdblist: closeMdblist,
+         closeImdb: closeImdb,
+       ),
        // ignore: prefer_initializing_formals
        _log = log;
 
-  /// 供 app_state 用的便捷构造：自建 OMDb、IMDb 与豆瓣查询（`close()` 一并释放）。
+  /// 供 app_state 用的便捷构造：自建 OMDb、MDBList、IMDb 与豆瓣查询（`close()` 一并释放）。
   ///
   /// 注入的 [client] 只被借用：子服务均不拥有它，`close()` 不会关掉调用方
-  /// 的客户端。
+  /// 的客户端；外部传入的 [mdblist] 与 [imdb] 同样只借用不关闭。
   factory DetailRatingService.fromServices({
     http.Client? client,
     Directory? cacheDirectory,
     LogService? log,
+    MdblistService? mdblist,
     ImdbRatingService? imdb,
     bool Function()? imdbEnabled,
+    Set<RatingSource> Function()? enabledRatingSources,
   }) {
     return DetailRatingService._owned(
       omdb: OmdbService(client: client, log: log),
+      mdblist: mdblist ?? MdblistService(client: client, log: log),
+      closeMdblist: mdblist == null,
       imdb: imdb ?? ImdbRatingService(client: client, log: log),
       closeImdb: imdb == null,
       imdbEnabled: imdbEnabled,
+      enabledRatingSources: enabledRatingSources,
       douban: DoubanRecommendationService(
         client: client,
         cacheDirectory: cacheDirectory == null
@@ -114,19 +138,38 @@ class DetailRatingService {
   /// 缓存条数上限：详情页走过的作品数远小于这个量级。
   static const int maxCacheEntries = 64;
 
-  final OmdbService? _omdb;
+  static final RegExp _imdbIdPattern = RegExp(r'^tt\d+$');
 
-  /// IMDb 直连：没有 OMDb Key（或 OMDb 没给出 IMDb 分）时唯一的 IMDb 分来源。
+  final OmdbService? _omdb;
+  final MdblistService? _mdblist;
+
+  /// IMDb 直连：前序（MDBList / OMDb）未给出 IMDb 分时的免 Key 补缺来源。
   /// 可能是自建实例，也可能是 [fromServices] 借用的共享实例。
   final ImdbRatingService? _imdb;
 
-  /// 直连开关（未注入时按 true 处理）；每次 [fetch] 都重新读取。
+  /// 兼容的 IMDb 开关（未注入时按 true 处理）；每次 [fetch] 都重新读取。
   final bool Function()? _imdbEnabled;
+
+  /// 逐平台启用开关集合；每次 [fetch] 都重新读取。
+  final Set<RatingSource> Function()? _enabledRatingSources;
 
   /// 实际使用的 IMDb 直连实例（借用或自建），供接线与测试观察。
   ImdbRatingService? get imdb => _imdb;
 
-  bool get _imdbOn => _imdbEnabled?.call() ?? true;
+  /// 实际使用的 MDBList 实例（借用或自建），供接线与测试观察。
+  MdblistService? get mdblist => _mdblist;
+
+  Set<RatingSource> get _enabledSources {
+    final custom = _enabledRatingSources?.call();
+    final sources = custom != null
+        ? Set<RatingSource>.of(custom)
+        : RatingSource.values.toSet();
+    if (_imdbEnabled != null && !_imdbEnabled.call()) {
+      sources.remove(RatingSource.imdb);
+    }
+    return sources;
+  }
+
   final DoubanRatings? _douban;
   final LogService? _log;
 
@@ -144,44 +187,75 @@ class DetailRatingService {
   Future<DetailRatingValues> fetch(
     DetailRatingRequest request, {
     required String omdbApiKey,
+    String mdblistApiKey = '',
   }) async {
-    if (request.isEmpty) return DetailRatingValues.empty;
-    final apiKey = omdbApiKey.trim();
+    if (_closed || (request.isEmpty && request.tmdbId <= 0)) {
+      return DetailRatingValues.empty;
+    }
+    final enabledAtStart = _enabledSources;
+    if (enabledAtStart.isEmpty) return DetailRatingValues.empty;
+
+    final omdbKey = omdbApiKey.trim();
+    final mdblistKey = mdblistApiKey.trim();
     final imdbId = request.imdbId.trim();
-    final imdbOn = _imdbOn;
-    final imdb = imdbOn ? _imdb : null;
-    // 直连能力（含启停状态）进缓存键：关掉再打开不能读到旧的 IMDb 分。
-    final direct = imdb != null && imdbId.isNotEmpty;
+    final validImdbId = _imdbIdPattern.hasMatch(imdbId);
+    final imdbOn = enabledAtStart.contains(RatingSource.imdb);
+    final direct = imdbOn && _imdb != null && validImdbId;
     final key =
-        '${request.cacheKey}|${apiKey.isEmpty ? 'douban' : 'omdb'}'
-        '|imdb-${imdbOn ? 'on' : 'off'}|direct-$direct';
+        '${request.cacheKey}|omdb(${omdbKey.length}):$omdbKey'
+        '|mdblist(${mdblistKey.length}):$mdblistKey'
+        '|sources:${_sourcesCacheKey(enabledAtStart)}|direct-$direct';
     final cached = _read(key);
     if (cached != null) return cached;
 
-    final useOmdb = apiKey.isNotEmpty && imdbId.isNotEmpty && _omdb != null;
-    // 「豆瓣」与「OMDb 或 IMDb 直连」互不依赖，一起发；每个分支自己兜住异常。
+    final useDouban =
+        enabledAtStart.contains(RatingSource.douban) &&
+        _douban != null &&
+        request.title.trim().isNotEmpty;
+    final enabledMdblist = enabledAtStart.intersection(
+      RatingSource.mdblistSupplied,
+    );
+    final enabledOmdb = enabledAtStart.intersection(
+      RatingSource.omdbSupplied,
+    );
+    final useMdblist =
+        mdblistKey.isNotEmpty &&
+        _mdblist != null &&
+        enabledMdblist.isNotEmpty &&
+        (request.tmdbId > 0 || validImdbId);
+    final canUseOmdb =
+        omdbKey.isNotEmpty &&
+        _omdb != null &&
+        validImdbId &&
+        enabledOmdb.isNotEmpty;
+
+    // 「豆瓣」与「MDBList / OMDb / IMDb 直连管线」互不依赖，并行发起；
+    // 每个分支自己兜住异常，一半失败不影响另一半。
     final halves = <Future<DetailRatingValues>>[
-      _doubanHalf(request),
-      if (useOmdb)
-        _omdbHalf(imdbId, apiKey)
-      else if (direct)
-        _imdbHalf(imdbId, imdb),
+      if (useDouban) _doubanHalf(request),
+      if (useMdblist || canUseOmdb || direct)
+        _externalPipeline(
+          request: request,
+          imdbId: imdbId,
+          omdbKey: omdbKey,
+          mdblistKey: mdblistKey,
+          useMdblist: useMdblist,
+          canUseOmdb: canUseOmdb,
+          canUseImdbDirect: direct,
+          enabledOmdb: enabledOmdb,
+        ),
     ];
     var values = DetailRatingValues.empty;
     for (final half in await Future.wait(halves)) {
       values = values.merge(half);
     }
-    // OMDb 200 却没给 IMDb 分（`N/A`、`Response=false`、请求失败）时再补一枪直连：
-    // 填了 Key 不该比没填时少一个分。
-    if (useOmdb && direct && _imdbOn && values.imdb.isEmpty) {
-      values = values.merge(await _imdbHalf(imdbId, imdb));
-    }
-    // 关掉 IMDb 时，OMDb 给出的 IMDb 分与人数也一并滤掉：开关要能真正收回
-    // 这类数据，而不只是少发一次请求。
-    final imdbStillOn = _imdbOn;
-    if (!imdbOn || !imdbStillOn) values = _withoutImdb(values);
+
+    final enabledAtEnd = _enabledSources;
+    final effectiveEnabled = enabledAtStart.intersection(enabledAtEnd);
+    values = values.filterByEnabled(effectiveEnabled);
+
     // 开关在请求期间变化时不把过滤后的结果写进原先的启用缓存。
-    if (_closed || imdbStillOn != imdbOn) return values;
+    if (_closed || !_sameSources(enabledAtStart, enabledAtEnd)) return values;
     // 空的也进缓存等于把一次网络抽风钉死 [cacheTtl]（对齐豆瓣服务「不缓存 0」）。
     if (!values.isEmpty) _write(key, values);
     return values;
@@ -199,6 +273,45 @@ class DetailRatingService {
     _onClose?.call();
   }
 
+  Future<DetailRatingValues> _externalPipeline({
+    required DetailRatingRequest request,
+    required String imdbId,
+    required String omdbKey,
+    required String mdblistKey,
+    required bool useMdblist,
+    required bool canUseOmdb,
+    required bool canUseImdbDirect,
+    required Set<RatingSource> enabledOmdb,
+  }) async {
+    var values = DetailRatingValues.empty;
+    if (useMdblist) {
+      values = await _mdblistHalf(
+        request: request,
+        imdbId: imdbId,
+        apiKey: mdblistKey,
+      );
+      if (_closed) return DetailRatingValues.empty;
+      if (canUseOmdb) {
+        final liveEnabledOmdb = _enabledSources.intersection(enabledOmdb);
+        if (_needsOmdbFallback(values, liveEnabledOmdb)) {
+          // MDBList 优先，OMDb 只补缺。
+          values = values.merge(await _omdbHalf(imdbId, omdbKey));
+        }
+      }
+    } else if (canUseOmdb) {
+      values = await _omdbHalf(imdbId, omdbKey);
+    }
+    if (_closed) return DetailRatingValues.empty;
+    final imdb = _imdb;
+    if (canUseImdbDirect &&
+        imdb != null &&
+        _enabledSources.contains(RatingSource.imdb) &&
+        values.imdb.isEmpty) {
+      values = values.merge(await _imdbHalf(imdbId, imdb));
+    }
+    return values;
+  }
+
   Future<DetailRatingValues> _doubanHalf(DetailRatingRequest request) async {
     final douban = _douban;
     final title = request.title.trim();
@@ -213,6 +326,28 @@ class DetailRatingService {
       return DetailRatingValues(doubanRating: rating);
     } catch (error) {
       _warn('豆瓣评分查询失败：$error');
+      return DetailRatingValues.empty;
+    }
+  }
+
+  Future<DetailRatingValues> _mdblistHalf({
+    required DetailRatingRequest request,
+    required String imdbId,
+    required String apiKey,
+  }) async {
+    final mdblist = _mdblist;
+    if (mdblist == null) return DetailRatingValues.empty;
+    try {
+      final values = await mdblist.fetch(
+        apiKey: apiKey,
+        tmdbId: request.tmdbId,
+        imdbId: imdbId,
+        mediaType: request.mediaType,
+      );
+      if (_closed) return DetailRatingValues.empty;
+      return values;
+    } catch (error) {
+      _warn('MDBList 评分查询失败：${error.runtimeType}');
       return DetailRatingValues.empty;
     }
   }
@@ -245,12 +380,31 @@ class DetailRatingService {
     }
   }
 
-  DetailRatingValues _withoutImdb(DetailRatingValues values) =>
-      DetailRatingValues(
-        doubanRating: values.doubanRating,
-        rottenTomatoes: values.rottenTomatoes,
-        metacritic: values.metacritic,
-      );
+  static bool _needsOmdbFallback(
+    DetailRatingValues values,
+    Set<RatingSource> enabledOmdb,
+  ) {
+    if (enabledOmdb.contains(RatingSource.imdb) && values.imdb.isEmpty) {
+      return true;
+    }
+    if (enabledOmdb.contains(RatingSource.rottenTomatoes) &&
+        values.rottenTomatoes.isEmpty) {
+      return true;
+    }
+    if (enabledOmdb.contains(RatingSource.metacritic) &&
+        values.metacritic.isEmpty) {
+      return true;
+    }
+    return false;
+  }
+
+  static String _sourcesCacheKey(Set<RatingSource> sources) {
+    final sorted = sources.toList()..sort((a, b) => a.index.compareTo(b.index));
+    return sorted.map((source) => source.key).join(',');
+  }
+
+  static bool _sameSources(Set<RatingSource> a, Set<RatingSource> b) =>
+      a.length == b.length && a.containsAll(b);
 
   void _warn(String message) => _log?.warning(message, scope: 'tmdb');
 
@@ -274,12 +428,15 @@ class DetailRatingService {
 
 void Function() _closeServices(
   OmdbService omdb,
+  MdblistService mdblist,
   DoubanRecommendationService douban,
   ImdbRatingService imdb, {
+  required bool closeMdblist,
   required bool closeImdb,
 }) => () {
   omdb.close();
   // 借用的共享实例归调用方所有，详情页关掉时不替别人释放。
+  if (closeMdblist) mdblist.close();
   if (closeImdb) imdb.close();
   douban.close();
 };

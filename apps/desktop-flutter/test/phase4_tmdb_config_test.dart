@@ -184,6 +184,22 @@ void main() {
       }
     });
 
+    test('mdblistApiKey 的别名、序列化、脱敏与订阅隔离', () {
+      for (final key in ['mdblistApiKey', 'mdblistKey']) {
+        final config = TmdbConfig.fromMap({key: 'mdblist-secret-9876'});
+        expect(config.mdblistApiKey, 'mdblist-secret-9876', reason: key);
+        expect(config.redactedMdblistApiKey, endsWith('9876'));
+        expect(config.toJson(includeCredentials: true)['mdblistApiKey'], 'mdblist-secret-9876');
+        expect(config.toJson(includeCredentials: false).containsKey('mdblistApiKey'), isFalse);
+      }
+      final sub = const TmdbConfig(mdblistApiKey: 'user-mdb').withSubscriptionApiKey('sub-key');
+      expect(sub.mdblistApiKey, 'user-mdb');
+      expect(sub.userSettings.mdblistApiKey, 'user-mdb');
+      final polluted = sub.copyWith(mdblistApiKey: 'sub-key');
+      expect(polluted.toJson()['mdblistApiKey'], '');
+      expect(polluted.userSettings.mdblistApiKey, '');
+    });
+
     test('enabledSites 的四种别名', () {
       for (final key in ['enabledSites', 'siteKeys', 'sites', 'matchSites']) {
         final config = TmdbConfig.fromMap({key: ['csp_']});

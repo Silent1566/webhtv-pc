@@ -583,6 +583,7 @@ class UiPreferencesStore {
   Future<void> load() async {
     var migrateMetaPipeline = false;
     var migrateImdbRating = false;
+    var migrateMultiPlatformRating = false;
     try {
       final file = File(path);
       if (!await file.exists()) {
@@ -719,6 +720,19 @@ class UiPreferencesStore {
             if (!rating.order.contains(MetaSourceKind.imdb)) {
               _metaPipeline = _metaPipeline!.withRule(
                 rating.copyWith(order: [...rating.order, MetaSourceKind.imdb]),
+              );
+            }
+          }
+          migrateMultiPlatformRating = _shouldMigrateMultiPlatformRating(ui);
+          if (migrateMultiPlatformRating) {
+            final rating = _metaPipeline!.ruleOf(MetaField.rating);
+            final missing = [
+              for (final source in MetaPipeline.multiPlatformRatingSources)
+                if (!rating.order.contains(source)) source,
+            ];
+            if (missing.isNotEmpty) {
+              _metaPipeline = _metaPipeline!.withRule(
+                rating.copyWith(order: [...rating.order, ...missing]),
               );
             }
           }
@@ -866,7 +880,9 @@ class UiPreferencesStore {
         if (spiderDebugLog is bool) _spiderDebugLog = spiderDebugLog;
       }
       _loaded = true;
-      if (migrateMetaPipeline || migrateImdbRating) {
+      if (migrateMetaPipeline ||
+          migrateImdbRating ||
+          migrateMultiPlatformRating) {
         _persistMetaPipelineMigration();
       }
     } catch (error) {
@@ -1472,6 +1488,21 @@ class UiPreferencesStore {
     });
   }
 
+  bool _shouldMigrateMultiPlatformRating(Map ui) {
+    final version = ui['multiPlatformRatingVersion'];
+    if (version is num && version >= 1) return false;
+    final rules = ui['metaPipeline'];
+    if (rules is! Map) return false;
+    final rating = rules[MetaField.rating.key];
+    if (rating is! Map) return false;
+    final order = rating['order'];
+    if (order is! List) return false;
+    return order.any((value) {
+      final source = MetaSourceKind.parse(value);
+      return source != null && MetaPipeline.supports(source, MetaField.rating);
+    });
+  }
+
   /// Startup migration patches only its owned metadata keys, leaving future
   /// settings and rule extensions intact. A failed write retries next load.
   bool _persistMetaPipelineMigration() {
@@ -1486,6 +1517,7 @@ class UiPreferencesStore {
         final version = ui['metaPipelineVersion'];
         final migrateSource = version is! num || version < 1;
         final migrateImdb = _shouldMigrateImdbRating(ui);
+        final migrateMultiPlatform = _shouldMigrateMultiPlatformRating(ui);
         final rawRules = ui['metaPipeline'];
         final rules = rawRules is Map
             ? Map<String, Object?>.from(rawRules)
@@ -1495,7 +1527,9 @@ class UiPreferencesStore {
             ? pipeline.withSourceFallbackAdded()
             : pipeline;
         final sourceChanged = !identical(migrated, pipeline);
-        if (!sourceChanged && !migrateImdb) return false;
+        if (!sourceChanged && !migrateImdb && !migrateMultiPlatform) {
+          return false;
+        }
         if (sourceChanged) {
           for (final field in MetaField.values.where(
             MetaPipeline.supportsSource,
@@ -1520,6 +1554,25 @@ class UiPreferencesStore {
             rules[MetaField.rating.key] = rating;
           }
           ui['imdbRatingVersion'] = 1;
+        }
+        if (migrateMultiPlatform) {
+          final rating = Map<String, Object?>.from(
+            rules[MetaField.rating.key] as Map,
+          );
+          final order = List<Object?>.from(rating['order'] as List);
+          final existing = <MetaSourceKind>{
+            for (final value in order)
+              ?MetaSourceKind.parse(value),
+          };
+          final missing = [
+            for (final source in MetaPipeline.multiPlatformRatingSources)
+              if (!existing.contains(source)) source.key,
+          ];
+          if (missing.isNotEmpty) {
+            rating['order'] = [...order, ...missing];
+            rules[MetaField.rating.key] = rating;
+          }
+          ui['multiPlatformRatingVersion'] = 1;
         }
         ui['metaPipeline'] = rules;
         root['ui'] = ui;
@@ -1573,6 +1626,7 @@ class UiPreferencesStore {
     'externalMetaEnabled',
     'metaPipelineVersion',
     'imdbRatingVersion',
+    'multiPlatformRatingVersion',
     'metaPipeline',
     'metaOverrides',
     'spiderDebugLog',
@@ -1649,6 +1703,7 @@ class UiPreferencesStore {
         if (externalMeta != null) ui['externalMetaEnabled'] = externalMeta;
         ui['metaPipelineVersion'] = 1;
         ui['imdbRatingVersion'] = 1;
+        ui['multiPlatformRatingVersion'] = 1;
         final pipeline = _metaPipeline;
         if (pipeline != null) ui['metaPipeline'] = pipeline.toJson();
         final overrides = _metaOverrides;

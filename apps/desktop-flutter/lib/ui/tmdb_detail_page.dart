@@ -62,6 +62,9 @@ class TmdbDetailPage extends StatefulWidget {
     this.onCopyVideo,
     this.ratingService,
     this.omdbApiKey = '',
+    this.mdblistApiKey = '',
+    this.ratingSourceOrder,
+    this.ratingMode = MetaFieldMode.aggregate,
     this.onOpenItem,
     this.onOpenItemAsync,
     this.initialViewMode = UiEpisodeViewMode.fallback,
@@ -95,9 +98,12 @@ class TmdbDetailPage extends StatefulWidget {
   final Future<bool> Function(String url)? onOpenVideo;
   final Future<void> Function(String url)? onCopyVideo;
 
-  /// 外部评分服务与 OMDb Key（本页不持有 AppState，沿用同一套依赖注入）。
+  /// 外部评分服务、API Key 与展示规则（本页不持有 AppState，沿用同一套依赖注入）。
   final DetailRatingService? ratingService;
   final String omdbApiKey;
+  final String mdblistApiKey;
+  final List<RatingSource>? ratingSourceOrder;
+  final MetaFieldMode ratingMode;
 
   /// 相关推荐 / 人物作品点击（默认在当前页内继续打开 TMDB 详情）。
   final ValueChanged<TmdbItem>? onOpenItem;
@@ -170,13 +176,23 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
 
   /// 评分标签与页尾外链共用这一份查询。
   DetailRatingsController? _ratingsController;
+  String? _ratingsOptionsKey;
+
+  String _currentRatingsOptionsKey() =>
+      '${widget.omdbApiKey.length}:${widget.omdbApiKey}|'
+      '${widget.mdblistApiKey.length}:${widget.mdblistApiKey}|'
+      '${widget.ratingSourceOrder?.map((source) => source.key).join(',') ?? '*'}';
 
   DetailRatings _syncRatings(DetailRatingRequest request) {
     final controller = _ratingsController ??= DetailRatingsController(
       service: widget.ratingService!,
       omdbApiKey: () => widget.omdbApiKey,
+      mdblistApiKey: () => widget.mdblistApiKey,
     )..addListener(_onRatingsChanged);
-    if (controller.requestKey != request.cacheKey) {
+    final optionsKey = _currentRatingsOptionsKey();
+    if (controller.requestKey != request.cacheKey ||
+        _ratingsOptionsKey != optionsKey) {
+      _ratingsOptionsKey = optionsKey;
       controller.begin(request);
       unawaited(controller.load());
     }
@@ -198,6 +214,15 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   @override
   void didUpdateWidget(covariant TmdbDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.ratingService != widget.ratingService) {
+      _ratingsController?.dispose();
+      _ratingsController = null;
+      _ratingsOptionsKey = null;
+    } else if (oldWidget.omdbApiKey != widget.omdbApiKey ||
+        oldWidget.mdblistApiKey != widget.mdblistApiKey ||
+        !listEquals(oldWidget.ratingSourceOrder, widget.ratingSourceOrder)) {
+      _ratingsOptionsKey = null;
+    }
     if (oldWidget.identity != widget.identity ||
         oldWidget.service != widget.service) {
       unawaited(_load());
@@ -582,7 +607,12 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         bottom: ShellNavigationPage.bottomInsetOf(context),
       ),
       child: TmdbDetailView(
-        ratingTags: DetailRatingTags(ratings: ratings, tmdbRating: data.rating),
+        ratingTags: DetailRatingTags(
+          ratings: ratings,
+          tmdbRating: data.rating,
+          sourceOrder: widget.ratingSourceOrder,
+          mode: widget.ratingMode,
+        ),
         // 图片由上面的固定背景负责，视图内部不再画（否则重复解码，
         // 且两层同图不同框比会在交界处错位）。
         paintBackdrop: false,
@@ -627,6 +657,11 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         onEpisodeLongPress: (_, card) => showTmdbEpisodeDetails(
           context,
           card: card,
+          ratingService: widget.ratingService,
+          omdbApiKey: widget.omdbApiKey,
+          mdblistApiKey: widget.mdblistApiKey,
+          ratingSourceOrder: widget.ratingSourceOrder,
+          ratingMode: widget.ratingMode,
           recommendationDependencies: _recommendationsDependencies,
           onSearchTitle: widget.onSearchTitle,
           onSearchSource: widget.onSearchSource,
@@ -653,6 +688,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         ratingLinks: DetailRatingsSection(
           request: ratingRequest,
           ratings: ratings,
+          sourceOrder: widget.ratingSourceOrder,
           onOpen: widget.onOpenVideo,
           onCopy: widget.onCopyVideo,
           keyPrefix: 'tmdb-only-ratings',
@@ -718,6 +754,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
           // 二级页沿用同一份评分服务与 Key：再 new 一个会让同一部作品查两次。
           ratingService: widget.ratingService,
           omdbApiKey: widget.omdbApiKey,
+          mdblistApiKey: widget.mdblistApiKey,
+          ratingSourceOrder: widget.ratingSourceOrder,
+          ratingMode: widget.ratingMode,
           recommendationDependencies: _recommendationsDependencies,
           onSearchTitle: widget.onSearchTitle,
           onSearchSource: widget.onSearchSource,

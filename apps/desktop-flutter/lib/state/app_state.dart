@@ -12,6 +12,7 @@ import '../core/external_meta.dart';
 import '../core/meta_override.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
+import '../core/detail_ratings.dart';
 import '../core/detail_recommendation.dart';
 import '../core/detail_source_merge.dart';
 import '../core/navigation_playback.dart';
@@ -2423,6 +2424,7 @@ class AppState extends ChangeNotifier
         log: log,
         imdb: imdbRatingService,
         imdbEnabled: () => imdbRatingEnabled,
+        enabledRatingSources: () => enabledDetailRatingSources,
       );
 
   DetailRatingService? _detailRatingService;
@@ -2476,6 +2478,15 @@ class AppState extends ChangeNotifier
   bool get imdbRatingEnabled =>
       externalMetaEnabled &&
       metaPipeline.orderOf(MetaField.rating).contains(MetaSourceKind.imdb);
+
+  /// 详情页当前启用的评分平台集合（与外部元数据总开关及评分管线保持一致）。
+  Set<RatingSource> get enabledDetailRatingSources {
+    if (!externalMetaEnabled) return const <RatingSource>{};
+    return {
+      for (final source in metaPipeline.orderOf(MetaField.rating))
+        ?RatingSource.fromMetaSource(source),
+    };
+  }
 
   bool get externalMetaEnabled => _uiPreferences?.externalMetaEnabled ?? true;
 
@@ -5879,7 +5890,9 @@ class AppState extends ChangeNotifier
         'TMDB 设置已更新 enabled=${safeConfig.enabled} ready=${safeConfig.isReady} '
         'lang=${safeConfig.language} '
         'keyConfigured=${safeConfig.apiKey.isNotEmpty} '
-        'tokenConfigured=${safeConfig.accessToken.isNotEmpty}',
+        'tokenConfigured=${safeConfig.accessToken.isNotEmpty} '
+        'omdbKeyConfigured=${safeConfig.omdbApiKey.isNotEmpty} '
+        'mdblistKeyConfigured=${safeConfig.mdblistApiKey.isNotEmpty}',
         scope: 'tmdb',
       );
     } else {
@@ -11030,6 +11043,12 @@ class AppState extends ChangeNotifier
           accessToken: incoming.accessToken.isEmpty
               ? next.accessToken
               : incoming.accessToken,
+          omdbApiKey: incoming.omdbApiKey.isEmpty
+              ? next.omdbApiKey
+              : incoming.omdbApiKey,
+          mdblistApiKey: incoming.mdblistApiKey.isEmpty
+              ? next.mdblistApiKey
+              : incoming.mdblistApiKey,
         );
       }
     }

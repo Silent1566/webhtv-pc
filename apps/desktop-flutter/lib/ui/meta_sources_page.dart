@@ -94,8 +94,14 @@ class _FieldTile extends StatelessWidget {
               Row(
                 children: [
                   Expanded(
-                    child: Text(field.label, style: theme.textTheme.titleSmall),
+                    child: Text(
+                      field.label,
+                      style: theme.textTheme.titleSmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   SegmentedButton<MetaFieldMode>(
                     key: ValueKey('meta-mode-${field.key}'),
                     segments: const [
@@ -116,9 +122,20 @@ class _FieldTile extends StatelessWidget {
                   ),
                 ],
               ),
+              if (field == MetaField.rating) ...[
+                const SizedBox(height: 4),
+                Text(
+                  '无对应 API Key 时不会发请求，未取得分数的平台不会在详情页占位。',
+                  key: const ValueKey('meta-field-hint-rating'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               const SizedBox(height: 4),
               ReorderableListView.builder(
                 key: ValueKey('meta-order-${field.key}'),
+                padding: EdgeInsets.zero,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 buildDefaultDragHandles: false,
@@ -130,12 +147,20 @@ class _FieldTile extends StatelessWidget {
                   return ListTile(
                     key: ValueKey(keyOf(source)),
                     dense: true,
+                    visualDensity: VisualDensity.compact,
                     contentPadding: EdgeInsets.zero,
                     leading: ReorderableDragStartListener(
                       index: index,
-                      child: const Icon(Icons.drag_handle, size: 18),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.drag_handle, size: 18),
+                      ),
                     ),
-                    title: Text(source.label),
+                    title: Text(
+                      source.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     trailing: Checkbox(
                       value: true,
                       onChanged: (_) => state.setMetaPipeline(
@@ -149,9 +174,14 @@ class _FieldTile extends StatelessWidget {
                 ListTile(
                   key: ValueKey(keyOf(source)),
                   dense: true,
+                  visualDensity: VisualDensity.compact,
                   contentPadding: EdgeInsets.zero,
-                  leading: const SizedBox(width: 18),
-                  title: Text(source.label),
+                  leading: const SizedBox(width: 26),
+                  title: Text(
+                    source.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   trailing: Checkbox(
                     value: false,
                     onChanged: (_) => state.setMetaPipeline(

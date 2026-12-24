@@ -130,10 +130,7 @@ class ExternalMetaService {
       MetaSourceKind.douban =>
         await _douban?.searchMeta(q, enrich: enrich) ?? const [],
       MetaSourceKind.bangumi => await _bangumi?.search(q) ?? const [],
-      MetaSourceKind.tmdb ||
-      MetaSourceKind.wikidata ||
-      MetaSourceKind.source ||
-      MetaSourceKind.imdb => const [],
+      _ => const [],
     };
     try {
       final primary = await fetch(query);
@@ -523,6 +520,7 @@ class ExternalMetaService {
       case MetaSourceKind.wikidata:
       case MetaSourceKind.source:
       case MetaSourceKind.imdb:
+      default:
         return null;
     }
   }
@@ -649,6 +647,7 @@ class ExternalMetaService {
         case MetaSourceKind.wikidata:
         case MetaSourceKind.source:
         case MetaSourceKind.imdb:
+        default:
           resolved = null;
       }
     } catch (_) {
