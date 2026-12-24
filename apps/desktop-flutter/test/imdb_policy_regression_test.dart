@@ -7,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:webhtv_pc/core/detail_ratings.dart';
 import 'package:webhtv_pc/services/detail_rating_service.dart';
 import 'package:webhtv_pc/services/imdb_rating_service.dart';
+import 'package:webhtv_pc/services/mdblist_service.dart';
 import 'package:webhtv_pc/services/omdb_service.dart';
 
 const _request = DetailRatingRequest(title: 'Fixture', imdbId: 'tt34852924');
@@ -86,6 +87,74 @@ void main() {
       expect(off.imdbVotes, isEmpty);
       enabled = true;
       expect((await service.fetch(_request, omdbApiKey: '')).imdb, '7.6');
+    },
+  );
+
+  test(
+    'disabling a platform during an in-flight MDBList request filters its late score without polluting cache',
+    () async {
+      var enabled = <RatingSource>{
+        RatingSource.trakt,
+        RatingSource.rottenTomatoes,
+      };
+      var calls = 0;
+      final gate = Completer<http.Response>();
+      final started = Completer<void>();
+      final mdblist = MdblistService(
+        client: MockClient((_) {
+          calls++;
+          if (calls == 1) {
+            started.complete();
+            return gate.future;
+          }
+          return Future.value(
+            http.Response(
+              jsonEncode({
+                'ratings': [
+                  {'source': 'trakt', 'value': 84, 'votes': 42000},
+                  {'source': 'tomatoes', 'value': 91, 'votes': 300},
+                ],
+              }),
+              200,
+            ),
+          );
+        }),
+      );
+      final service = DetailRatingService(
+        mdblist: mdblist,
+        enabledRatingSources: () => enabled,
+      );
+      addTearDown(service.close);
+      addTearDown(mdblist.close);
+
+      final pending = service.fetch(_request, omdbApiKey: '', mdblistApiKey: 'k');
+      await started.future;
+      enabled = {RatingSource.rottenTomatoes};
+      gate.complete(
+        http.Response(
+          jsonEncode({
+            'ratings': [
+              {'source': 'trakt', 'value': 84, 'votes': 42000},
+              {'source': 'tomatoes', 'value': 91, 'votes': 300},
+            ],
+          }),
+          200,
+        ),
+      );
+      final filtered = await pending;
+      expect(filtered.trakt, isEmpty);
+      expect(filtered.traktVotes, isEmpty);
+      expect(filtered.rottenTomatoes, '91%');
+
+      enabled = {RatingSource.trakt, RatingSource.rottenTomatoes};
+      final refetched = await service.fetch(
+        _request,
+        omdbApiKey: '',
+        mdblistApiKey: 'k',
+      );
+      expect(refetched.trakt, '84%');
+      expect(refetched.rottenTomatoes, '91%');
+      expect(calls, 2);
     },
   );
 }

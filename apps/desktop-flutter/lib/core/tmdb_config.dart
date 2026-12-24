@@ -239,6 +239,7 @@ class TmdbConfig {
     this.apiKey = '',
     this.accessToken = '',
     this.omdbApiKey = '',
+    this.mdblistApiKey = '',
     this.language = tmdbDefaultLanguage,
     this.imageBase = tmdbAutoRoute,
     this.backdropBase = tmdbAutoRoute,
@@ -269,6 +270,7 @@ class TmdbConfig {
       'apiKey': apiKey.trim() == marker ? '' : apiKey,
       'accessToken': accessToken.trim() == marker ? '' : accessToken,
       'omdbApiKey': omdbApiKey.trim() == marker ? '' : omdbApiKey,
+      'mdblistApiKey': mdblistApiKey.trim() == marker ? '' : mdblistApiKey,
     });
   }
 
@@ -278,6 +280,7 @@ class TmdbConfig {
     apiKey: key,
     accessToken: '',
     omdbApiKey: omdbApiKey,
+    mdblistApiKey: mdblistApiKey,
     language: language,
     imageBase: imageBase,
     backdropBase: backdropBase,
@@ -292,6 +295,9 @@ class TmdbConfig {
 
   /// 用于详情页 IMDb / 烂番茄 / Metacritic 评分；为空时 PC 端一次都不请求 OMDb。
   final String omdbApiKey;
+
+  /// 用于详情页 MDBList 多平台评分；为空时一次都不请求 MDBList。
+  final String mdblistApiKey;
   final String language;
   final String imageBase;
   final String backdropBase;
@@ -423,6 +429,7 @@ class TmdbConfig {
         'bearerToken',
       ]),
       omdbApiKey: pick(['omdbApiKey', 'omdbKey', 'imdbApiKey']),
+      mdblistApiKey: pick(['mdblistApiKey', 'mdblistKey']),
       language: pick(['language']),
       imageBase: pick(['imageBase', 'image_base']),
       backdropBase: pick(['backdropBase', 'backdrop_base']),
@@ -537,6 +544,7 @@ class TmdbConfig {
       apiKey: key,
       accessToken: token,
       omdbApiKey: _trimOr(omdbApiKey, ''),
+      mdblistApiKey: _trimOr(mdblistApiKey, ''),
       language: lang,
       imageBase: image,
       backdropBase: backdrop,
@@ -563,6 +571,12 @@ class TmdbConfig {
               _subscriptionApiKey != null
           ? ''
           : omdbApiKey,
+    if (includeCredentials && mdblistApiKey.isNotEmpty)
+      'mdblistApiKey':
+          _subscriptionApiKey?.trim() == mdblistApiKey.trim() &&
+              _subscriptionApiKey != null
+          ? ''
+          : mdblistApiKey,
     'language': language,
     'imageBase': imageBase,
     'backdropBase': backdropBase,
@@ -580,6 +594,7 @@ class TmdbConfig {
     String? apiKey,
     String? accessToken,
     String? omdbApiKey,
+    String? mdblistApiKey,
     String? language,
     String? imageBase,
     String? backdropBase,
@@ -594,12 +609,14 @@ class TmdbConfig {
     final nextApiKey = apiKey ?? this.apiKey;
     final nextAccessToken = accessToken ?? this.accessToken;
     final nextOmdbApiKey = omdbApiKey ?? this.omdbApiKey;
+    final nextMdblistApiKey = mdblistApiKey ?? this.mdblistApiKey;
     return TmdbConfig(
       enabled: enabled ?? this.enabled,
       apiBase: apiBase ?? this.apiBase,
       apiKey: nextApiKey,
       accessToken: nextAccessToken,
       omdbApiKey: nextOmdbApiKey,
+      mdblistApiKey: nextMdblistApiKey,
       language: language ?? this.language,
       imageBase: imageBase ?? this.imageBase,
       backdropBase: backdropBase ?? this.backdropBase,
@@ -646,6 +663,7 @@ class TmdbConfig {
   String get redactedApiKey => redactCredential(apiKey);
   String get redactedAccessToken => redactCredential(accessToken);
   String get redactedOmdbApiKey => redactCredential(omdbApiKey);
+  String get redactedMdblistApiKey => redactCredential(mdblistApiKey);
 
   @override
   String toString() =>

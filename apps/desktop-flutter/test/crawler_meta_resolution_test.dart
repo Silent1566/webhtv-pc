@@ -114,14 +114,25 @@ void main() {
       expect(
         store.metaPipeline.orderOf(MetaField.rating),
         entry.key == 'unsupported fields only'
-            ? [MetaSourceKind.bangumi, MetaSourceKind.imdb]
-            : [MetaSourceKind.tmdb, MetaSourceKind.douban, MetaSourceKind.bangumi, MetaSourceKind.imdb],
+            ? [
+                MetaSourceKind.bangumi,
+                MetaSourceKind.imdb,
+                ...MetaPipeline.multiPlatformRatingSources,
+              ]
+            : [
+                MetaSourceKind.tmdb,
+                MetaSourceKind.douban,
+                MetaSourceKind.bangumi,
+                MetaSourceKind.imdb,
+                ...MetaPipeline.multiPlatformRatingSources,
+              ],
       );
       final migratesRating = entry.key == 'unsupported fields only' ||
           entry.key == 'default rules with old version';
       if (migratesRating) {
         final ui = (jsonDecode(file.readAsStringSync()) as Map)['ui'] as Map;
         expect(ui['imdbRatingVersion'], 1);
+        expect(ui['multiPlatformRatingVersion'], 1);
         expect(ui['metaPipelineVersion'], entry.key == 'default rules with old version' ? 0 : isNull);
       } else {
         expect(file.readAsStringSync(), before);
@@ -169,6 +180,7 @@ void main() {
     expect(store.metaPipeline.orderOf(MetaField.rating), [
       MetaSourceKind.bangumi,
       MetaSourceKind.imdb,
+      ...MetaPipeline.multiPlatformRatingSources,
     ]);
     await store.rememberMetaPipeline(
       store.metaPipeline.toggleSource(MetaField.title, MetaSourceKind.source),
@@ -226,8 +238,22 @@ void main() {
     expect(ui['futureOption'], futureOption);
     expect(rules['futureField'], futureField);
     expect(rules['title'], {'mode': 'aggregate', 'order': ['bangumi', 'douban', 'source'], 'futureRuleOption': {'keep': 1}});
-    expect(rules['rating'], {'mode': 'priority', 'order': ['bangumi', 'imdb'], 'futureRatingOption': true});
+    expect(rules['rating'], {
+      'mode': 'priority',
+      'order': [
+        'bangumi',
+        'imdb',
+        ...MetaPipeline.multiPlatformRatingSources.map((source) => source.key),
+      ],
+      'futureRatingOption': true,
+    });
+    expect(rules['rating']['order'], [
+      'bangumi',
+      'imdb',
+      ...MetaPipeline.multiPlatformRatingSources.map((source) => source.key),
+    ]);
     expect(ui['imdbRatingVersion'], 1);
+    expect(ui['multiPlatformRatingVersion'], 1);
     expect(ui['metaPipelineVersion'], 1);
     expect(root['other'], {'keep': 42});
     final once = file.readAsStringSync();

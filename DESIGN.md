@@ -680,6 +680,15 @@ UI 不重排——安卓两处实现曾各自排过一遍，同一部片子出�
 （`isFallback` / `MetaIdentity.of` 都拒绝它），所以不会出现在人物或详情身份链里。
 旧管线首次升级在评分顺序末位追加 IMDb，保留原有顺序、模式及未知配置，独立 `ui.imdbRatingVersion=1` 记录一次性迁移。用户手动停用后重启不再追加。两条评分链路共享同一 IMDb 客户端、成功缓存与在途去重；停用评分来源或关闭外部元数据后不再直连取 IMDb 分，评分行同一站名只显示一次。
 
+### MDBList 多平台评分与独立平台开关
+
+详情页元数据评分新增 **MDBList** 聚合源，与现有 OMDb / IMDb 直连并存：
+
+- **配置与共存**：`TmdbConfig` 新增可选 `mdblistApiKey`（设置页位于 `OMDB API Key（可选）` 下方，支持独立显隐、掩码与导出隔离，留空不请求 MDBList）。同时配置 MDBList 与 OMDb 时优先走 MDBList（一次请求按 TMDB ID 或 IMDb ID 取回多平台评分），仅当已启用的 OMDb 三家（IMDb / 烂番茄 / Metacritic）仍有缺失时才调一次 OMDb 补缺；IMDb 仍缺分且启用时再走免 Key 直连补齐。MDBList 遇 HTTP 429 时解析 `Retry-After` 进入内存冷却期，避免循环触发限额。
+- **支持平台与量纲**：在 TMDB / 豆瓣 / IMDb / 烂番茄 / Metacritic 基础上扩展烂番茄观众（`爆米花`，百分制）、`Trakt`（百分制）、`Letterboxd`（五分制，兼容旧样本十分制折算）、`MAL`（十分制）、`RogerEbert`（四分制）与 `MDBList` 综合分（统一十分制，兼容旧版 0~100 自动除以 10）。解析收口在 `core/mdblist_rating.dart`（纯函数 `parseMdblistRatings`），无分或超量程一律隐藏不占位。
+- **独立分平台开关与排序**：新增的 8 个平台均作为仅评分来源加入 `MetaSourceKind`（`isRatingOnly == true`，不进入人物/外部身份/其它字段），并在「元数据来源 → 评分」中支持逐项勾选停用与拖拽排序；详情页评分标签按用户排序与聚合/优先模式渲染，停用平台的分值与票数在 `DetailRatingService` 与渲染层双重过滤。存量配置通过独立标记 `ui.multiPlatformRatingVersion=1` 一次性向非空 `rating.order` 末位追加新平台，不动既有 `imdbRatingVersion=1` 逻辑与用户已清空或手动停用的偏好。
+- **页尾外链同步扩展**：有 IMDb ID 时静态展示 `MDBList` 外链；MDBList 返回有效直达路径或外部 ID 时同步扩展 `Trakt` / `Letterboxd` / `MAL` / `RogerEbert` 入口并把烂番茄 / Metacritic 从搜索页升级为直达页，拒绝非 `http(s)` / 路径穿越等不安全 URL。
+
 ### 详情页短评与星级评分（2026-11-22）
 
 用户反馈 2026-11-22：「评论的评分得仔细找文本，一眼看不出高低」。短评的分数从元信息里的

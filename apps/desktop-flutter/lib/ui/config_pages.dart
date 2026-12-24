@@ -722,6 +722,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
   late final TextEditingController _apiKey;
   late final TextEditingController _accessToken;
   late final TextEditingController _omdbKey;
+  late final TextEditingController _mdblistKey;
   late final TextEditingController _apiBase;
   late final TextEditingController _imageBase;
   late final TextEditingController _language;
@@ -733,6 +734,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
   bool _showApiKey = false;
   bool _showAccessToken = false;
   bool _showOmdbKey = false;
+  bool _showMdblistKey = false;
   bool _busy = false;
   bool _imageBusy = false;
   String? _testResult;
@@ -765,6 +767,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
     _apiKey = TextEditingController(text: _draft.apiKey);
     _accessToken = TextEditingController(text: _draft.accessToken);
     _omdbKey = TextEditingController(text: _draft.omdbApiKey);
+    _mdblistKey = TextEditingController(text: _draft.mdblistApiKey);
     _apiBase = TextEditingController(text: _draft.apiBase);
     _imageBase = TextEditingController(text: _draft.imageBase);
     _language = TextEditingController(text: _draft.language);
@@ -789,6 +792,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
     _apiKey.dispose();
     _accessToken.dispose();
     _omdbKey.dispose();
+    _mdblistKey.dispose();
     _apiBase.dispose();
     _imageBase.dispose();
     _language.dispose();
@@ -1162,11 +1166,41 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const ValueKey('tmdb-mdblist-key'),
+                      controller: _mdblistKey,
+                      onChanged: (value) => _commit(
+                        _draft.copyWith(mdblistApiKey: value.trim()),
+                      ),
+                      obscureText: !_showMdblistKey,
+                      decoration: const InputDecoration(
+                        labelText: 'MDBList API Key（可选）',
+                        hintText: '仅用于多平台评分，留空则不请求',
+                        helperText:
+                            '支持 IMDb / 烂番茄 / 爆米花 / Metacritic / Trakt / Letterboxd / MAL / RogerEbert / MDBList；同时配置 OMDb 时优先 MDBList 并由 OMDb 补缺',
+                        helperMaxLines: 3,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  TextButton(
+                    key: const ValueKey('tmdb-mdblist-key-toggle'),
+                    onPressed: () =>
+                        setState(() => _showMdblistKey = !_showMdblistKey),
+                    child: Text(_showMdblistKey ? '隐藏' : '显示'),
+                  ),
+                ],
+              ),
               const SizedBox(height: 8),
               SelectableText(
                 '日志与诊断中只出现掩码：key=${_draft.redactedApiKey} '
                 'token=${_draft.redactedAccessToken} '
-                'omdb=${_draft.redactedOmdbApiKey}',
+                'omdb=${_draft.redactedOmdbApiKey} '
+                'mdblist=${_draft.redactedMdblistApiKey}',
                 style: theme.textTheme.bodySmall,
               ),
             ],

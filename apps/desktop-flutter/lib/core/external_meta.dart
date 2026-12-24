@@ -50,7 +50,7 @@ class MetaIdentity {
   ) {
     if (kind == null ||
         kind == MetaSourceKind.source ||
-        kind == MetaSourceKind.imdb ||
+        kind.isRatingOnly ||
         mediaType == null ||
         id == null ||
         id <= 0) {
@@ -75,7 +75,7 @@ class MetaIdentity {
     MetaSourceKind.douban => 'https://movie.douban.com/subject/$id/',
     MetaSourceKind.bangumi => 'https://bgm.tv/subject/$id',
     MetaSourceKind.wikidata => 'https://www.wikidata.org/wiki/Q$id',
-    MetaSourceKind.tmdb || MetaSourceKind.source || MetaSourceKind.imdb => '',
+    _ => '',
   };
 
   @override

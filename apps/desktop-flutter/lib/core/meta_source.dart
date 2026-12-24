@@ -16,7 +16,15 @@ enum MetaSourceKind {
   imdb,
   bangumi,
   wikidata,
-  source;
+  source,
+  rottenTomatoes,
+  rottenTomatoesAudience,
+  metacritic,
+  trakt,
+  letterboxd,
+  myAnimeList,
+  rogerEbert,
+  mdblist;
 
   /// 用户可见的站点名。
   String get label => switch (this) {
@@ -26,6 +34,14 @@ enum MetaSourceKind {
     MetaSourceKind.bangumi => 'Bangumi',
     MetaSourceKind.wikidata => 'Wikidata',
     MetaSourceKind.source => '爬虫源',
+    MetaSourceKind.rottenTomatoes => '烂番茄',
+    MetaSourceKind.rottenTomatoesAudience => '爆米花',
+    MetaSourceKind.metacritic => 'Metacritic',
+    MetaSourceKind.trakt => 'Trakt',
+    MetaSourceKind.letterboxd => 'Letterboxd',
+    MetaSourceKind.myAnimeList => 'MAL',
+    MetaSourceKind.rogerEbert => 'RogerEbert',
+    MetaSourceKind.mdblist => 'MDBList',
   };
 
   /// 稳定的机器名（缓存键、widget key、日志用）。
@@ -36,11 +52,39 @@ enum MetaSourceKind {
     MetaSourceKind.bangumi => 'bangumi',
     MetaSourceKind.wikidata => 'wikidata',
     MetaSourceKind.source => 'source',
+    MetaSourceKind.rottenTomatoes => 'rotten',
+    MetaSourceKind.rottenTomatoesAudience => 'popcorn',
+    MetaSourceKind.metacritic => 'metacritic',
+    MetaSourceKind.trakt => 'trakt',
+    MetaSourceKind.letterboxd => 'letterboxd',
+    MetaSourceKind.myAnimeList => 'mal',
+    MetaSourceKind.rogerEbert => 'rogerebert',
+    MetaSourceKind.mdblist => 'mdblist',
+  };
+
+  /// 仅提供评分的来源（不参与人物、外部身份或除评分外的其他元数据字段）。
+  bool get isRatingOnly => switch (this) {
+    MetaSourceKind.imdb ||
+    MetaSourceKind.rottenTomatoes ||
+    MetaSourceKind.rottenTomatoesAudience ||
+    MetaSourceKind.metacritic ||
+    MetaSourceKind.trakt ||
+    MetaSourceKind.letterboxd ||
+    MetaSourceKind.myAnimeList ||
+    MetaSourceKind.rogerEbert ||
+    MetaSourceKind.mdblist => true,
+    MetaSourceKind.tmdb ||
+    MetaSourceKind.douban ||
+    MetaSourceKind.bangumi ||
+    MetaSourceKind.wikidata ||
+    MetaSourceKind.source => false,
   };
 
   /// 可按外部身份请求的兜底源；爬虫源只读取当前资源，不具备外部身份。
-  bool get isFallback => this != MetaSourceKind.tmdb &&
-      this != MetaSourceKind.source && this != MetaSourceKind.imdb;
+  bool get isFallback =>
+      this != MetaSourceKind.tmdb &&
+      this != MetaSourceKind.source &&
+      !isRatingOnly;
 
   /// 从机器名反解；无法识别返回 `null`。
   static MetaSourceKind? parse(Object? value) {
@@ -58,6 +102,26 @@ enum MetaSourceKind {
         return MetaSourceKind.wikidata;
       case 'source':
         return MetaSourceKind.source;
+      case 'rotten':
+      case 'rottentomatoes':
+      case 'tomatoes':
+        return MetaSourceKind.rottenTomatoes;
+      case 'popcorn':
+      case 'tomatoesaudience':
+        return MetaSourceKind.rottenTomatoesAudience;
+      case 'metacritic':
+        return MetaSourceKind.metacritic;
+      case 'trakt':
+        return MetaSourceKind.trakt;
+      case 'letterboxd':
+        return MetaSourceKind.letterboxd;
+      case 'mal':
+      case 'myanimelist':
+        return MetaSourceKind.myAnimeList;
+      case 'rogerebert':
+        return MetaSourceKind.rogerEbert;
+      case 'mdblist':
+        return MetaSourceKind.mdblist;
       default:
         return null;
     }
@@ -107,7 +171,7 @@ class MetaPersonRef {
     MetaSourceKind.douban => 'https://movie.douban.com/celebrity/$id/',
     MetaSourceKind.bangumi => 'https://bgm.tv/person/$id',
     MetaSourceKind.wikidata => 'https://www.wikidata.org/wiki/$id',
-    MetaSourceKind.tmdb || MetaSourceKind.source || MetaSourceKind.imdb => '',
+    _ => '',
   };
 
   @override

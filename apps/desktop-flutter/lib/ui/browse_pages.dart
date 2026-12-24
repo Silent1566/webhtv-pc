@@ -3083,14 +3083,12 @@ class _DetailPageState extends State<DetailPage> {
 
   /// 元数据来源 → 评分行站名。只有这三个站名两边都有；
   /// Bangumi / Wikidata / 爬虫源不在评分行里，它们追加在后面。
-  static RatingSource? _ratingSourceOf(MetaSourceKind kind) => switch (kind) {
-    MetaSourceKind.tmdb => RatingSource.tmdb,
-    MetaSourceKind.douban => RatingSource.douban,
-    MetaSourceKind.imdb => RatingSource.imdb,
-    MetaSourceKind.bangumi ||
-    MetaSourceKind.wikidata ||
-    MetaSourceKind.source => null,
-  };
+  static RatingSource? _ratingSourceOf(MetaSourceKind kind) =>
+      RatingSource.fromMetaSource(kind);
+
+  static List<RatingSource> _ratingSourceOrder(MetaFieldRule rule) => [
+    for (final source in rule.order) ?_ratingSourceOf(source),
+  ];
 
   /// 评分按 `rating` 字段的来源管线取，**与 TMDB 是否匹配无关**。
   void _ensureRatings(Vod vod) {
@@ -3692,9 +3690,15 @@ class _DetailPageState extends State<DetailPage> {
     final controller = _ratingsController ??= DetailRatingsController(
       service: widget.state.detailRatingService,
       omdbApiKey: () => widget.state.tmdbConfig.omdbApiKey,
+      mdblistApiKey: () => widget.state.tmdbConfig.mdblistApiKey,
     )..addListener(_onRatingsChanged);
-    final optionsKey =
-        '${widget.state.externalMetaEnabled}|${widget.state.metaPipeline.ruleOf(MetaField.rating).toJson()}|${widget.state.tmdbConfig.omdbApiKey}';
+    final ratingRule = widget.state.metaPipeline.ruleOf(MetaField.rating);
+    final optionsKey = jsonEncode([
+      widget.state.externalMetaEnabled,
+      ratingRule.toJson(),
+      widget.state.tmdbConfig.omdbApiKey,
+      widget.state.tmdbConfig.mdblistApiKey,
+    ]);
     if (controller.requestKey != request.cacheKey ||
         _ratingsOptionsKey != optionsKey) {
       _ratingsOptionsKey = optionsKey;
@@ -6102,6 +6106,8 @@ class _DetailPageState extends State<DetailPage> {
     });
     // 评分行站名固定：管线分替换老链路的同位值（[_chipsRatings]），只有评分行
     // 装不下的来源（Bangumi 等）才在后面追加——同一个站名不允许出现两次。
+    final ratingRule = state.metaPipeline.ruleOf(MetaField.rating);
+    final ratingOrder = _ratingSourceOrder(ratingRule);
     final ratingChips = _chipsRatings(ratings);
     final renderedRatingSources = {
       for (final entry in ratingChips.entries) entry.source,
@@ -6415,6 +6421,7 @@ class _DetailPageState extends State<DetailPage> {
           DetailRatingsSection(
             request: ratingRequest,
             ratings: ratings,
+            sourceOrder: ratingOrder,
             onOpen: state.openExternalUrl,
             onCopy: copyToClipboard,
             keyPrefix: 'detail-ratings',
@@ -6440,6 +6447,8 @@ class _DetailPageState extends State<DetailPage> {
                     DetailRatingTags(
                       ratings: ratingChips,
                       tmdbRating: headerData.rating,
+                      sourceOrder: ratingOrder,
+                      mode: ratingRule.mode,
                     )
                   else if (external != null && headerData.rating > 0)
                     TagChip(
@@ -6452,7 +6461,15 @@ class _DetailPageState extends State<DetailPage> {
                     if (externalRatingSource != entry.key &&
                         !renderedRatingSources.contains(
                           _ratingSourceOf(entry.key),
-                        ))
+                        ) &&
+                        !(ratingRule.mode == MetaFieldMode.priority &&
+                            (tmdbData != null
+                                ? DetailRatingTags.hasVisibleScore(
+                                    ratings: ratingChips,
+                                    tmdbRating: headerData.rating,
+                                    sourceOrder: ratingOrder,
+                                  )
+                                : (external != null && headerData.rating > 0))))
                       TagChip(
                         keyValue: 'detail-pipeline-rating-${entry.key.key}',
                         label:
@@ -7970,12 +7987,18 @@ class _DetailPageState extends State<DetailPage> {
     VoidCallback? onAction,
   }) {
     final tmdb = _ownedTmdb;
+    final ratingRule = widget.state.metaPipeline.ruleOf(MetaField.rating);
     unawaited(
       showTmdbEpisodeDetails(
         context,
         card: card,
         sourceName: sourceName,
         externalMeta: widget.state.externalMetaService,
+        ratingService: widget.state.detailRatingService,
+        omdbApiKey: widget.state.tmdbConfig.omdbApiKey,
+        mdblistApiKey: widget.state.tmdbConfig.mdblistApiKey,
+        ratingSourceOrder: _ratingSourceOrder(ratingRule),
+        ratingMode: ratingRule.mode,
         recommendationDependencies: widget.state.recommendationDependencies,
         onSearchTitle: _searchRecommendationTitle,
         onSearchSource: (title, identity) => Navigator.of(context).push(

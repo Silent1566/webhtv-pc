@@ -17,6 +17,8 @@ library;
 
 import 'tmdb_identity.dart';
 import 'tmdb_title.dart';
+import 'meta_source.dart';
+export 'mdblist_rating.dart' show parseMdblistRatings;
 
 /// 各平台的**用户可见品牌名**。
 ///
@@ -27,7 +29,13 @@ abstract final class RatingBrand {
   static const String imdb = 'IMDb';
   static const String douban = '豆瓣';
   static const String rottenTomatoes = '烂番茄';
+  static const String rottenTomatoesAudience = '爆米花';
   static const String metacritic = 'Metacritic';
+  static const String trakt = 'Trakt';
+  static const String letterboxd = 'Letterboxd';
+  static const String myAnimeList = 'MAL';
+  static const String rogerEbert = 'RogerEbert';
+  static const String mdblist = 'MDBList';
 }
 
 /// 评分/外链来源。枚举顺序即展示顺序。
@@ -36,7 +44,13 @@ enum RatingSource {
   douban,
   imdb,
   rottenTomatoes,
-  metacritic;
+  metacritic,
+  rottenTomatoesAudience,
+  trakt,
+  letterboxd,
+  myAnimeList,
+  rogerEbert,
+  mdblist;
 
   /// 站点名（chip 文案与测试定位共用）。
   String get label => switch (this) {
@@ -44,7 +58,13 @@ enum RatingSource {
     RatingSource.douban => RatingBrand.douban,
     RatingSource.imdb => RatingBrand.imdb,
     RatingSource.rottenTomatoes => RatingBrand.rottenTomatoes,
+    RatingSource.rottenTomatoesAudience => RatingBrand.rottenTomatoesAudience,
     RatingSource.metacritic => RatingBrand.metacritic,
+    RatingSource.trakt => RatingBrand.trakt,
+    RatingSource.letterboxd => RatingBrand.letterboxd,
+    RatingSource.myAnimeList => RatingBrand.myAnimeList,
+    RatingSource.rogerEbert => RatingBrand.rogerEbert,
+    RatingSource.mdblist => RatingBrand.mdblist,
   };
 
   /// 稳定的机器名（widget key 后缀、日志用）。
@@ -53,7 +73,13 @@ enum RatingSource {
     RatingSource.douban => 'douban',
     RatingSource.imdb => 'imdb',
     RatingSource.rottenTomatoes => 'rotten',
+    RatingSource.rottenTomatoesAudience => 'popcorn',
     RatingSource.metacritic => 'metacritic',
+    RatingSource.trakt => 'trakt',
+    RatingSource.letterboxd => 'letterboxd',
+    RatingSource.myAnimeList => 'mal',
+    RatingSource.rogerEbert => 'rogerebert',
+    RatingSource.mdblist => 'mdblist',
   };
 
   /// 该来源的评分口径（决定 [formatRating] 的后缀）。
@@ -62,12 +88,77 @@ enum RatingSource {
     RatingSource.douban => RatingScale.tenths,
     RatingSource.imdb => RatingScale.tenths,
     RatingSource.rottenTomatoes => RatingScale.percent,
+    RatingSource.rottenTomatoesAudience => RatingScale.percent,
     RatingSource.metacritic => RatingScale.outOfHundred,
+    RatingSource.trakt => RatingScale.percent,
+    RatingSource.letterboxd => RatingScale.outOfFive,
+    RatingSource.myAnimeList => RatingScale.tenths,
+    RatingSource.rogerEbert => RatingScale.outOfFour,
+    RatingSource.mdblist => RatingScale.tenths,
+  };
+
+  /// 该来源数值部分允许的最大有效值（供渲染校验拦截异常分值）。
+  double get maxValidValue => switch (scale) {
+    RatingScale.tenths || RatingScale.tenthsOutOfTen => 10,
+    RatingScale.percent || RatingScale.outOfHundred => 100,
+    RatingScale.outOfFive => 5,
+    RatingScale.outOfFour => 4,
+  };
+
+  /// 对应的元数据评分来源枚举（用于在「元数据来源 → 评分」设置中同步开关与顺序）。
+  MetaSourceKind get metaSource => switch (this) {
+    RatingSource.tmdb => MetaSourceKind.tmdb,
+    RatingSource.douban => MetaSourceKind.douban,
+    RatingSource.imdb => MetaSourceKind.imdb,
+    RatingSource.rottenTomatoes => MetaSourceKind.rottenTomatoes,
+    RatingSource.rottenTomatoesAudience => MetaSourceKind.rottenTomatoesAudience,
+    RatingSource.metacritic => MetaSourceKind.metacritic,
+    RatingSource.trakt => MetaSourceKind.trakt,
+    RatingSource.letterboxd => MetaSourceKind.letterboxd,
+    RatingSource.myAnimeList => MetaSourceKind.myAnimeList,
+    RatingSource.rogerEbert => MetaSourceKind.rogerEbert,
+    RatingSource.mdblist => MetaSourceKind.mdblist,
+  };
+
+  /// 由 [MetaSourceKind] 反查对应的 [RatingSource]；Bangumi/Wikidata/爬虫源不在本枚举中返回 null。
+  static RatingSource? fromMetaSource(MetaSourceKind kind) => switch (kind) {
+    MetaSourceKind.tmdb => RatingSource.tmdb,
+    MetaSourceKind.douban => RatingSource.douban,
+    MetaSourceKind.imdb => RatingSource.imdb,
+    MetaSourceKind.rottenTomatoes => RatingSource.rottenTomatoes,
+    MetaSourceKind.rottenTomatoesAudience => RatingSource.rottenTomatoesAudience,
+    MetaSourceKind.metacritic => RatingSource.metacritic,
+    MetaSourceKind.trakt => RatingSource.trakt,
+    MetaSourceKind.letterboxd => RatingSource.letterboxd,
+    MetaSourceKind.myAnimeList => RatingSource.myAnimeList,
+    MetaSourceKind.rogerEbert => RatingSource.rogerEbert,
+    MetaSourceKind.mdblist => RatingSource.mdblist,
+    MetaSourceKind.bangumi || MetaSourceKind.wikidata || MetaSourceKind.source => null,
+  };
+
+  /// 仅由 MDBList 提供的独立多平台集合（用于判断是否值得请求 MDBList）。
+  static const Set<RatingSource> mdblistSupplied = {
+    RatingSource.imdb,
+    RatingSource.rottenTomatoes,
+    RatingSource.rottenTomatoesAudience,
+    RatingSource.metacritic,
+    RatingSource.trakt,
+    RatingSource.letterboxd,
+    RatingSource.myAnimeList,
+    RatingSource.rogerEbert,
+    RatingSource.mdblist,
+  };
+
+  /// OMDb 可提供的三家评分平台。
+  static const Set<RatingSource> omdbSupplied = {
+    RatingSource.imdb,
+    RatingSource.rottenTomatoes,
+    RatingSource.metacritic,
   };
 }
 
-/// 评分的数字口径。OMDb 的字符串不经过这里（它自带单位）。
-enum RatingScale { tenths, tenthsOutOfTen, percent, outOfHundred }
+/// 评分的数字口径。OMDb/MDBList 的字符串已自带单位。
+enum RatingScale { tenths, tenthsOutOfTen, percent, outOfHundred, outOfFive, outOfFour }
 
 /// 把 0~10 的小数格式化成该来源的文案；`value <= 0` 返回空串。
 String formatRating(RatingSource source, double value) {
@@ -78,6 +169,8 @@ String formatRating(RatingSource source, double value) {
     RatingScale.tenthsOutOfTen => '$text/10',
     RatingScale.percent => '${(value * 10).round()}%',
     RatingScale.outOfHundred => '${(value * 10).round()}/100',
+    RatingScale.outOfFive => '${(value / 2).toStringAsFixed(1)}/5',
+    RatingScale.outOfFour => '${(value * 0.4).toStringAsFixed(1)}/4',
   };
 }
 
@@ -108,10 +201,14 @@ class DetailRatingEntry {
   String get label => hasValue ? '${source.label} ★ $valueLabel' : source.label;
 
   /// 补上分值；传入空串时保留原值。
-  DetailRatingEntry withValue(String valueLabel, {String detail = ''}) =>
+  DetailRatingEntry withValue(
+    String valueLabel, {
+    String detail = '',
+    String url = '',
+  }) =>
       DetailRatingEntry(
         source: source,
-        url: url,
+        url: url.isEmpty ? this.url : url,
         valueLabel: valueLabel.isEmpty ? this.valueLabel : valueLabel,
         detail: detail.isEmpty ? this.detail : detail,
       );
@@ -132,7 +229,26 @@ class DetailRatingValues {
     this.imdb = '',
     this.imdbVotes = '',
     this.rottenTomatoes = '',
+    this.rottenTomatoesVotes = '',
+    this.rottenTomatoesUrl = '',
+    this.rottenTomatoesAudience = '',
+    this.rottenTomatoesAudienceVotes = '',
     this.metacritic = '',
+    this.metacriticVotes = '',
+    this.metacriticUrl = '',
+    this.trakt = '',
+    this.traktVotes = '',
+    this.traktUrl = '',
+    this.letterboxd = '',
+    this.letterboxdVotes = '',
+    this.letterboxdUrl = '',
+    this.myAnimeList = '',
+    this.myAnimeListVotes = '',
+    this.myAnimeListUrl = '',
+    this.rogerEbert = '',
+    this.rogerEbertUrl = '',
+    this.mdblist = '',
+    this.mdblistUrl = '',
   });
 
   static const DetailRatingValues empty = DetailRatingValues();
@@ -146,15 +262,103 @@ class DetailRatingValues {
 
   /// 烂番茄新鲜度（`87%`）。
   final String rottenTomatoes;
+  final String rottenTomatoesVotes;
+  final String rottenTomatoesUrl;
+
+  /// 烂番茄观众爆米花指数（`91%`）。
+  final String rottenTomatoesAudience;
+  final String rottenTomatoesAudienceVotes;
 
   /// Metacritic 分（`78/100`）。
   final String metacritic;
+  final String metacriticVotes;
+  final String metacriticUrl;
+
+  /// Trakt 评分（`78%`）。
+  final String trakt;
+  final String traktVotes;
+  final String traktUrl;
+
+  /// Letterboxd 评分（`4.0/5`）。
+  final String letterboxd;
+  final String letterboxdVotes;
+  final String letterboxdUrl;
+
+  /// MyAnimeList 评分（`8.5`）。
+  final String myAnimeList;
+  final String myAnimeListVotes;
+  final String myAnimeListUrl;
+
+  /// RogerEbert 评分（`3.5/4`）。
+  final String rogerEbert;
+  final String rogerEbertUrl;
+
+  /// MDBList 综合评分（`8.6`）。
+  final String mdblist;
+  final String mdblistUrl;
 
   bool get isEmpty =>
       doubanRating <= 0 &&
       imdb.isEmpty &&
       rottenTomatoes.isEmpty &&
-      metacritic.isEmpty;
+      rottenTomatoesAudience.isEmpty &&
+      metacritic.isEmpty &&
+      trakt.isEmpty &&
+      letterboxd.isEmpty &&
+      myAnimeList.isEmpty &&
+      rogerEbert.isEmpty &&
+      mdblist.isEmpty;
+
+  bool get hasAnyLinkOverride =>
+      rottenTomatoesUrl.isNotEmpty ||
+      metacriticUrl.isNotEmpty ||
+      traktUrl.isNotEmpty ||
+      letterboxdUrl.isNotEmpty ||
+      myAnimeListUrl.isNotEmpty ||
+      rogerEbertUrl.isNotEmpty ||
+      mdblistUrl.isNotEmpty;
+
+  /// 按启用平台过滤评分（禁用平台的分数与票数一并清零，外链仍由外部链接逻辑决定）。
+  DetailRatingValues filterByEnabled(Set<RatingSource> enabled) =>
+      DetailRatingValues(
+        doubanRating: enabled.contains(RatingSource.douban) ? doubanRating : 0,
+        imdb: enabled.contains(RatingSource.imdb) ? imdb : '',
+        imdbVotes: enabled.contains(RatingSource.imdb) ? imdbVotes : '',
+        rottenTomatoes:
+            enabled.contains(RatingSource.rottenTomatoes) ? rottenTomatoes : '',
+        rottenTomatoesVotes: enabled.contains(RatingSource.rottenTomatoes)
+            ? rottenTomatoesVotes
+            : '',
+        rottenTomatoesUrl: rottenTomatoesUrl,
+        rottenTomatoesAudience:
+            enabled.contains(RatingSource.rottenTomatoesAudience)
+                ? rottenTomatoesAudience
+                : '',
+        rottenTomatoesAudienceVotes:
+            enabled.contains(RatingSource.rottenTomatoesAudience)
+                ? rottenTomatoesAudienceVotes
+                : '',
+        metacritic: enabled.contains(RatingSource.metacritic) ? metacritic : '',
+        metacriticVotes:
+            enabled.contains(RatingSource.metacritic) ? metacriticVotes : '',
+        metacriticUrl: metacriticUrl,
+        trakt: enabled.contains(RatingSource.trakt) ? trakt : '',
+        traktVotes: enabled.contains(RatingSource.trakt) ? traktVotes : '',
+        traktUrl: traktUrl,
+        letterboxd: enabled.contains(RatingSource.letterboxd) ? letterboxd : '',
+        letterboxdVotes:
+            enabled.contains(RatingSource.letterboxd) ? letterboxdVotes : '',
+        letterboxdUrl: letterboxdUrl,
+        myAnimeList:
+            enabled.contains(RatingSource.myAnimeList) ? myAnimeList : '',
+        myAnimeListVotes:
+            enabled.contains(RatingSource.myAnimeList) ? myAnimeListVotes : '',
+        myAnimeListUrl: myAnimeListUrl,
+        rogerEbert: enabled.contains(RatingSource.rogerEbert) ? rogerEbert : '',
+        rogerEbertUrl: rogerEbertUrl,
+        mdblist: enabled.contains(RatingSource.mdblist) ? mdblist : '',
+        mdblistUrl: mdblistUrl,
+      );
 
   /// 分来源补齐：同一字段已有值时保留旧值（先到的是优先来源）。
   DetailRatingValues merge(DetailRatingValues other) => DetailRatingValues(
@@ -164,13 +368,56 @@ class DetailRatingValues {
     rottenTomatoes: rottenTomatoes.isNotEmpty
         ? rottenTomatoes
         : other.rottenTomatoes,
+    rottenTomatoesVotes: rottenTomatoesVotes.isNotEmpty
+        ? rottenTomatoesVotes
+        : other.rottenTomatoesVotes,
+    rottenTomatoesUrl: rottenTomatoesUrl.isNotEmpty
+        ? rottenTomatoesUrl
+        : other.rottenTomatoesUrl,
+    rottenTomatoesAudience: rottenTomatoesAudience.isNotEmpty
+        ? rottenTomatoesAudience
+        : other.rottenTomatoesAudience,
+    rottenTomatoesAudienceVotes: rottenTomatoesAudienceVotes.isNotEmpty
+        ? rottenTomatoesAudienceVotes
+        : other.rottenTomatoesAudienceVotes,
     metacritic: metacritic.isNotEmpty ? metacritic : other.metacritic,
+    metacriticVotes: metacriticVotes.isNotEmpty
+        ? metacriticVotes
+        : other.metacriticVotes,
+    metacriticUrl: metacriticUrl.isNotEmpty
+        ? metacriticUrl
+        : other.metacriticUrl,
+    trakt: trakt.isNotEmpty ? trakt : other.trakt,
+    traktVotes: traktVotes.isNotEmpty ? traktVotes : other.traktVotes,
+    traktUrl: traktUrl.isNotEmpty ? traktUrl : other.traktUrl,
+    letterboxd: letterboxd.isNotEmpty ? letterboxd : other.letterboxd,
+    letterboxdVotes: letterboxdVotes.isNotEmpty
+        ? letterboxdVotes
+        : other.letterboxdVotes,
+    letterboxdUrl: letterboxdUrl.isNotEmpty
+        ? letterboxdUrl
+        : other.letterboxdUrl,
+    myAnimeList: myAnimeList.isNotEmpty ? myAnimeList : other.myAnimeList,
+    myAnimeListVotes: myAnimeListVotes.isNotEmpty
+        ? myAnimeListVotes
+        : other.myAnimeListVotes,
+    myAnimeListUrl: myAnimeListUrl.isNotEmpty
+        ? myAnimeListUrl
+        : other.myAnimeListUrl,
+    rogerEbert: rogerEbert.isNotEmpty ? rogerEbert : other.rogerEbert,
+    rogerEbertUrl: rogerEbertUrl.isNotEmpty
+        ? rogerEbertUrl
+        : other.rogerEbertUrl,
+    mdblist: mdblist.isNotEmpty ? mdblist : other.mdblist,
+    mdblistUrl: mdblistUrl.isNotEmpty ? mdblistUrl : other.mdblistUrl,
   );
 
   @override
   String toString() =>
       'DetailRatingValues(douban=$doubanRating imdb=$imdb '
-      'rt=$rottenTomatoes mc=$metacritic)';
+      'rt=$rottenTomatoes popcorn=$rottenTomatoesAudience mc=$metacritic '
+      'trakt=$trakt lb=$letterboxd mal=$myAnimeList re=$rogerEbert '
+      'mdblist=$mdblist)';
 }
 
 /// 评分区块的完整渲染数据。
@@ -290,6 +537,15 @@ abstract final class DetailRatingRules {
         source: RatingSource.metacritic,
         url: query.isEmpty ? '' : metacriticSearchUrl(query),
       ),
+      const DetailRatingEntry(source: RatingSource.rottenTomatoesAudience),
+      const DetailRatingEntry(source: RatingSource.trakt),
+      const DetailRatingEntry(source: RatingSource.letterboxd),
+      const DetailRatingEntry(source: RatingSource.myAnimeList),
+      const DetailRatingEntry(source: RatingSource.rogerEbert),
+      DetailRatingEntry(
+        source: RatingSource.mdblist,
+        url: imdb.isEmpty ? '' : mdblistTitleUrl(mediaType, imdb),
+      ),
     ];
   }
 
@@ -376,8 +632,53 @@ abstract final class DetailRatingRules {
             values.imdb,
             detail: values.imdbVotes.isEmpty ? '' : '${values.imdbVotes} 人评分',
           ),
-          RatingSource.rottenTomatoes => entry.withValue(values.rottenTomatoes),
-          RatingSource.metacritic => entry.withValue(values.metacritic),
+          RatingSource.rottenTomatoes => entry.withValue(
+            values.rottenTomatoes,
+            detail: values.rottenTomatoesVotes.isEmpty
+                ? ''
+                : '${values.rottenTomatoesVotes} 人评分',
+            url: values.rottenTomatoesUrl,
+          ),
+          RatingSource.rottenTomatoesAudience => entry.withValue(
+            values.rottenTomatoesAudience,
+            detail: values.rottenTomatoesAudienceVotes.isEmpty
+                ? ''
+                : '${values.rottenTomatoesAudienceVotes} 人评分',
+          ),
+          RatingSource.metacritic => entry.withValue(
+            values.metacritic,
+            detail: values.metacriticVotes.isEmpty
+                ? ''
+                : '${values.metacriticVotes} 人评分',
+            url: values.metacriticUrl,
+          ),
+          RatingSource.trakt => entry.withValue(
+            values.trakt,
+            detail: values.traktVotes.isEmpty ? '' : '${values.traktVotes} 人评分',
+            url: values.traktUrl,
+          ),
+          RatingSource.letterboxd => entry.withValue(
+            values.letterboxd,
+            detail: values.letterboxdVotes.isEmpty
+                ? ''
+                : '${values.letterboxdVotes} 人评分',
+            url: values.letterboxdUrl,
+          ),
+          RatingSource.myAnimeList => entry.withValue(
+            values.myAnimeList,
+            detail: values.myAnimeListVotes.isEmpty
+                ? ''
+                : '${values.myAnimeListVotes} 人评分',
+            url: values.myAnimeListUrl,
+          ),
+          RatingSource.rogerEbert => entry.withValue(
+            values.rogerEbert,
+            url: values.rogerEbertUrl,
+          ),
+          RatingSource.mdblist => entry.withValue(
+            values.mdblist,
+            url: values.mdblistUrl,
+          ),
         },
     ];
   }
@@ -407,6 +708,10 @@ String rottenTomatoesSearchUrl(String query) =>
 /// Metacritic 搜索页（路径式搜索，与安卓一致）。
 String metacriticSearchUrl(String query) =>
     'https://www.metacritic.com/search/${Uri.encodeComponent(query.trim())}/';
+
+/// MDBList 作品页地址（按 IMDb ID 或 MDBList slug 构造）。
+String mdblistTitleUrl(TmdbMediaType mediaType, String idOrSlug) =>
+    'https://mdblist.com/${mediaType == TmdbMediaType.tv ? 'show' : 'movie'}/${idOrSlug.trim()}';
 
 /// 是否含拉丁字母（判断标题能不能直接喂给英文站点）。
 bool hasLatinLetter(String text) => RegExp(r'[A-Za-z]').hasMatch(text);

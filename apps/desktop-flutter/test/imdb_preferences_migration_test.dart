@@ -17,6 +17,9 @@ void main() {
   tearDown(() => directory.deleteSync(recursive: true));
 
   Map readUi() => (jsonDecode(file.readAsStringSync()) as Map)['ui'] as Map;
+  final multiPlatformKeys = [
+    for (final source in MetaPipeline.multiPlatformRatingSources) source.key,
+  ];
 
   for (final legacyVersion in [0, 1]) {
     for (final mode in ['aggregate', 'priority']) {
@@ -45,14 +48,15 @@ void main() {
             store.metaPipeline
                 .orderOf(MetaField.rating)
                 .map((source) => source.key),
-            [...order, 'imdb'],
+            [...order, 'imdb', ...multiPlatformKeys],
           );
           final ui = readUi();
           expect(ui['imdbRatingVersion'], 1);
+          expect(ui['multiPlatformRatingVersion'], 1);
           expect(ui['metaPipelineVersion'], legacyVersion);
           expect(ui['metaPipeline']['rating'], {
             'mode': mode,
-            'order': [...order, 'imdb'],
+            'order': [...order, 'imdb', ...multiPlatformKeys],
           });
           final once = file.readAsStringSync();
           final reopened = UiPreferencesStore(path: file.path);
@@ -75,6 +79,7 @@ void main() {
           'ui': {
             'metaPipelineVersion': 1,
             'imdbRatingVersion': marker,
+            'multiPlatformRatingVersion': marker,
             'metaPipeline': {
               'rating': {
                 'mode': 'priority',
@@ -125,12 +130,14 @@ void main() {
         MetaSourceKind.bangumi,
         MetaSourceKind.imdb,
         MetaSourceKind.douban,
+        ...MetaPipeline.multiPlatformRatingSources,
       ]);
       expect(readUi()['metaPipeline']['rating'], {
         'mode': 'priority',
-        'order': ['bangumi', 'imdb', 'douban'],
+        'order': ['bangumi', 'imdb', 'douban', ...multiPlatformKeys],
       });
       expect(readUi()['imdbRatingVersion'], 1);
+      expect(readUi()['multiPlatformRatingVersion'], 1);
       final once = file.readAsStringSync();
       await UiPreferencesStore(path: file.path).load();
       expect(file.readAsStringSync(), once);
@@ -191,11 +198,12 @@ void main() {
       });
       expect(rules['rating'], {
         'mode': 'priority',
-        'order': ['bangumi', 'douban', 'imdb'],
+        'order': ['bangumi', 'douban', 'imdb', ...multiPlatformKeys],
         'ratingOption': ratingOption,
       });
       expect(ui['metaPipelineVersion'], 1);
       expect(ui['imdbRatingVersion'], 1);
+      expect(ui['multiPlatformRatingVersion'], 1);
     },
   );
 
@@ -222,13 +230,22 @@ void main() {
       MetaSourceKind.bangumi,
       MetaSourceKind.douban,
       MetaSourceKind.imdb,
+      ...MetaPipeline.multiPlatformRatingSources,
     ]);
     expect(readUi()['metaPipeline']['rating'], {
       'mode': 'future-mode',
-      'order': ['future-provider', 'bangumi', 7, 'douban', 'imdb'],
+      'order': [
+        'future-provider',
+        'bangumi',
+        7,
+        'douban',
+        'imdb',
+        ...multiPlatformKeys,
+      ],
       'ratingOption': true,
     });
     expect(readUi()['imdbRatingVersion'], 1);
+    expect(readUi()['multiPlatformRatingVersion'], 1);
   });
 
   test(
@@ -239,6 +256,7 @@ void main() {
           'futureRoot': true,
           'ui': {
             if (hasMarker) 'imdbRatingVersion': 1,
+            if (hasMarker) 'multiPlatformRatingVersion': 1,
             'metaPipeline': {
               'rating': {'mode': 'priority', 'order': []},
             },
@@ -305,6 +323,7 @@ void main() {
           MetaSourceKind.douban,
           MetaSourceKind.bangumi,
           MetaSourceKind.imdb,
+          ...MetaPipeline.multiPlatformRatingSources,
         ]);
         expect(file.readAsStringSync(), before);
       },
@@ -322,6 +341,7 @@ void main() {
 
       final ui = readUi();
       expect(ui['imdbRatingVersion'], 1);
+      expect(ui['multiPlatformRatingVersion'], 1);
       expect(ui['metaPipelineVersion'], 1);
       expect(ui.containsKey('metaPipeline'), isFalse);
       expect(
@@ -339,8 +359,10 @@ void main() {
         MetaSourceKind.tmdb,
         MetaSourceKind.douban,
         MetaSourceKind.bangumi,
+        ...MetaPipeline.multiPlatformRatingSources,
       ]);
       expect(readUi()['imdbRatingVersion'], 1);
+      expect(readUi()['multiPlatformRatingVersion'], 1);
     },
   );
 
@@ -370,25 +392,81 @@ void main() {
       expect(store.loaded, isTrue);
       expect(file.readAsStringSync(), before);
       expect(readUi().containsKey('imdbRatingVersion'), isFalse);
+      expect(readUi().containsKey('multiPlatformRatingVersion'), isFalse);
       expect(store.metaPipeline.orderOf(MetaField.rating), [
         MetaSourceKind.bangumi,
         MetaSourceKind.douban,
         MetaSourceKind.imdb,
+        ...MetaPipeline.multiPlatformRatingSources,
       ]);
       blocker.deleteSync();
       await store.load();
       expect(readUi()['imdbRatingVersion'], 1);
+      expect(readUi()['multiPlatformRatingVersion'], 1);
       expect(readUi()['metaPipelineVersion'], 1);
       expect(readUi()['futureUi'], isTrue);
       expect(readUi()['metaPipeline']['rating'], {
         'mode': 'priority',
-        'order': ['bangumi', 'douban', 'imdb'],
+        'order': ['bangumi', 'douban', 'imdb', ...multiPlatformKeys],
         'ratingOption': {'keep': 1},
       });
       expect(
         (jsonDecode(file.readAsStringSync()) as Map)['futureRoot'],
         'keep',
       );
+    },
+  );
+
+  test(
+    'multi-platform migration appends missing sources once without re-adding manually disabled IMDb',
+    () async {
+      file.writeAsStringSync(
+        jsonEncode({
+          'ui': {
+            'metaPipelineVersion': 1,
+            'imdbRatingVersion': 1,
+            'metaPipeline': {
+              'rating': {
+                'mode': 'aggregate',
+                'order': ['douban', 'trakt', 'bangumi'],
+              },
+            },
+          },
+        }),
+      );
+      final store = UiPreferencesStore(path: file.path);
+
+      await store.load();
+
+      final expectedOrder = [
+        MetaSourceKind.douban,
+        MetaSourceKind.trakt,
+        MetaSourceKind.bangumi,
+        for (final source in MetaPipeline.multiPlatformRatingSources)
+          if (source != MetaSourceKind.trakt) source,
+      ];
+      expect(store.metaPipeline.orderOf(MetaField.rating), expectedOrder);
+      expect(readUi()['multiPlatformRatingVersion'], 1);
+      expect(readUi()['imdbRatingVersion'], 1);
+
+      // 手动停用某平台并保存，重启后不再追回。
+      expect(
+        await store.rememberMetaPipeline(
+          store.metaPipeline.toggleSource(
+            MetaField.rating,
+            MetaSourceKind.letterboxd,
+          ),
+        ),
+        isTrue,
+      );
+      final saved = file.readAsStringSync();
+      final reopened = UiPreferencesStore(path: file.path);
+      await reopened.load();
+      expect(
+        reopened.metaPipeline.orderOf(MetaField.rating),
+        expectedOrder.where((s) => s != MetaSourceKind.letterboxd).toList(),
+      );
+      expect(file.readAsStringSync(), saved);
     },
   );
 }

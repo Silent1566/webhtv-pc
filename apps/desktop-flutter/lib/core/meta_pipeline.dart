@@ -167,12 +167,20 @@ class MetaPipeline {
           MetaSourceKind.douban,
         ]),
         // 评分是「同时看几家」，不是「挑一家」：默认聚合，TMDB / 豆瓣 / Bangumi
-        // 各自的分并列显示（同源去重由页面负责）。
+        // 与 MDBList/OMDb 多平台分并列显示（同源去重由页面负责，无分不占位）。
         MetaField.rating => _aggregate(field, const [
           MetaSourceKind.tmdb,
           MetaSourceKind.douban,
           MetaSourceKind.bangumi,
           MetaSourceKind.imdb,
+          MetaSourceKind.rottenTomatoes,
+          MetaSourceKind.rottenTomatoesAudience,
+          MetaSourceKind.metacritic,
+          MetaSourceKind.trakt,
+          MetaSourceKind.letterboxd,
+          MetaSourceKind.myAnimeList,
+          MetaSourceKind.rogerEbert,
+          MetaSourceKind.mdblist,
         ]),
         MetaField.videos => _aggregate(field, const [
           MetaSourceKind.douban,
@@ -209,14 +217,26 @@ class MetaPipeline {
   /// 该字段按顺序尝试的来源（聚合模式同样按此顺序拼接）。
   List<MetaSourceKind> orderOf(MetaField field) => ruleOf(field).order;
 
-  /// 来源可用于哪些字段；IMDb 仅提供评分。
+  /// 来源可用于哪些字段；仅评分平台只提供评分。
   static bool supports(MetaSourceKind kind, MetaField field) => switch ((kind, field)) {
     (MetaSourceKind.douban || MetaSourceKind.tmdb, MetaField.videos) => true,
     (_, MetaField.videos) => false,
-    (MetaSourceKind.imdb, _) => field == MetaField.rating,
+    (final source, _) when source.isRatingOnly => field == MetaField.rating,
     (MetaSourceKind.source, _) => defaults.ruleOf(field).order.contains(kind),
     _ => true,
   };
+
+  /// MDBList/OMDb 独立多平台评分来源的默认追加顺序（不含 IMDb，供存量偏好一次性迁移）。
+  static const List<MetaSourceKind> multiPlatformRatingSources = [
+    MetaSourceKind.rottenTomatoes,
+    MetaSourceKind.rottenTomatoesAudience,
+    MetaSourceKind.metacritic,
+    MetaSourceKind.trakt,
+    MetaSourceKind.letterboxd,
+    MetaSourceKind.myAnimeList,
+    MetaSourceKind.rogerEbert,
+    MetaSourceKind.mdblist,
+  ];
 
   /// 爬虫源只提供当前资源自身的十个作品字段。
   static bool supportsSource(MetaField field) => supports(MetaSourceKind.source, field);

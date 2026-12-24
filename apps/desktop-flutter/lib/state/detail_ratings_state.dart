@@ -22,13 +22,16 @@ class DetailRatingsController extends ChangeNotifier {
   DetailRatingsController({
     required DetailRatingService service,
     required String Function() omdbApiKey,
+    String Function()? mdblistApiKey,
   }) : _service = service,
-       _omdbApiKey = omdbApiKey;
+       _omdbApiKey = omdbApiKey,
+       _mdblistApiKey = mdblistApiKey;
 
   final DetailRatingService _service;
 
   /// OMDb Key 在运行时才定（设置页保存后无需重建控制器）。
   final String Function() _omdbApiKey;
+  final String Function()? _mdblistApiKey;
 
   DetailRatings _ratings = const DetailRatings();
   DetailRatingRequest? _request;
@@ -67,7 +70,11 @@ class DetailRatingsController extends ChangeNotifier {
     DetailRatingValues values = DetailRatingValues.empty;
     var failed = false;
     try {
-      values = await _service.fetch(request, omdbApiKey: _omdbApiKey());
+      values = await _service.fetch(
+        request,
+        omdbApiKey: _omdbApiKey(),
+        mdblistApiKey: _mdblistApiKey?.call() ?? '',
+      );
     } catch (_) {
       // `DetailRatingService.fetch` 自己的契约是不抛，这里再兜一层：
       // 评分是增强信息，任何异常都不许打断详情页。

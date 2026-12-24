@@ -10,10 +10,12 @@ import 'package:webhtv_pc/core/meta_pipeline.dart';
 import 'package:webhtv_pc/core/meta_source.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
+import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/detail_rating_service.dart';
 import 'package:webhtv_pc/services/external_meta_service.dart';
 import 'package:webhtv_pc/services/imdb_rating_service.dart';
+import 'package:webhtv_pc/services/mdblist_service.dart';
 import 'package:webhtv_pc/services/site_service.dart';
 import 'package:webhtv_pc/services/tmdb_enrichment_service.dart';
 import 'package:webhtv_pc/services/tmdb_identity_service.dart';
@@ -23,6 +25,8 @@ import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/tmdb_state.dart';
 import 'package:webhtv_pc/ui/browse_pages.dart';
 import 'package:webhtv_pc/ui/common.dart';
+import 'package:webhtv_pc/ui/detail_ratings_section.dart';
+import 'package:webhtv_pc/ui/tmdb_detail_page.dart';
 import 'package:webhtv_pc/ui/theme.dart';
 
 import 'support/detail_test_seams.dart';
@@ -139,13 +143,16 @@ class _ScriptedRatings implements DetailRatingService {
 
   final DetailRatingValues values;
   int calls = 0;
+  final List<String> seenMdblistKeys = [];
 
   @override
   Future<DetailRatingValues> fetch(
     DetailRatingRequest request, {
     required String omdbApiKey,
+    String mdblistApiKey = '',
   }) async {
     calls++;
+    seenMdblistKeys.add(mdblistApiKey);
     return values;
   }
 
@@ -159,8 +166,10 @@ class _FixtureState extends AppState {
     required this._tmdbState,
     required TmdbService tmdbService,
     required this._legacyRatings,
+    TmdbConfig config = _settings,
     ExternalMetaService? external,
   }) : _tmdbService = tmdbService,
+       _tmdbConfig = config,
        super(
          paths: AppPaths.resolve(
            overrides: {
@@ -178,9 +187,22 @@ class _FixtureState extends AppState {
   final TmdbState _tmdbState;
   final TmdbService _tmdbService;
   final DetailRatingService _legacyRatings;
+  TmdbConfig _tmdbConfig;
+  final List<String> openedUrls = [];
 
   @override
-  TmdbConfig get tmdbConfig => _settings;
+  TmdbConfig get tmdbConfig => _tmdbConfig;
+
+  void setTmdbConfigForTest(TmdbConfig config) {
+    _tmdbConfig = config;
+    notifyListeners();
+  }
+
+  @override
+  Future<bool> openExternalUrl(String url) async {
+    openedUrls.add(url);
+    return true;
+  }
 
   @override
   TmdbState get tmdb => _tmdbState;
@@ -384,22 +406,23 @@ void main() {
       ]);
       expect(harness.requests, ['tt1234567'], reason: '停用后不得再发 IMDb 请求');
 
-      await tester.runAsync(
-        () => harness.state.setMetaPipeline(
-          harness.state.metaPipeline.toggleSource(
-            MetaField.rating,
-            MetaSourceKind.imdb,
-          ),
-        ),
-      );
-      await _settleIo(tester);
-      expect(_ratingLabels(tester), [
-        'TMDB 8.4',
-        '豆瓣 8.8',
-        'IMDb 8.1',
-        '烂番茄 91%',
-        'Metacritic 82/100',
-      ]);
+  await tester.runAsync(
+    () => harness.state.setMetaPipeline(
+      harness.state.metaPipeline.toggleSource(
+        MetaField.rating,
+        MetaSourceKind.imdb,
+      ),
+    ),
+  );
+  await _settleIo(tester);
+  // 重新启用后 IMDb 位于 MetaField.rating 末尾，详情页严格跟随用户设置顺序。
+  expect(_ratingLabels(tester), [
+    'TMDB 8.4',
+    '豆瓣 8.8',
+    '烂番茄 91%',
+    'Metacritic 82/100',
+    'IMDb 8.1',
+  ]);
       expect(harness.requests, ['tt1234567', 'tt1234567']);
       expect(harness.state.imdbRatingEnabled, isTrue);
 
@@ -463,6 +486,330 @@ void main() {
       expect(find.text('IMDb 7.3'), findsOneWidget);
       expect(find.text('IMDb 8.1'), findsNothing);
       expect(_ratingLabels(tester), ['TMDB 7.9', 'IMDb 7.3']);
+    },
+    timeout: const Timeout(Duration(seconds: 120)),
+  );
+
+  testWidgets(
+    'MDBList multi-platform scores render in pipeline order, respond to hide/reorder/mode/key changes, and expose direct links',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 950);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final dir = Directory.systemTemp.createTempSync('mdblist-detail');
+      final seenKeys = <String>[];
+      final mdblistClient = MockClient((request) async {
+        final key = request.url.queryParameters['apikey'] ?? '';
+        seenKeys.add(key);
+        return _json({
+          'score': key == 'mdb-key-2' ? 92 : 86,
+          'ids': {
+            'trakt': '100',
+            'imdb': 'tt1234567',
+            'mal': 5114,
+          },
+          'ratings': [
+            {'source': 'imdb', 'value': 8.3, 'votes': 2400000},
+            {
+              'source': 'tomatoes',
+              'value': 91,
+              'votes': 320,
+              'url': '/m/jia_work',
+            },
+            {'source': 'popcorn', 'value': 94, 'votes': 50000},
+            {
+              'source': 'metacritic',
+              'value': 82,
+              'votes': 60,
+              'url': '/movie/jia-work',
+            },
+            {
+              'source': 'trakt',
+              'value': 80,
+              'votes': 15000,
+              'url': 'https://trakt.tv/movies/jia-work',
+            },
+            {
+              'source': 'letterboxd',
+              'value': 4.1,
+              'votes': 88000,
+              'url': 'https://letterboxd.com/film/jia-work/',
+            },
+            {
+              'source': 'myanimelist',
+              'value': 8.8,
+              'votes': 120000,
+              'url': 'https://myanimelist.net/anime/5114',
+            },
+            {
+              'source': 'rogerebert',
+              'value': 3.5,
+              'url': 'https://www.rogerebert.com/reviews/jia-work',
+            },
+          ],
+        });
+      });
+      final mdblist = MdblistService(client: mdblistClient);
+      final tmdbClient = _tmdbClient({
+        21: _detailFixture(21, _vodA.vodName, 'tt1234567', 8.4),
+      });
+      const initialConfig = TmdbConfig(
+        apiKey: 'fixture',
+        mdblistApiKey: 'mdb-key-1',
+      );
+      final service = TmdbService(
+        config: () => initialConfig,
+        client: tmdbClient,
+      );
+      final tmdb = TmdbState(
+        config: () => initialConfig,
+        service: service,
+        identityService: TmdbIdentityService(
+          config: () => initialConfig,
+          service: service,
+          store: InMemoryTmdbMatchStore(),
+        ),
+        seasonService: TmdbSeasonService(store: InMemoryTmdbSeasonStore()),
+        enrichmentService: TmdbEnrichmentService(
+          service: service,
+          config: () => initialConfig,
+        ),
+      );
+      late _FixtureState state;
+      final ratingService = DetailRatingService(
+        mdblist: mdblist,
+        douban: ({required title, required mediaType, required year}) async =>
+            8.9,
+        enabledRatingSources: () => state.enabledDetailRatingSources,
+      );
+      final external = ExternalMetaService(
+        enabled: () => state.externalMetaEnabled,
+        pipeline: () => state.metaPipeline,
+      );
+      state = _FixtureState(
+        dir: dir,
+        tmdbState: tmdb,
+        tmdbService: service,
+        legacyRatings: ratingService,
+        config: initialConfig,
+        external: external,
+      );
+      addTearDown(() {
+        state.dispose();
+        tmdb.dispose();
+        service.close();
+        ratingService.close();
+        mdblist.close();
+        deleteTempDirBestEffortSync(dir);
+      });
+
+      await tester.runAsync(state.bootstrap);
+      await tmdb.loadForVod(_vodA, siteKey: 'current', siteName: '当前站源');
+      state.seedDetailForTest(vod: _vodA);
+
+      final theme = buildAppTheme(Brightness.dark);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.copyWith(
+            textTheme: theme.textTheme.apply(fontFamily: 'FixtureCJK'),
+          ),
+          home: DetailPage(state: state, vod: _vodA),
+        ),
+      );
+      await _settleIo(tester);
+
+      expect(seenKeys, ['mdb-key-1']);
+      expect(_ratingLabels(tester), [
+        'TMDB 8.4',
+        '豆瓣 8.9',
+        'IMDb 8.3',
+        '烂番茄 91%',
+        '爆米花 94%',
+        'Metacritic 82/100',
+        'Trakt 80%',
+        'Letterboxd 4.1/5',
+        'MAL 8.8',
+        'RogerEbert 3.5/4',
+        'MDBList 8.6',
+      ]);
+
+      // 自定义排序并关闭 Letterboxd：评分标签跟随排序与隐藏，页尾外链保留 Letterboxd 入口。
+      await tester.runAsync(
+        () => state.setMetaPipeline(
+          state.metaPipeline.withRule(
+            const MetaFieldRule(
+              field: MetaField.rating,
+              mode: MetaFieldMode.aggregate,
+              order: [
+                MetaSourceKind.mdblist,
+                MetaSourceKind.trakt,
+                MetaSourceKind.tmdb,
+                MetaSourceKind.imdb,
+              ],
+            ),
+          ),
+        ),
+      );
+      await _settleIo(tester);
+
+      expect(_ratingLabels(tester), [
+        'MDBList 8.6',
+        'Trakt 80%',
+        'TMDB 8.4',
+        'IMDb 8.3',
+      ]);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('detail-rating-tags')),
+          matching: find.textContaining('Letterboxd'),
+        ),
+        findsNothing,
+      );
+      // 滚动到页尾外链区验证外链顺延保留并可打开。
+      final scrollView = tester.widget<CustomScrollView>(
+        find.byType(CustomScrollView).first,
+      );
+      final scrollable = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byWidget(scrollView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      scrollable.position.jumpTo(scrollable.position.maxScrollExtent);
+      await _settleIo(tester);
+      expect(find.byType(DetailRatingsSection), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail-ratings-mdblist')), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail-ratings-trakt')), findsOneWidget);
+      expect(find.byKey(const ValueKey('detail-ratings-letterboxd')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('detail-ratings-trakt')));
+      await tester.tap(find.byKey(const ValueKey('detail-ratings-trakt')));
+      await tester.pump();
+      expect(state.openedUrls.last, 'https://trakt.tv/movies/jia-work');
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('detail-ratings-letterboxd')),
+      );
+      await tester.tap(find.byKey(const ValueKey('detail-ratings-letterboxd')));
+      await tester.pump();
+      expect(state.openedUrls.last, 'https://letterboxd.com/film/jia-work/');
+      scrollable.position.jumpTo(0);
+      await _settleIo(tester);
+
+      // 切换到优先模式：只展示顺序中的第一个有效评分（MDBList）。
+      await tester.runAsync(
+        () => state.setMetaPipeline(
+          state.metaPipeline.withRule(
+            const MetaFieldRule(
+              field: MetaField.rating,
+              mode: MetaFieldMode.priority,
+              order: [
+                MetaSourceKind.mdblist,
+                MetaSourceKind.trakt,
+                MetaSourceKind.tmdb,
+              ],
+            ),
+          ),
+        ),
+      );
+      await _settleIo(tester);
+      expect(_ratingLabels(tester), ['MDBList 8.6']);
+
+      // 更换 mdblistApiKey 后立即触发重查并刷新评分。
+      state.setTmdbConfigForTest(
+        const TmdbConfig(apiKey: 'fixture', mdblistApiKey: 'mdb-key-2'),
+      );
+      await _settleIo(tester);
+      expect(seenKeys.last, 'mdb-key-2');
+      expect(_ratingLabels(tester), ['MDBList 9.2']);
+    },
+    timeout: const Timeout(Duration(seconds: 120)),
+  );
+
+  testWidgets(
+    'TmdbDetailPage passes mdblistApiKey, refreshes on key update, and honors ratingSourceOrder/ratingMode',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 950);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final tmdbClient = _tmdbClient({
+        21: _detailFixture(21, _vodA.vodName, 'tt1234567', 8.4),
+      });
+      final service = TmdbService(config: () => _settings, client: tmdbClient);
+      final seenKeys = <String>[];
+      final mdblist = MdblistService(
+        client: MockClient((request) async {
+          final key = request.url.queryParameters['apikey'] ?? '';
+          seenKeys.add(key);
+          return _json({
+            'score': key == 'mdb-v2' ? 91 : 85,
+            'ratings': [
+              {'source': 'letterboxd', 'value': 4.2, 'votes': 12000},
+              {'source': 'imdb', 'value': 8.3, 'votes': 500000},
+            ],
+          });
+        }),
+      );
+      final ratingService = DetailRatingService(mdblist: mdblist);
+      addTearDown(() {
+        service.close();
+        ratingService.close();
+        mdblist.close();
+      });
+
+      final identity = TmdbIdentity.of(TmdbMediaType.movie, 21)!;
+      final theme = buildAppTheme(Brightness.dark);
+      Widget buildPage({
+        required String mdblistApiKey,
+        required List<RatingSource> order,
+        MetaFieldMode mode = MetaFieldMode.aggregate,
+      }) => MaterialApp(
+        theme: theme.copyWith(
+          textTheme: theme.textTheme.apply(fontFamily: 'FixtureCJK'),
+        ),
+        home: TmdbDetailPage(
+          service: service,
+          identity: identity,
+          ratingService: ratingService,
+          mdblistApiKey: mdblistApiKey,
+          ratingSourceOrder: order,
+          ratingMode: mode,
+        ),
+      );
+
+      await tester.pumpWidget(
+        buildPage(
+          mdblistApiKey: 'mdb-v1',
+          order: const [
+            RatingSource.letterboxd,
+            RatingSource.mdblist,
+            RatingSource.tmdb,
+          ],
+        ),
+      );
+      await _settleIo(tester);
+      expect(seenKeys, ['mdb-v1']);
+      expect(_ratingLabels(tester), [
+        'Letterboxd 4.2/5',
+        'MDBList 8.5',
+        'TMDB 8.4',
+      ]);
+
+      // 更新 mdblistApiKey 并切换到 priority 模式。
+      await tester.pumpWidget(
+        buildPage(
+          mdblistApiKey: 'mdb-v2',
+          order: const [
+            RatingSource.mdblist,
+            RatingSource.letterboxd,
+            RatingSource.tmdb,
+          ],
+          mode: MetaFieldMode.priority,
+        ),
+      );
+      await _settleIo(tester);
+      expect(seenKeys, ['mdb-v1', 'mdb-v2']);
+      expect(_ratingLabels(tester), ['MDBList 9.1']);
     },
     timeout: const Timeout(Duration(seconds: 120)),
   );
