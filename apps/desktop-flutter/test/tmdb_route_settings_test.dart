@@ -518,16 +518,18 @@ void main() {
     await openForm(tester, TmdbSettingsPage(state: state));
 
     // 打开页面就显示解析后的地址：哨兵只存在于配置与磁盘里。
-    final image = tester.widget<TextField>(
-      find.byKey(const ValueKey('tmdb-image-base')),
-    );
-    expect(image.controller!.text, state.tmdbConfig.imageBase);
-    expect(image.controller!.text.endsWith('/t/p/w342'), isTrue);
+    await reach(tester, 'tmdb-api-base');
     final api = tester.widget<TextField>(
       find.byKey(const ValueKey('tmdb-api-base')),
     );
     expect(api.controller!.text, isNot('auto'));
     expect(api.controller!.text.endsWith('/3'), isTrue);
+    await reach(tester, 'tmdb-image-base');
+    final image = tester.widget<TextField>(
+      find.byKey(const ValueKey('tmdb-image-base')),
+    );
+    expect(image.controller!.text, state.tmdbConfig.imageBase);
+    expect(image.controller!.text.endsWith('/t/p/w342'), isTrue);
 
     await reach(tester, 'tmdb-route-status');
     expect(

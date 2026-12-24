@@ -215,6 +215,7 @@ void main() {
       'lastSiteKey': 'site_b',
       'metaPipelineVersion': 1,
       'imdbRatingVersion': 1,
+      'multiPlatformRatingVersion': 1,
     });
     expect(
       (decoded['tmdb'] as Map)['apiKey'],
