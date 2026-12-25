@@ -755,7 +755,13 @@ void main() {
     );
     expect(traktOnly.trakt, '85%');
     expect(traktOnly.letterboxd, isEmpty);
-    expect(calls, 3);
+    // 平台开关只改变评分过滤结果，不必重取同一 Key 的作品响应。
+    expect(calls, 2);
+    enabled = {RatingSource.letterboxd};
+    final letterboxdOnly = await service.fetch(movie, omdbApiKey: '', mdblistApiKey: 'k2');
+    expect(letterboxdOnly.trakt, isEmpty);
+    expect(letterboxdOnly.letterboxd, isNotEmpty);
+    expect(calls, 2);
   });
 
   test('fromServices 借用 MdblistService 时不关闭它，自建时随 close 释放', () async {

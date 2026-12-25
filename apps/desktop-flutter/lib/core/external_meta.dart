@@ -49,8 +49,7 @@ class MetaIdentity {
     int? id,
   ) {
     if (kind == null ||
-        kind == MetaSourceKind.source ||
-        kind.isRatingOnly ||
+        (kind != MetaSourceKind.tmdb && !kind.isFallback) ||
         mediaType == null ||
         id == null ||
         id <= 0) {

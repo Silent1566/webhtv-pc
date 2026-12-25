@@ -4,6 +4,7 @@ library;
 
 import '../core/external_detail_meta.dart';
 import '../core/tmdb_detail_model.dart';
+import '../core/tmdb_identity.dart';
 import '../core/tmdb_media.dart';
 import '../core/external_meta.dart';
 import '../core/imdb_rating.dart';
@@ -12,6 +13,7 @@ import '../core/protocol.dart';
 import '../core/source_meta_resolver.dart';
 import '../core/meta_source.dart';
 import 'bangumi_service.dart';
+import 'mdblist_service.dart';
 import 'tmdb_service.dart';
 import 'wikidata_service.dart';
 import 'douban_recommendation_service.dart';
@@ -42,6 +44,8 @@ class ExternalMetaService {
     BangumiService? bangumi,
     WikidataService? wikidata,
     TmdbService? tmdb,
+    MdblistService? mdblist,
+    String Function()? mdblistApiKey,
     Future<ImdbRating> Function(String imdbId)? imdbRating,
     MetaPipeline Function()? pipeline,
     TmdbDetailData? Function()? tmdbDetail,
@@ -53,6 +57,8 @@ class ExternalMetaService {
        _bangumi = bangumi, // ignore: prefer_initializing_formals
        _wikidata = wikidata, // ignore: prefer_initializing_formals
        _tmdb = tmdb, // ignore: prefer_initializing_formals
+       _mdblist = mdblist, // ignore: prefer_initializing_formals
+       _mdblistApiKey = mdblistApiKey, // ignore: prefer_initializing_formals
        _imdbRating = imdbRating, // ignore: prefer_initializing_formals
        _pipeline = pipeline, // ignore: prefer_initializing_formals
        _tmdbDetail = tmdbDetail, // ignore: prefer_initializing_formals
@@ -65,6 +71,9 @@ class ExternalMetaService {
 
   /// TMDB 客户端：只用于「按 IMDb 编号确定性映射」，不参与内容抓取。
   final TmdbService? _tmdb;
+  // 借用 AppState 的客户端，不能在此关闭。
+  final MdblistService? _mdblist;
+  final String Function()? _mdblistApiKey;
   final Future<ImdbRating> Function(String imdbId)? _imdbRating;
 
   /// 当前这趟解析拿到的 IMDb 编号（确定性映射的唯一输入）。
@@ -157,6 +166,54 @@ class ExternalMetaService {
     return pending;
   }
 
+  /// 仅使用有明确类型的 TMDB 编号，绝不把豆瓣或 Bangumi 的数字编号当作 TMDB。
+  static TmdbIdentity? _sourceIdentity(Vod source) =>
+      source.recommendation?.identity ??
+      TmdbIdentity.from(source.extra['media_type'], source.extra['tmdb_id']) ??
+      source.tmdb?.identity;
+
+  Future<List<TmdbVideo>> mdblistVideos({
+    TmdbIdentity? identity,
+    Vod? source,
+    String imdbId = '',
+    bool? isTv,
+  }) async {
+    final api = _mdblist;
+    final key = _mdblistApiKey?.call().trim() ?? '';
+    if (!isEnabled || api == null || key.isEmpty) return const [];
+    final id = identity ?? (source == null ? null : _sourceIdentity(source));
+    if (id == null && isTv == null) return const [];
+    return api.videos(
+      apiKey: key, tmdbId: id?.tmdbId ?? 0, imdbId: imdbId,
+      mediaType: id?.mediaType ?? (isTv! ? TmdbMediaType.tv : TmdbMediaType.movie),
+    );
+  }
+
+  /// 纯 TMDB 页没有爬虫源，也不触发豆瓣等来源的片名搜索。
+  Future<TmdbDetailData?> enrichTmdb(TmdbDetailData data, TmdbIdentity identity) async {
+    final api = _mdblist;
+    final key = _mdblistApiKey?.call().trim() ?? '';
+    if (!isEnabled || api == null || key.isEmpty) return null;
+    final generation = _generation;
+    final rules = pipeline;
+    final providers = await SourceMetaResolver.loadProviders(
+      pipeline: rules,
+      tmdb: data,
+      load: (kind) async {
+        if (kind != MetaSourceKind.mdblist) return null;
+        return api.metadata(
+          apiKey: key,
+          tmdbId: identity.tmdbId,
+          mediaType: identity.mediaType,
+        );
+      },
+    );
+    if (!_current(generation) || providers.isEmpty) return null;
+    return SourceMetaResolver.resolve(
+      pipeline: rules, tmdb: data, providers: providers,
+    );
+  }
+
   /// Raw snapshots for configurable work fields, independent of the legacy
   /// mixed primary detail used by ratings/comments.
   Future<MetaFieldSnapshots> resolveFields(
@@ -188,6 +245,29 @@ class ExternalMetaService {
       pipeline: effective, source: source, tmdb: tmdb,
       load: (kind) async {
         if (!_current(generation)) return null;
+        if (kind == MetaSourceKind.mdblist) {
+          final api = _mdblist;
+          final key = _mdblistApiKey?.call().trim() ?? '';
+          if (api == null || key.isEmpty) return null;
+          final pinnedDetail = raw[pinnedKind];
+          // 手动绑定时只按该作品的 IMDb 编号补缺，不能借用旧的自动匹配。
+          final id = pinnedDetail != null ? null
+              : tmdbIdentity?.kind == MetaSourceKind.tmdb
+              ? TmdbIdentity.of(tmdbIdentity!.mediaType, tmdbIdentity.id)
+              : TmdbIdentity.of(tmdb?.mediaType, tmdb?.tmdbId) ?? _sourceIdentity(source);
+          final matched = pinnedDetail ?? raw.values.whereType<ExternalDetail>()
+              .where((d) => d.imdbId.isNotEmpty).firstOrNull;
+          final imdb = pinnedDetail?.imdbId ?? (query.imdbId.isNotEmpty
+              ? query.imdbId
+              : matched?.imdbId ?? asNonEmptyString(source.extra['imdb_id']) ?? '');
+          final type = id?.mediaType ?? matched?.identity.mediaType ??
+              TmdbMediaType.parse(source.extra['media_type']) ??
+              (query.isTv == null ? null : query.isTv! ? TmdbMediaType.tv : TmdbMediaType.movie);
+          if (type == null) return null;
+          return api.metadata(
+            apiKey: key, tmdbId: id?.tmdbId ?? 0, imdbId: imdb, mediaType: type,
+          );
+        }
         if (!raw.containsKey(kind)) {
           raw[kind] = switch (kind) {
             MetaSourceKind.douban => await _doubanDetail(query, generation,

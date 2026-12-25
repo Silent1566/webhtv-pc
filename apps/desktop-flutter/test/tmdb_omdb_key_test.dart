@@ -150,7 +150,7 @@ void main() {
       final mdblistWidget = tester.widget<TextField>(mdblistField);
       expect(mdblistWidget.obscureText, isTrue);
       expect(mdblistWidget.decoration?.labelText, 'MDBList API Key（可选）');
-      expect(mdblistWidget.decoration?.hintText, '仅用于多平台评分，留空则不请求');
+      expect(mdblistWidget.decoration?.hintText, '用于作品元数据和多平台评分，留空则不请求');
       expect(
         mdblistWidget.decoration?.helperText,
         '支持 IMDb / 烂番茄 / 爆米花 / Metacritic / Trakt / Letterboxd / MAL / RogerEbert / MDBList；同时配置 OMDb 时优先 MDBList 并由 OMDb 补缺',
