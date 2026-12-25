@@ -1179,7 +1179,7 @@ class _TmdbSettingsPageState extends State<TmdbSettingsPage> {
                       obscureText: !_showMdblistKey,
                       decoration: const InputDecoration(
                         labelText: 'MDBList API Key（可选）',
-                        hintText: '仅用于多平台评分，留空则不请求',
+                        hintText: '用于作品元数据和多平台评分，留空则不请求',
                         helperText:
                             '支持 IMDb / 烂番茄 / 爆米花 / Metacritic / Trakt / Letterboxd / MAL / RogerEbert / MDBList；同时配置 OMDb 时优先 MDBList 并由 OMDb 补缺',
                         helperMaxLines: 3,

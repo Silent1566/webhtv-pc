@@ -193,6 +193,7 @@ import '../services/unidbg_runtime.dart';
 import '../services/spider_router.dart';
 import '../services/ai_config_store.dart';
 import '../services/detail_rating_service.dart';
+import '../services/mdblist_service.dart';
 import '../services/douban_recommendation_service.dart';
 import '../services/external_meta_service.dart';
 import '../services/storage.dart';
@@ -2415,11 +2416,19 @@ class AppState extends ChangeNotifier
         cacheDirectory: Directory(paths.cacheDir),
       );
 
-  /// 详情页外部评分（豆瓣 + 可选 OMDb）。
+  // 评分、作品资料和预告片按同一作品和语言共享请求，生命周期归 AppState。
+  MdblistService? _mdblist;
+  MdblistService get _mdblistService => _mdblist ??= MdblistService(
+    language: () => tmdbConfig.language,
+    log: log,
+  );
+
+  /// 详情页外部评分（豆瓣、MDBList、OMDb 等）。
   ///
   /// 惰性创建：没进过详情页的会话不持有任何评分客户端。
   DetailRatingService get detailRatingService =>
       _detailRatingService ??= DetailRatingService.fromServices(
+        mdblist: _mdblistService,
         cacheDirectory: Directory(paths.cacheDir),
         log: log,
         imdb: imdbRatingService,
@@ -2436,6 +2445,8 @@ class AppState extends ChangeNotifier
   /// 失败一律退化成「取不到」，详情页保持站源字段的样子。
   ExternalMetaService get externalMetaService =>
       _externalMetaService ??= ExternalMetaService(
+        mdblist: _mdblistService,
+        mdblistApiKey: () => tmdbConfig.mdblistApiKey,
         enabled: () => externalMetaEnabled,
         pipeline: () => metaPipeline,
         // 只用于按 IMDb 编号做确定性跨源映射（只读，不抓内容）。
@@ -2549,7 +2560,7 @@ class AppState extends ChangeNotifier
     _externalMetaService?.clearCache();
     final videos = metaPipeline.ruleOf(MetaField.videos);
     if (videos.mode == MetaFieldMode.priority &&
-        videos.order.firstOrNull == MetaSourceKind.douban &&
+        videos.order.firstOrNull != MetaSourceKind.tmdb &&
         videos.order.contains(MetaSourceKind.tmdb)) {
       _reloadRelatedTmdbVideos();
     }
@@ -5454,7 +5465,8 @@ class AppState extends ChangeNotifier
       final videos = metaPipeline.ruleOf(MetaField.videos);
       return externalMetaEnabled &&
           videos.mode == MetaFieldMode.priority &&
-          videos.order.firstOrNull == MetaSourceKind.douban;
+          videos.order.contains(MetaSourceKind.tmdb) &&
+          videos.order.firstOrNull != MetaSourceKind.tmdb;
     },
     onMatched: _rememberDetailIdentity,
   );
@@ -14729,6 +14741,7 @@ class AppState extends ChangeNotifier
     _homeRecommendationSignals = null;
     _recommendationDependencies?.close();
     _detailRatingService?.close();
+    _mdblist?.close();
     _externalMetaService?.close();
     _imdbRatingService?.close();
     _tmdbHomeRecommendations?.close();

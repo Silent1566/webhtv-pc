@@ -71,8 +71,8 @@ enum MetaSourceKind {
     MetaSourceKind.trakt ||
     MetaSourceKind.letterboxd ||
     MetaSourceKind.myAnimeList ||
-    MetaSourceKind.rogerEbert ||
-    MetaSourceKind.mdblist => true,
+    MetaSourceKind.rogerEbert => true,
+    MetaSourceKind.mdblist ||
     MetaSourceKind.tmdb ||
     MetaSourceKind.douban ||
     MetaSourceKind.bangumi ||
@@ -80,10 +80,11 @@ enum MetaSourceKind {
     MetaSourceKind.source => false,
   };
 
-  /// 可按外部身份请求的兜底源；爬虫源只读取当前资源，不具备外部身份。
+  /// MDBList 借用 TMDB / IMDb 编号，不创建独立的作品或人物身份。
   bool get isFallback =>
       this != MetaSourceKind.tmdb &&
       this != MetaSourceKind.source &&
+      this != MetaSourceKind.mdblist &&
       !isRatingOnly;
 
   /// 从机器名反解；无法识别返回 `null`。

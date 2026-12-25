@@ -146,6 +146,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   TmdbLoadPhase _phase = TmdbLoadPhase.idle;
   AppError? _error;
   TmdbDetailData? _data;
+  TmdbDetailData? _enrichedData;
+  int _metadataGeneration = 0;
+  List<MetaFieldRule> _workRules = const [];
   final _backdropReadiness = TmdbBackdropReadiness();
   List<TmdbEpisodeCard> _episodeCards = const [];
   List<TmdbItem> _recommendations = const [];
@@ -226,9 +229,16 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     if (oldWidget.identity != widget.identity ||
         oldWidget.service != widget.service) {
       unawaited(_load());
-    } else if (_data != null &&
-        (oldWidget.externalMeta != widget.externalMeta ||
-            !_sameVideoRule(_videoRule, _currentVideoRule))) {
+      return;
+    }
+    if (_data == null) return;
+    final providerChanged = oldWidget.externalMeta != widget.externalMeta ||
+        oldWidget.mdblistApiKey != widget.mdblistApiKey;
+    if (_phase == TmdbLoadPhase.ready &&
+        (providerChanged || !listEquals(_workRules, _currentWorkRules))) {
+      unawaited(_enrichMetadata());
+    }
+    if (providerChanged || !_sameVideoRule(_videoRule, _currentVideoRule)) {
       unawaited(_loadVideos(_generation, _selectedSeason));
     }
   }
@@ -252,7 +262,9 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     if (_disposed) return;
     final generation = ++_generation;
     _videoGeneration++;
+    _metadataGeneration++;
     setState(() {
+      _enrichedData = null;
       _phase = TmdbLoadPhase.loading;
       _error = null;
       _data = widget.initialItem == null
@@ -299,6 +311,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         unawaited(_loadEpisodes(generation, selected));
       }
       unawaited(_loadVideos(generation, selected));
+      unawaited(_enrichMetadata());
     } on TmdbCancelledException {
       if (_disposed || generation != _generation) return;
       setState(() => _phase = TmdbLoadPhase.idle);
@@ -331,6 +344,29 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         _phase = TmdbLoadPhase.failed;
       });
     }
+  }
+
+  List<MetaFieldRule> get _currentWorkRules {
+    final external = widget.externalMeta;
+    if (external == null || !external.isEnabled) return const [];
+    final rules = external.pipeline;
+    return MetaField.values
+        .where(MetaPipeline.supportsSource)
+        .map(rules.ruleOf)
+        .toList();
+  }
+
+  // 先展示 TMDB，再按字段规则补充资料，不让外部请求阻塞首屏。
+  Future<void> _enrichMetadata() async {
+    final request = ++_metadataGeneration;
+    _workRules = _currentWorkRules;
+    _enrichedData = null;
+    final external = widget.externalMeta;
+    final data = _data;
+    if (external == null || _workRules.isEmpty || data == null) return;
+    final enriched = await external.enrichTmdb(data, widget.identity);
+    if (_disposed || request != _metadataGeneration || enriched == null) return;
+    setState(() => _enrichedData = enriched);
   }
 
   Future<void> _loadEpisodes(int generation, int season) async {
@@ -403,6 +439,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
     );
     var douban = const <TmdbVideo>[];
     var tmdb = const <TmdbVideo>[];
+    var mdblist = const <TmdbVideo>[];
     bool current() =>
         !_disposed && generation == _generation && request == _videoGeneration;
     setState(() => _videos = const []);
@@ -414,6 +451,8 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
         videos = switch (source) {
           MetaSourceKind.douban =>
             await external?.doubanVideos(query) ?? const [],
+          MetaSourceKind.mdblist =>
+            await external?.mdblistVideos(identity: widget.identity) ?? const [],
           MetaSourceKind.tmdb => await service.videos(
             item,
             seasonNumber: season >= 0 ? season : null,
@@ -426,8 +465,11 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
       if (!current()) return;
       if (source == MetaSourceKind.douban) douban = videos;
       if (source == MetaSourceKind.tmdb) tmdb = videos;
+      if (source == MetaSourceKind.mdblist) mdblist = videos;
       setState(() {
-        _videos = selectRelatedVideos(rule, douban: douban, tmdb: tmdb);
+        _videos = selectRelatedVideos(
+          rule, douban: douban, tmdb: tmdb, mdblist: mdblist,
+        );
       });
     }
 
@@ -466,7 +508,7 @@ class _TmdbDetailPageState extends State<TmdbDetailPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final data = _data;
+    final data = _enrichedData ?? _data;
     final backdropUrls = data?.backdropUrls ?? const <String>[];
     _backdropReadiness.resetFor(backdropUrls, fallbackUrl: data?.posterUrl);
     final search = TextButton.icon(

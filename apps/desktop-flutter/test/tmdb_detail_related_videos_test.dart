@@ -13,6 +13,7 @@ import 'package:webhtv_pc/core/tmdb_detail_model.dart';
 import 'package:webhtv_pc/core/tmdb_source_payload.dart';
 import 'package:webhtv_pc/core/tmdb_media.dart';
 import 'package:webhtv_pc/services/external_meta_service.dart';
+import 'package:webhtv_pc/services/mdblist_service.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
@@ -131,6 +132,90 @@ TmdbSourcePayload _episodePayload({bool withVideos = true}) =>
     })!;
 
 void main() {
+  testWidgets('MDBList 切换来源或停用时撤回旧资料并忽略迟到响应', (tester) async {
+    final lateResponse = Completer<http.Response>();
+    var key = 'first';
+    var enabled = true;
+    var preferMdb = true;
+    final client = MdblistService(
+      client: MockClient((request) async {
+        if (request.url.queryParameters['apikey'] == 'first') {
+          return _json({'title': '外部标题'});
+        }
+        return lateResponse.future;
+      }),
+    );
+    addTearDown(client.close);
+    final external = ExternalMetaService(
+      mdblist: client,
+      mdblistApiKey: () => key,
+      enabled: () => enabled,
+      pipeline: () => MetaPipeline.fromJson({
+        'title': {
+          'order': preferMdb ? ['mdblist', 'tmdb'] : ['tmdb', 'mdblist'],
+        },
+        'videos': {'order': []},
+      }),
+    );
+    addTearDown(external.close);
+    final service = _tmdb((_) async => _json({'id': 42, 'title': 'TMDB 原值'}));
+    Future<void> refresh() async {
+      await _showDetail(tester, service: service, external: external);
+      await tester.pump();
+    }
+    String title() => tester.widget<TmdbDetailView>(find.byType(TmdbDetailView)).data.title;
+    await refresh();
+    expect(title(), '外部标题');
+    preferMdb = false;
+    await refresh();
+    expect(title(), 'TMDB 原值');
+    preferMdb = true;
+    await refresh();
+    expect(title(), '外部标题');
+    enabled = false;
+    await refresh();
+    expect(title(), 'TMDB 原值');
+    key = 'second';
+    enabled = true;
+    await refresh();
+    enabled = false;
+    await refresh();
+    lateResponse.complete(_json({'title': '迟到的标题'}));
+    await tester.pumpAndSettle();
+    expect(title(), 'TMDB 原值');
+  });
+
+  testWidgets('MDBList 作品字段和预告片按规则进入纯 TMDB 页并共享请求', (tester) async {
+    final calls = <Uri>[];
+    final client = MdblistService(client: MockClient((request) async {
+      calls.add(request.url);
+      return _json({
+        'title': '新标题', 'description': '补缺简介', 'runtime': 126,
+        'trailer': 'https://youtu.be/WKuZJjPSLXQ',
+      });
+    }));
+    addTearDown(client.close);
+    final external = ExternalMetaService(
+      mdblist: client,
+      mdblistApiKey: () => 'test',
+      pipeline: () => MetaPipeline.fromJson({
+        'title': {'order': ['mdblist', 'tmdb']},
+        'videos': {'order': ['mdblist']},
+      }),
+    );
+    addTearDown(external.close);
+    final service = _tmdb((_) async => _json({'id': 42, 'title': '原有标题'}));
+    await _showDetail(tester, service: service, external: external);
+    await tester.pumpAndSettle();
+    final data = tester.widget<TmdbDetailView>(find.byType(TmdbDetailView)).data;
+    expect(data.title, '新标题');
+    expect(data.overview, '补缺简介');
+    expect(data.runtime, 126);
+    expect(data.tmdbId, 42);
+    expect(_videoNames(tester), ['预告片']);
+    expect(calls.single.path, '/tmdb/movie/42');
+  });
+
   for (final mode in MetaFieldMode.values) {
     testWidgets('disabled external metadata skips Douban before TMDB ($mode)', (
       tester,

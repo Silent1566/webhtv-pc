@@ -154,7 +154,8 @@ void main() {
       );
       expect(refetched.trakt, '84%');
       expect(refetched.rottenTomatoes, '91%');
-      expect(calls, 2);
+      // 重新启用时从未过滤的作品响应重算，不复用上一次被过滤的结果。
+      expect(calls, 1);
     },
   );
 }

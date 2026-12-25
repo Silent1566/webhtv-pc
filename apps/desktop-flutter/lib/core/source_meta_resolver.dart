@@ -41,11 +41,11 @@ abstract final class SourceMetaResolver {
   /// snapshot serves every field, but its identity never labels mixed data.
   static Future<Map<MetaSourceKind, TmdbDetailData>> loadProviders({
     required MetaPipeline pipeline,
-    required Vod source,
+    Vod? source,
     TmdbDetailData? tmdb,
     required Future<TmdbDetailData?> Function(MetaSourceKind) load,
   }) async {
-    final local = sourceDetailMeta(source);
+    final local = source == null ? null : sourceDetailMeta(source);
     final loaded = <MetaSourceKind, TmdbDetailData?>{};
     for (final field in MetaField.values.where(MetaPipeline.supportsSource)) {
       for (final kind in pipeline.orderOf(field)) {
@@ -74,17 +74,20 @@ abstract final class SourceMetaResolver {
 
   static TmdbDetailData resolve({
     required MetaPipeline pipeline,
-    required Vod source,
+    Vod? source,
     TmdbDetailData? tmdb,
     Map<MetaSourceKind, TmdbDetailData> providers = const {},
     TmdbDetailData? primary,
   }) {
     final snapshots = {
       ...providers,
-      MetaSourceKind.source: sourceDetailMeta(source),
+      if (source != null) MetaSourceKind.source: sourceDetailMeta(source),
       MetaSourceKind.tmdb: ?tmdb,
     };
-    final base = tmdb ?? primary ?? const TmdbDetailData();
+    final mdb = providers[MetaSourceKind.mdblist];
+    final base = tmdb ?? primary ?? mdb ?? const TmdbDetailData();
+    // 不可独立排序的伴随资料只补缺，绝不覆盖主作品或评分。
+    final extra = mdb ?? const TmdbDetailData();
     List<TmdbDetailData> selected(MetaField field) {
       final values = <TmdbDetailData>[];
       for (final kind in pipeline.orderOf(field)) {
@@ -95,6 +98,8 @@ abstract final class SourceMetaResolver {
           break;
         }
       }
+      // 纯 TMDB 页面保留未配置其它有效来源的原始字段。
+      if (source == null && values.isEmpty && tmdb != null) values.add(tmdb);
       return values;
     }
 
@@ -128,7 +133,7 @@ abstract final class SourceMetaResolver {
       tmdbId: base.tmdbId,
       mediaType: base.mediaType,
       title: first(MetaField.title).title,
-      originalTitle: base.originalTitle,
+      originalTitle: _text(base.originalTitle) ? base.originalTitle : extra.originalTitle,
       overview: first(MetaField.overview).overview,
       tagline: base.tagline,
       posterUrl: poster.posterUrl,
@@ -149,14 +154,14 @@ abstract final class SourceMetaResolver {
       countries: strings(MetaField.countries, (d) => d.countries),
       languages: strings(MetaField.languages, (d) => d.languages),
       releaseDate: first(MetaField.releaseDate).releaseDate,
-      networks: base.networks,
+      networks: base.networks.isNotEmpty ? base.networks : extra.networks,
       rating: base.rating,
       ratingSourceLabel: base.ratingSourceLabel,
       voteCount: base.voteCount,
-      runtime: base.runtime,
-      seasonCount: base.seasonCount,
-      episodeCount: base.episodeCount,
-      status: base.status,
+      runtime: base.runtime > 0 ? base.runtime : extra.runtime,
+      seasonCount: base.seasonCount > 0 ? base.seasonCount : extra.seasonCount,
+      episodeCount: base.episodeCount > 0 ? base.episodeCount : extra.episodeCount,
+      status: _text(base.status) ? base.status : extra.status,
       homepage: base.homepage,
     );
   }
