@@ -10,9 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:webhtv_pc/core/playback_request.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
+import 'package:webhtv_pc/core/tmdb_playback.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/storage.dart';
@@ -454,6 +456,89 @@ void main() {
     expect(state.database!.findHistory(siteKey: siteKey, vodId: vodId, sourceKey: foreignSource)!.tmdbId, 999);
     expect(state.database!.findHistory(siteKey: siteKey, vodId: vodId, sourceKey: currentSource)!.tmdbId, 0);
     expect(state.activeSourceKey, currentSource);
+    expect(calls, isEmpty);
+  });
+
+  const skipRequest = PlaybackRequest(
+    url: 'https://cdn/e12.m3u8',
+    title: vodName,
+    siteKey: siteKey,
+    vodId: vodId,
+    vodName: vodName,
+    episodeName: 'S02E12',
+    flag: '瓜子专线',
+    directUrl: true,
+  );
+  const skipHit = {
+    'id': 341707,
+    'media_type': 'tv',
+    'name': vodName,
+    'first_air_date': '2026-01-01',
+  };
+
+  test('跳过补查：可信自动匹配只补标定身份，不改播放请求和历史', () async {
+    await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+    tmdbSearchResults = [skipHit];
+    final identity = await state.resolveSkipIdentity(
+      skipRequest,
+      isCurrent: () => true,
+    );
+    expect(identity?.tmdbId, 341707);
+    expect(identity?.seasonNumber, 2);
+    expect(identity?.episodeNumber, 12);
+    expect(skipRequest.tmdb, isNull);
+    expect(row(vodName).hasTmdbIdentity, isFalse);
+  });
+
+  test('跳过补查：切集后不接受旧请求的搜索结果', () async {
+    await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+    pendingSearch = Completer<http.Response>();
+    searchStarted = Completer<void>();
+    var current = true;
+    final pending = state.resolveSkipIdentity(
+      skipRequest,
+      isCurrent: () => current,
+    );
+    await searchStarted!.future.timeout(const Duration(seconds: 5));
+    current = false;
+    pendingSearch!.complete(
+      http.Response(
+        jsonEncode({
+          'results': [skipHit],
+        }),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      ),
+    );
+    expect(await pending, isNull);
+    expect(
+      matches().find(siteKey: siteKey, vodId: vodId, sourceTitle: vodName),
+      isNull,
+    );
+  });
+
+  test('跳过补查：已有剧集 id 不被重配，缺季不发送整剧标定', () async {
+    await state.saveTmdbConfig(const TmdbConfig(apiKey: 'fixture'));
+    final request = skipRequest.copyWith(
+      tmdb: const TmdbPlaybackIdentity(
+        tmdbId: 999,
+        mediaType: TmdbMediaType.tv,
+      ),
+    );
+    final result = await state.resolveSkipIdentity(
+      request,
+      isCurrent: () => true,
+    );
+    expect(result?.tmdbId, 999);
+    expect(result?.episodeNumber, 12);
+    expect(result?.seasonNumber, 2);
+    expect(
+      await state.resolveSkipIdentity(
+        request.copyWith(episodeName: 'E12', tmdb: request.tmdb),
+        isCurrent: () => true,
+      ),
+      isNull,
+    );
     expect(calls, isEmpty);
   });
 

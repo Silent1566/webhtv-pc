@@ -13,6 +13,11 @@
 /// 设计文档明确要求：清洗步骤**顺序固定，不可调换**（`01` §3.3）。
 library;
 
+import 'episode_label.dart';
+
+export 'episode_label.dart'
+    show parseChineseNumber, sourceSeasonNumbers, sourceSeasonPattern;
+
 // ---------------------------------------------------------------------------
 // 正则常量（与 `01` §3.3–§3.5 一一对应）
 // ---------------------------------------------------------------------------
@@ -118,14 +123,6 @@ final RegExp releaseDatePattern = RegExp(
   r'(?!\d)',
 );
 
-/// 季度信号（`01` §3.5）。三个捕获组分别对应中文季度、`season N`、`sNNeMM`。
-final RegExp sourceSeasonPattern = RegExp(
-  '(?:第\\s*([零〇一二三四五六七八九十两0-9]+)\\s*[季部]'
-  '|season\\s*([0-9]{1,2})'
-  '|s([0-9]{1,2})(?:[-._\\s]*e[0-9]{1,3})?)',
-  caseSensitive: false,
-);
-
 /// 分季变体判定用的显式季度标记（`01` §5.4）。
 final RegExp _explicitSeasonPattern = RegExp(
   '(第\\s*[零〇一二三四五六七八九十两0-9]+\\s*[季部]'
@@ -154,42 +151,6 @@ final RegExp _hasCjkOrLatin = RegExp(r'[\u4e00-\u9fffA-Za-z]');
 final RegExp _pureDigits = RegExp(r'^(?:0*\d{1,4})$');
 
 final RegExp _normalizeStrip = RegExp(r'[\s·•:：\-_/\\|()（）\[\]【】]+');
-
-/// 中文数字 → 阿拉伯数字（`01` §3.5 要求）。
-const Map<String, int> _chineseDigits = {
-  '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
-  '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
-};
-
-/// 把中文数字串（`零〇一二三四五六七八九十两` 与阿拉伯数字混排）转为整数。
-///
-/// 支持 `二`、`十二`、`二十`、`二十三`、`〇`、`0`–`99`。
-/// 无法解析时返回 `null`。
-int? parseChineseNumber(String raw) {
-  final text = raw.trim();
-  if (text.isEmpty) return null;
-  if (RegExp(r'^\d+$').hasMatch(text)) return int.tryParse(text);
-
-  var total = 0;
-  var current = 0;
-  var sawAny = false;
-  for (final rune in text.runes) {
-    final char = String.fromCharCode(rune);
-    if (char == '十') {
-      // 单独的「十」表示 10；「二十」表示 2*10；「二十三」表示 20+3。
-      total += (current == 0 ? 1 : current) * 10;
-      current = 0;
-      sawAny = true;
-      continue;
-    }
-    final digit = _chineseDigits[char];
-    if (digit == null) return null;
-    current = digit;
-    sawAny = true;
-  }
-  if (!sawAny) return null;
-  return total + current;
-}
 
 /// 括号内容是否为噪声标记（上游 `TmdbMatcher.isNoiseTag`）。
 ///
@@ -339,60 +300,15 @@ String removeYearFromTitle(String input, int year) {
 
 /// 提取季度信号（`01` §3.5）。无法解析返回 `-1`（不是 `0`）。
 int sourceSeasonNumber(String? input) {
-  final text = input ?? '';
-  if (text.isEmpty) return -1;
-  for (final match in sourceSeasonPattern.allMatches(text)) {
-    final raw = [match.group(1), match.group(2), match.group(3)]
-        .whereType<String>()
-        .firstWhere((value) => value.isNotEmpty, orElse: () => '');
-    if (raw.isEmpty) continue;
-    final number = parseChineseNumber(raw);
-    if (number != null && number > 0) return number;
+  for (final number in sourceSeasonNumbers(input)) {
+    if (number > 0) return number;
   }
   return -1;
 }
 
-/// 来源集名中的集号（`01` §3.5）。无法解析返回 `-1`。
-///
-/// 形态与季度信号同源：`S01E02` / `第3集` / `EP12` / 纯数字 `07`。
-/// 该函数是**纯逻辑**版本，服务层与详情展示层共用，避免两套正则漂移。
-int sourceEpisodeNumber(String? input) {
-  final text = (input ?? '')
-      .replaceAll(
-        RegExp(r'[\[【(（]\s*\d+(?:\.\d+)?\s*[KMGT]i?B?\s*[\]】)）]',
-            caseSensitive: false),
-        ' ',
-      )
-      .replaceAll(
-        RegExp(r'\.(?:mkv|mp4|avi|mov|wmv|flv|rmvb|ts|m2ts|m3u8|webm|m4v)(?=$|[\s\[【(（])',
-            caseSensitive: false),
-        ' ',
-      )
-      .replaceAll(
-        RegExp(r'(?:2160|1080|720|480)[pi]|[48]k|(?:[hx]\.?26[45])|10bit|hdr10|hdr|hevc',
-            caseSensitive: false),
-        ' ',
-      )
-      .trim();
-  if (text.isEmpty || RegExp(r'^\d{1,4}[-_.]\d').hasMatch(text)) return -1;
-  final patterns = <RegExp>[
-    RegExp(r'[Ss]\d{1,2}[-._\s]*[Ee](\d{1,3})'),
-    RegExp(r'第\s*([0-9零〇一二三四五六七八九十两百]+)\s*[集话話回期章节節]'),
-    RegExp(r'\b(?:EP|E|Episode)\s*0*(\d{1,5})\b', caseSensitive: false),
-  ];
-  for (final pattern in patterns) {
-    final match = pattern.firstMatch(text);
-    if (match == null) continue;
-    final number = parseChineseNumber(match.group(1)!);
-    if (number != null && number > 0) return number;
-  }
-  final plain = RegExp(r'^0*(\d{1,4})(?=$|[._\s-])').firstMatch(text);
-  if (plain != null) {
-    final number = int.tryParse(plain.group(1)!);
-    if (number != null && number > 0) return number;
-  }
-  return -1;
-}
+/// 来源集名中的集号。无法解析或有冲突时返回 -1，不回退到文件序号。
+int sourceEpisodeNumber(String? input) =>
+    input == null || input.isEmpty ? -1 : EpisodeLabel.parse(input).number;
 
 final _ancillaryEpisode = RegExp(
   r'拜年[礼禮]|预告|預告|花絮|特典|番外|彩蛋|采访|採訪|制作特辑|製作特輯|(?<![a-z0-9])(?:trailer|preview|extra|featurette|teaser|behind[ ._-]the[ ._-]scenes|op|ed|opening|ending)(?![a-z0-9])',

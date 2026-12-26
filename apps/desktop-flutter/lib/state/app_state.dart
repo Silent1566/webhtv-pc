@@ -13,6 +13,7 @@ import '../core/meta_override.dart';
 import '../core/meta_pipeline.dart';
 import '../core/meta_source.dart';
 import '../core/detail_ratings.dart';
+import '../core/episode_label.dart' show EpisodeLabel;
 import '../core/detail_recommendation.dart';
 import '../core/detail_source_merge.dart';
 import '../core/navigation_playback.dart';
@@ -5844,6 +5845,147 @@ class AppState extends ChangeNotifier
       );
     }
     return item;
+  }
+
+  /// 只为标定补齐身份，不改播放请求或历史。已知身份不再按片名重新匹配。
+  Future<TmdbPlaybackIdentity?> resolveSkipIdentity(
+    PlaybackRequest request, {
+    required bool Function() isCurrent,
+    bool allowLookup = true,
+  }) async {
+    if (_disposed || !isCurrent()) return null;
+    final original = request.tmdb;
+    if (original != null &&
+        original.hasIdentity &&
+        (!original.isTv ||
+            (original.seasonNumber > 0 && original.hasEpisodeNumber))) {
+      return original;
+    }
+    // 回看可沿用既有标定，但不按节目名推测缺失的剧集身份。
+    if (!allowLookup || request.isLive) return null;
+    final db = _database;
+    final title = request.vodName.trim();
+    final name = request.episodeName;
+    final label = EpisodeLabel.parse(name);
+    if (db == null ||
+        title.isEmpty ||
+        request.siteKey.isEmpty ||
+        request.vodId.isEmpty ||
+        label.ambiguous ||
+        isAncillaryEpisode(name) ||
+        isExtraEpisodeName(name)) {
+      return null;
+    }
+    final source = request.sourceKey;
+    final configId = source.isEmpty || source == activeSourceKey
+        ? tmdbConfigId
+        : db.configBySourceKey(source)?.id;
+    if (configId == null) return null;
+    final revision = tmdbConfigRevision;
+    bool current() =>
+        !_disposed &&
+        isCurrent() &&
+        revision == tmdbConfigRevision &&
+        identical(db, _database) &&
+        (source.isNotEmpty || configId == tmdbConfigId);
+    final seasons = <int>{
+      ...sourceSeasonNumbers(title),
+      if (label.season >= 0) label.season,
+      if (original?.hasSeason == true) original!.seasonNumber,
+    };
+    if (seasons.length > 1 || seasons.contains(0)) return null;
+    if (original?.hasEpisodeNumber == true &&
+        label.number > 0 &&
+        original!.episodeNumber != label.number) {
+      return null;
+    }
+    final episode = original?.hasEpisodeNumber == true
+        ? original!.episodeNumber
+        : label.number;
+    final episodic =
+        episode > 0 ||
+        seasons.isNotEmpty ||
+        request.playLines.any((line) => line.episodes.length > 1);
+    var media = original?.identity;
+    if (media == null) {
+      final siteName =
+          configForSourceKey(source)?.sites
+              .where((site) => site.key == request.siteKey)
+              .firstOrNull
+              ?.name ??
+          '';
+      if (!tmdbConfig.enabled ||
+          !tmdbConfig.isSiteEnabled(request.siteKey, siteName)) {
+        return null;
+      }
+      final service = configId == tmdbConfigId
+          ? _ensureTmdbIdentityService()
+          : TmdbIdentityService(
+              config: () => tmdbConfig,
+              service: _tmdbService,
+              store: DatabaseTmdbMatchStore(database: db, configId: configId),
+            );
+      media = service
+          .cachedManual(
+            siteKey: request.siteKey,
+            vodId: request.vodId,
+            sourceTitle: title,
+          )
+          ?.identity;
+      if (media == null) {
+        if (!tmdbConfig.isReady || request.isLocal) return null;
+        try {
+          final match = await service.match(
+            TmdbMatchRequest(
+              siteKey: request.siteKey,
+              siteName: siteName,
+              vodId: request.vodId,
+              sourceTitle: title,
+              vodName: title,
+              vodYear: request.vodYear,
+              playLines: request.playLines,
+              preDetail: true,
+              expectedMediaType: episodic ? TmdbMediaType.tv : null,
+            ),
+            isCurrent: current,
+            revalidateAutomaticCache: true,
+          );
+          if (!current()) return null;
+          media = match.item?.identity;
+        } catch (_) {
+          // 自动匹配失败或被取消不能影响播放，也不能取第一条搜索结果。
+          return null;
+        }
+      }
+    }
+    if (media == null || !current() || (media.isMovie && episodic)) return null;
+    if (media.isTv) {
+      if (episode <= 0 || (label.weak && original?.hasEpisodeNumber != true)) {
+        return null;
+      }
+      final binding = DatabaseTmdbSeasonStore(database: db).findBinding(
+        configId: configId,
+        siteKey: request.siteKey,
+        vodId: request.vodId,
+        sourceTitle: title,
+        flagKey: request.flag,
+      );
+      if (binding != null && binding.matches(media.tmdbId)) {
+        // 保持原始列表或切片需详情页的完整映射，不能拿列表下标猜测。
+        if (binding.mode != SeasonBindingMode.manualSeason) return null;
+        seasons.add(binding.seasonNumber!);
+      }
+      if (seasons.length != 1 || seasons.single <= 0) return null;
+    }
+    return TmdbPlaybackIdentity(
+      tmdbId: media.tmdbId,
+      mediaType: media.mediaType,
+      seasonNumber: media.isTv ? seasons.single : -1,
+      episodeNumber: media.isTv ? episode : -1,
+      imdbId: original?.imdbId.isNotEmpty == true
+          ? original!.imdbId
+          : externalImdbId(_tmdbService.cachedDetail(media)),
+    );
   }
 
   /// 追番 → TMDB 剧集 id：优先用已落盘的匹配结论（同步、零请求），

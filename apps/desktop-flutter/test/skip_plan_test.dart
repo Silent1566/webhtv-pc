@@ -279,6 +279,63 @@ void main() {
   });
 
   group('去重与优先级', () {
+    test('按来源择取同类有效段，缺失类型回退，保留同源多段', () {
+      const raw = [
+        RawSkipSegment(
+          kind: SkipKind.intro,
+          provider: 'introdb',
+          endMs: 90000,
+          confidence: 1,
+        ),
+        RawSkipSegment(
+          kind: SkipKind.intro,
+          provider: 'todb',
+          startMs: 100000,
+          endMs: 130000,
+        ),
+        RawSkipSegment(kind: SkipKind.outro, provider: 'todb', startMs: -1),
+        RawSkipSegment(
+          kind: SkipKind.outro,
+          provider: 'introdb',
+          startMs: 3300000,
+          endMs: hour,
+          referenceDurationMs: hour,
+        ),
+        RawSkipSegment(
+          kind: SkipKind.advertisement,
+          provider: 'todb',
+          startMs: 400000,
+          endMs: 425000,
+        ),
+        RawSkipSegment(
+          kind: SkipKind.advertisement,
+          provider: 'todb',
+          startMs: 800000,
+          endMs: 830000,
+        ),
+      ];
+      final plan = SkipPlan.resolve(
+        raw,
+        durationMs: hour,
+        sourceOrder: const ['todb', 'introdb', 'theintrodb'],
+      );
+      expect(plan.segments.map((e) => e.provider), [
+        'todb',
+        'todb',
+        'todb',
+        'introdb',
+      ]);
+      expect(plan.segments.first.startMs, 100000);
+      expect(
+        SkipPlan.resolve(
+          raw.reversed.toList(),
+          durationMs: hour,
+          sourceOrder: SkipSourceBits.ids,
+        ).segments.first.provider,
+        'introdb',
+      );
+    });
+
     test('两家标同一段（起点差 1s）只留一个，取有界段', () {
       final plan = SkipPlan.resolve(const [
         RawSkipSegment(

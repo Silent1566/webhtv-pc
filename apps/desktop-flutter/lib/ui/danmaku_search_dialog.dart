@@ -371,27 +371,16 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     });
   }
 
-  /// 「仅本集」用的目标集号；query 没有集名或解析不出时为 null（= 不筛）。
-  int? get _targetEpisode => danmakuEpisodeOf(widget.query.episode ?? '');
-
-  /// 条目的集号；优先 episode 字段（标题里的年份会被数字兜底误读成集号）。
-  int? _episodeOf(DanmakuLibraryEntry entry) {
-    final text = entry.episode.trim().isNotEmpty ? entry.episode : entry.title;
-    return danmakuEpisodeOf(text);
-  }
-
   /// 通过来源/渠道/仅本集三重筛选后的条目。
   List<DanmakuLibraryEntry> get _visible {
-    final target = _currentOnly ? _targetEpisode : null;
     final visible = <DanmakuLibraryEntry>[];
     for (final entry in _ranked) {
       if (_sourceFilter != null && entry.libraryId != _sourceFilter) continue;
       if (_channelFilter != null && entry.channel != _channelFilter) continue;
-      if (target != null) {
-        final episode = _episodeOf(entry);
-        // 任一侧解析不出集号时不排除：解析失败不等于「不是本集」，
-        // 拿解析失败当过滤依据会把能用的候选静默藏掉。
-        if (episode != null && episode != target) continue;
+      // 信息不足时保留；仅排除确认不属于本集或自身坐标冲突的候选。
+      if (_currentOnly &&
+          danmakuEpisodeMatches(query: widget.query, entry: entry) == false) {
+        continue;
       }
       visible.add(entry);
     }
@@ -1140,12 +1129,12 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   /// 组内是否一条集号都解析不出来。
   ///
-  /// 判据与组内排序一致（优先 episode 字段，其次标题）：这里说「全都没集号」
+  /// 判据与组内排序一致（优先结构化集号）：这里说「全都没集号」
   /// 而排序那边认出了集号，用户就会看到「有集号却说未识别」的自相矛盾。
   bool _allEpisodesUnknown(DanmakuGroup group) {
     if (group.entries.isEmpty) return false;
     for (final entry in group.entries) {
-      if (_episodeOf(entry) != null) return false;
+      if (entry.danmakuEpisodeNumber != null) return false;
     }
     return true;
   }

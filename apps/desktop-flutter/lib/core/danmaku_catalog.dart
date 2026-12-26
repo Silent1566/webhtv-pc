@@ -109,7 +109,7 @@ int _titleCutIndex(String text) {
   return cut;
 }
 
-/// 集号：复用 [extractEpisodeNumber] 的语义（第N集/话、EP、S0xE0y）；抽不出 null。
+/// 集号：复用共享标签解析语义；未知、范围与冲突都返回 null。
 int? danmakuEpisodeOf(String name) => extractEpisodeNumber(name);
 
 /// 一个剧名分组。
@@ -202,11 +202,10 @@ List<DanmakuGroup> groupDanmakuEntries({
     groups.sort(_legacyGroupOrder);
     return groups;
   }
-  final queryEpisode = extractEpisodeNumber(query.episode);
   // 相似度算在排序外：comparator 里现算会把同一组的打分重复 O(n log n) 次。
   final ranked = [
     for (final group in groups)
-      (group: group, similarity: _groupSimilarity(group, query, queryEpisode)),
+      (group: group, similarity: _groupSimilarity(group, query)),
   ];
   ranked.sort((a, b) {
     final byUnclassified = _unclassifiedOrder(a.group, b.group);
@@ -232,21 +231,14 @@ int _legacyGroupOrder(DanmakuGroup a, DanmakuGroup b) {
 }
 
 /// 组相似度：组内最高条目相似度 + 覆盖本集时的加分。
-double _groupSimilarity(
-  DanmakuGroup group,
-  DanmakuQuery query,
-  int? queryEpisode,
-) {
+double _groupSimilarity(DanmakuGroup group, DanmakuQuery query) {
   var best = 0.0;
   var coversEpisode = false;
   for (final entry in group.entries) {
     final similarity = danmakuEntrySimilarity(entry: entry, query: query);
     if (similarity > best) best = similarity;
-    if (coversEpisode || queryEpisode == null) continue;
-    final episode = entry.episodeNumber ?? danmakuEpisodeOf(
-      entry.episode.trim().isNotEmpty ? entry.episode : entry.title,
-    );
-    coversEpisode = episode == queryEpisode;
+    if (coversEpisode) continue;
+    coversEpisode = danmakuEpisodeMatches(query: query, entry: entry) == true;
   }
   return coversEpisode ? best + kDanmakuGroupEpisodeBonus : best;
 }
@@ -258,13 +250,7 @@ List<DanmakuLibraryEntry> _sortGroupEntries(
   final ranked = <({int index, int episode, DanmakuLibraryEntry entry})>[];
   final unknown = <({int index, DanmakuLibraryEntry entry})>[];
   for (final item in items) {
-    // 集号优先读协议转换时算好的 [DanmakuLibraryEntry.episodeNumber]：
-    // 那是一次解析、可单测的数值；只有旧构造点没填时才回退到现场解析。
-    // 现场解析失败会让整组退化成「上游原始顺序」，看起来就像按字符串排序。
-    final text = item.entry.episode.trim().isNotEmpty
-        ? item.entry.episode
-        : item.entry.title;
-    final episode = item.entry.episodeNumber ?? danmakuEpisodeOf(text);
+    final episode = item.entry.danmakuEpisodeNumber;
     if (episode == null) {
       unknown.add(item);
       continue;

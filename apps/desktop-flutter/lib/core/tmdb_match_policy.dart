@@ -4,6 +4,7 @@
 /// 外部元数据匹配共用（对齐安卓 `TmdbMatchPolicy` PR #652）。
 library;
 
+import 'episode_label.dart' show EpisodeLabel;
 import 'protocol.dart';
 import 'tmdb_identity.dart';
 import 'tmdb_title.dart';
@@ -285,7 +286,9 @@ int animationKindScore(SourceKind sourceKind, bool? candidateIsAnimation) {
 int extractPolicyEpisodeNumber(String name) {
   final trimmed = name.trim();
   if (trimmed.isEmpty) return -1;
-  final direct = sourceEpisodeNumber(trimmed);
+  final label = EpisodeLabel.parse(trimmed);
+  if (label.ambiguous) return -1;
+  final direct = label.number;
   if (direct > 0 && direct <= _maxValidEpisodeNumber) return direct;
   final processed = trimmed
       .replaceAll(_preprocessExtension, ' ')

@@ -1,5 +1,6 @@
 import 'package:canvas_danmaku/canvas_danmaku.dart' as engine;
 import 'package:canvas_danmaku/scroll_danmaku_painter.dart';
+import 'package:canvas_danmaku/special_danmaku_painter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/danmaku.dart';
@@ -95,6 +96,7 @@ void main() {
         lineSpacing: 1.6,
         massiveMode: true,
         safeArea: false,
+        showReverse: false,
         showSpecial: false,
       );
       final option = danmakuOptionFor(style, fontFamily: 'Demo');
@@ -132,14 +134,18 @@ void main() {
   });
 
   group('类型映射', () {
-    test('三种类型对应引擎类型，反向滚动归一到 scroll', () {
+    test('常规三种类型与引擎对应，反向和定位走动画通道', () {
       expect(
         danmakuItemTypeFor(DanmakuType.scroll),
         engine.DanmakuItemType.scroll,
       );
       expect(
         danmakuItemTypeFor(DanmakuType.reverse),
-        engine.DanmakuItemType.scroll,
+        engine.DanmakuItemType.special,
+      );
+      expect(
+        danmakuItemTypeFor(DanmakuType.special),
+        engine.DanmakuItemType.special,
       );
       expect(danmakuItemTypeFor(DanmakuType.top), engine.DanmakuItemType.top);
       expect(
@@ -194,6 +200,16 @@ ScrollDanmakuPainter painter(WidgetTester tester) => tester
 List<String> texts(WidgetTester tester) =>
     painter(tester).danmakuItems.map((entry) => entry.content.text).toList();
 
+List<engine.SpecialDanmakuContentItem> effects(WidgetTester tester) => tester
+    .widgetList<CustomPaint>(find.byType(CustomPaint))
+    .map((widget) => widget.painter)
+    .whereType<SpecialDanmakuPainter>()
+    .single
+    .danmakuItems
+    .where((entry) => !entry.expired)
+    .map((entry) => entry.content as engine.SpecialDanmakuContentItem)
+    .toList();
+
 void realEngineContractTests() {
   testWidgets('reverse can remain enabled when scroll is off', (tester) async {
     await show(
@@ -206,9 +222,124 @@ void realEngineContractTests() {
         ),
         item(0, 'scroll'),
       ],
-      style: const DanmakuStyle(showScroll: false),
+      style: const DanmakuStyle(showScroll: false, showSpecial: false),
     );
-    expect(texts(tester), ['reverse']);
+    expect(texts(tester), isEmpty);
+    final reverse = effects(tester).single;
+    expect(reverse.text, 'reverse');
+    expect(reverse.translateXTween.begin, isNegative);
+    expect(reverse.translateXTween.end, 1);
+    expect(reverse.duration, 20000);
+  });
+
+  testWidgets('高级弹幕按源坐标、透明度、旋转和播放速度投放', (tester) async {
+    final entry = parseDanmakuTextLine(
+      '[0,7,36,16711680][336,219,"0-1",4,"move",30,0,0.8,0.6,2000,500,1]',
+    )!;
+    await show(
+      tester,
+      items: [entry],
+      rate: 2,
+      style: const DanmakuStyle(textScale: 1.5, showReverse: false),
+    );
+    final effect = effects(tester).single;
+    expect(effect.extra, same(entry));
+    expect(effect.text, 'move');
+    expect(effect.fontSize, 54);
+    expect(effect.color, const Color(0xffff0000));
+    expect(effect.duration, 2000);
+    expect(effect.translationDuration, 1000);
+    expect(effect.translationStartDelay, 250);
+    expect(effect.translateXTween.begin, 0.5);
+    expect(effect.translateXTween.end, 0.8);
+    expect(effect.translateYTween.begin, 0.5);
+    expect(effect.translateYTween.end, 0.6);
+    expect(effect.alphaTween!.transform(0.5), 0.5);
+    expect(effect.rotateZ, closeTo(0.5236, 0.001));
+    expect(texts(tester), isEmpty);
+  });
+
+  testWidgets('反向与高级弹幕独立开关、共享同屏额度，切集不残留', (tester) async {
+    final items = [
+      parseDanmakuTextLine('[0,6,25,1]left')!,
+      parseDanmakuTextLine('[1,7,25,1][0.2,0.2,"1-1",4,"here"]')!,
+      item(1100, 'overflow'),
+    ];
+    const style = DanmakuStyle(maxOnScreen: 2);
+    await show(tester, items: items, style: style);
+    await show(tester, items: items, positionMs: 1100, style: style);
+    expect(effects(tester).map((entry) => entry.text), ['left', 'here']);
+    expect(texts(tester), isEmpty);
+    await show(
+      tester,
+      items: items,
+      positionMs: 1100,
+      style: style.copyWith(showReverse: false),
+    );
+    expect(effects(tester).single.text, 'here');
+    await show(tester, items: [item(0, 'new')]);
+    expect(effects(tester), isEmpty);
+    expect(texts(tester), ['new']);
+  });
+
+  testWidgets('暂停冻结动画，拖动清除旧条目且恢复时只投目标', (tester) async {
+    final items = [
+      parseDanmakuTextLine('[0,6,25,1]reverse')!,
+      parseDanmakuTextLine('[0.1,7,25,1][0.2,0.2,"1-0",2,"old"]')!,
+      parseDanmakuTextLine('[1,7,25,1][0.2,0.2,1,2,"gap"]')!,
+      parseDanmakuTextLine('[5,7,25,1][0.2,0.2,1,2,"target"]')!,
+    ];
+    await show(tester, items: items);
+    await show(tester, items: items, positionMs: 100);
+    await tester.pump(const Duration(milliseconds: 16));
+    await show(tester, items: items, positionMs: 100, playing: false);
+    await tester.pump(const Duration(seconds: 4));
+    expect(effects(tester).map((e) => e.text), ['reverse', 'old']);
+    const seek = (revision: 1, target: Duration(seconds: 5));
+    await show(
+      tester,
+      items: items,
+      positionMs: 100,
+      seek: seek,
+      seeking: true,
+    );
+    expect(effects(tester), isEmpty);
+    await show(tester, items: items, positionMs: 5000, seek: seek, held: true);
+    expect(effects(tester), isEmpty);
+    await show(tester, items: items, positionMs: 5000, seek: seek);
+    expect(effects(tester).single.text, 'target');
+  });
+
+  testWidgets('反向遵守行数限制，关闭高级弹幕不清除反向', (tester) async {
+    final items = [
+      parseDanmakuTextLine('[0,6,25,1]first')!,
+      parseDanmakuTextLine('[0.1,6,25,1]blocked')!,
+      parseDanmakuTextLine('[0.2,7,25,1][0.1,0.3,1,4,"special"]')!,
+    ];
+    const style = DanmakuStyle(maxTracks: 1);
+    await show(tester, items: items, style: style);
+    await show(tester, items: items, positionMs: 200, style: style);
+    expect(effects(tester).map((e) => e.text), ['first', 'special']);
+    await show(
+      tester,
+      items: items,
+      positionMs: 200,
+      playing: false,
+      style: style.copyWith(showSpecial: false),
+    );
+    expect(effects(tester).single.text, 'first');
+  });
+
+  testWidgets('高密度定位动画不能无限申请纹理或挤掉普通弹幕', (tester) async {
+    final items = [
+      for (var i = 0; i < 80; i++)
+        parseDanmakuTextLine('[0,7,25,1][0.1,0.3,1,4,"m$i"]')!,
+      item(100, 'scroll'),
+    ];
+    await show(tester, items: items);
+    await show(tester, items: items, positionMs: 100);
+    expect(texts(tester), ['scroll']);
+    expect(effects(tester), hasLength(64));
   });
 
   for (final offset in [1000, -1000]) {
