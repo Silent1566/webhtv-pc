@@ -18,6 +18,7 @@ import 'package:webhtv_pc/services/danmaku_service.dart';
 import 'package:webhtv_pc/core/skip_plan.dart';
 import 'package:webhtv_pc/core/tmdb_identity.dart';
 import 'package:webhtv_pc/core/tmdb_playback.dart';
+import 'package:webhtv_pc/services/tmdb_stores.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
@@ -422,6 +423,7 @@ _mountSegments(
   String flag = '线路一',
   bool directUrl = false,
   bool clearTmdb = false,
+  String episodeName = 'E3',
   int episodeIndex = 0,
   Future<void> Function(AppState)? seedState,
   PlaybackQueue? queue,
@@ -526,7 +528,7 @@ _mountSegments(
           siteKey: 'fixture',
           vodId: 'skip',
           vodName: '示例剧集',
-          episodeName: 'E3',
+          episodeName: episodeName,
           flag: flag,
           directUrl: directUrl,
           episodeIndex: episodeIndex,
@@ -2133,6 +2135,105 @@ void main() {
       expect(find.text('跳过片头？'), findsNothing);
       expect(fixture.media.seeks, accept ? hasLength(1) : isEmpty);
       expect(fixture.state.playerOptions.skipMode, SkipMode.confirm);
+      expect(find.text('撤销'), findsNothing);
+      await unmount(tester);
+    });
+  }
+
+  void bindSkipSeries(AppState state) {
+    DatabaseTmdbMatchStore(
+      database: state.database!,
+      configId: state.tmdbConfigId,
+    ).putManual(
+      siteKey: 'fixture',
+      vodId: 'skip',
+      sourceTitles: ['示例剧集'],
+      item: const TmdbItem(
+        tmdbId: 72,
+        mediaType: TmdbMediaType.tv,
+        title: '已确认剧名',
+      ),
+      matchedAt: 1,
+    );
+  }
+
+  testWidgets('跳过身份：直接播放时沿用手动匹配和文件名中的明确季集', (tester) async {
+    final fixture = await _mountSegments(
+      tester,
+      directUrl: true,
+      clearTmdb: true,
+      episodeName: '剧名.S02E03.1080p.mkv',
+      seedState: (state) async => bindSkipSeries(state),
+      options: const PlayerOptions(
+        skipMode: SkipMode.auto,
+        skipKinds: SkipKindBits.intro,
+        skipSources: SkipSourceBits.todb,
+      ),
+      configureMedia: (media) => media.initialPosition = 11,
+    );
+    expect(fixture.requests, hasLength(1));
+    final body = jsonDecode(fixture.requests.single.body);
+    expect(body['platform_value'], '72');
+    expect(body['season_number'], 2);
+    expect(body['episode_number'], 3);
+    expect(fixture.media.seeks, [const Duration(seconds: 30)]);
+    await unmount(tester);
+  });
+
+  for (final name in ['第3集', 'S02E03-E04', 'S00E03', 'S01E03 S02E03']) {
+    testWidgets('跳过身份：手动绑定剧名仍不得猜测季集 $name', (tester) async {
+      final fixture = await _mountSegments(
+        tester,
+        clearTmdb: true,
+        episodeName: name,
+        seedState: (state) async => bindSkipSeries(state),
+      );
+      expect(fixture.requests, isEmpty);
+      await unmount(tester);
+    });
+  }
+
+  testWidgets('自动跳过可撤销，回到原位不重复跳', (tester) async {
+    final fixture = await _mountSegments(
+      tester,
+      options: const PlayerOptions(
+        skipMode: SkipMode.auto,
+        skipKinds: SkipKindBits.intro,
+        skipSources: SkipSourceBits.todb,
+      ),
+      configureMedia: (media) => media.initialPosition = 11,
+    );
+    await tester.tap(find.text('撤销'));
+    await flush(tester);
+    fixture.media.progress(11);
+    await flush(tester);
+    expect(fixture.media.seeks, [
+      const Duration(seconds: 30),
+      const Duration(seconds: 11),
+    ]);
+    expect(find.text('撤销'), findsNothing);
+    await unmount(tester);
+  });
+
+  for (final reason in ['5 秒后', '手动拖动后']) {
+    testWidgets('自动跳过撤销入口在$reason失效', (tester) async {
+      await _mountSegments(
+        tester,
+        options: const PlayerOptions(
+          skipMode: SkipMode.auto,
+          skipKinds: SkipKindBits.intro,
+          skipSources: SkipSourceBits.todb,
+        ),
+        configureMedia: (media) => media.initialPosition = 11,
+      );
+      expect(find.text('撤销'), findsOneWidget);
+      if (reason == '手动拖动后') {
+        await _dragProgressTo(tester, 0.5);
+        await flush(tester);
+      } else {
+        await tester.pump(const Duration(seconds: 5));
+      }
+      expect(find.text('撤销'), findsNothing);
       await unmount(tester);
     });
   }

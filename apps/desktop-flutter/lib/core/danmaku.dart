@@ -15,7 +15,7 @@
 ///    这是最普遍的弹幕文件格式（media3 `BiliParser`）。
 /// 3. **纯文本弹幕**：每行 `[参数]文本`（media3 `TxtParser`）。
 ///
-/// 因此这里的解析规则**逐条对齐 media3 `androidx.media3.ui.danmaku`**：
+/// 基础类型对齐 media3；额外支持 B 站 mode 7 声明式动画：
 /// 类型常量（1 滚动 / 4 底部 / 5 顶部 / 6 反向）、Bili mode 映射、
 /// 文本行正则 `\[([^\]]+)\](.*)`、参数位置（时间,模式,字号,颜色）、
 /// 字号小/大档位（12/18）。
@@ -23,7 +23,10 @@ library;
 
 import 'dart:convert';
 
+import 'danmaku_special.dart';
 import 'protocol.dart';
+
+export 'danmaku_special.dart' show DanmakuSpecial;
 
 /// 弹幕类型（与 media3 `Danmaku.TYPE_*` 数值一致，便于对照上游）。
 enum DanmakuType {
@@ -37,7 +40,10 @@ enum DanmakuType {
   top(5),
 
   /// 反向滚动弹幕（media3 `TYPE_REVERSE = 6`）。
-  reverse(6);
+  reverse(6),
+
+  /// Bilibili 定位/动画弹幕，不占用常规轨道。
+  special(7);
 
   const DanmakuType(this.code);
 
@@ -63,7 +69,7 @@ enum DanmakuType {
   /// | 4 | 底部 | 4 |
   /// | 5 | 顶部 | 5 |
   /// | 6 | 反向 | 6 |
-  /// | 7 | 高级/定位 | 不支持（[DanmakuType] 无对应值） |
+  /// | 7 | 高级/定位 | 7（需额外验证动画参数） |
   static DanmakuType? fromBiliMode(int mode) {
     switch (mode) {
       case 1:
@@ -76,8 +82,10 @@ enum DanmakuType {
         return DanmakuType.top;
       case 6:
         return DanmakuType.reverse;
+      case 7:
+        return DanmakuType.special;
       default:
-        // 7（定位弹幕）与未知值按 media3 语义返回 -1 → 丢弃。
+        // 不接收脚本弹幕或未知类型。
         return null;
     }
   }
@@ -89,6 +97,7 @@ class DanmakuItem {
     required this.timeMs,
     required this.text,
     this.type = DanmakuType.scroll,
+    this.special,
     this.color = defaultColor,
     this.textSizeSp = defaultTextSizeSp,
   });
@@ -97,6 +106,7 @@ class DanmakuItem {
   final int timeMs;
   final String text;
   final DanmakuType type;
+  final DanmakuSpecial? special;
 
   /// ARGB 颜色。默认白色（`0xFFFFFFFF`）。
   final int color;
@@ -127,6 +137,7 @@ class DanmakuItem {
     'timeMs': timeMs,
     'text': text,
     'type': type.code,
+    if (special case final effect?) 'special': encodeSpecialPayload(text, effect),
     'color': color,
     'textSizeSp': textSizeSp,
   };
@@ -136,10 +147,15 @@ class DanmakuItem {
     final text = asNonEmptyString(map['text']);
     if (text == null) return null;
     final type = DanmakuType.fromCode(asInt(map['type']) ?? 1);
+    final payload = type == DanmakuType.special
+        ? decodeSpecialPayload(map['special'], relative: true)
+        : null;
+    if (type == DanmakuType.special && payload?.text != text) return null;
     return DanmakuItem(
       timeMs: asInt(map['timeMs']) ?? 0,
       text: text,
       type: type ?? DanmakuType.scroll,
+      special: payload?.effect,
       color: asInt(map['color']) ?? defaultColor,
       textSizeSp: _asDouble(map['textSizeSp']) ?? defaultTextSizeSp,
     );
@@ -159,11 +175,12 @@ class DanmakuItem {
       other.timeMs == timeMs &&
       other.text == text &&
       other.type == type &&
+      other.special == special &&
       other.color == color &&
       other.textSizeSp == textSizeSp;
 
   @override
-  int get hashCode => Object.hash(timeMs, text, type, color, textSizeSp);
+  int get hashCode => Object.hash(timeMs, text, type, special, color, textSizeSp);
 
   @override
   String toString() =>
@@ -484,29 +501,7 @@ DanmakuItem? parseDanmakuTextLine(String line) {
   if (match == null) return null;
   final param = match.group(1);
   final text = _decodeEntities(match.group(2) ?? '');
-  if (param == null || text.isEmpty) return null;
-
-  final parts = param.split(',');
-  if (parts.length < 4) return null;
-
-  try {
-    final seconds = double.parse(parts[0].trim());
-    final mode = int.parse(parts[1].trim());
-    final size = int.parse(parts[2].trim());
-    // 颜色是十进制（Android 用 Long.parseLong），也可能是 `0xRRGGBB` 写法。
-    final color = _parseColor(parts[3].trim());
-    final type = DanmakuType.fromBiliMode(mode);
-    if (type == null) return null;
-    return DanmakuItem(
-      timeMs: (seconds * 1000).round(),
-      text: text,
-      type: type,
-      color: color,
-      textSizeSp: DanmakuItem.textSizeForBiliSize(size),
-    );
-  } on FormatException {
-    return null;
-  }
+  return param == null ? null : _parseEntry(param, text);
 }
 
 DanmakuParseResult _parseXml(String content) {
@@ -515,7 +510,7 @@ DanmakuParseResult _parseXml(String content) {
   for (final match in danmakuXmlEntryPattern.allMatches(content)) {
     final param = match.group(1) ?? match.group(2) ?? '';
     final text = _decodeEntities(match.group(3) ?? '');
-    final item = _parseXmlEntry(param, text);
+    final item = _parseEntry(param, text);
     if (item == null) {
       skipped++;
       continue;
@@ -526,11 +521,11 @@ DanmakuParseResult _parseXml(String content) {
   return DanmakuParseResult(items: items, format: 'xml', skipped: skipped);
 }
 
-/// 解析 `<d p="...">` 的 `p` 属性。
+/// XML 的 `p` 属性与 TXT 的参数头共用同一套解析和校验。
 ///
 /// Bili 的 `p` 字段顺序：`时间,模式,字号,颜色,时间戳,池,用户,行号`。
 /// 只有前 4 个是必需的（与 media3 一致）。
-DanmakuItem? _parseXmlEntry(String param, String text) {
+DanmakuItem? _parseEntry(String param, String text) {
   if (param.isEmpty || text.isEmpty) return null;
   final parts = param.split(',');
   if (parts.length < 4) return null;
@@ -541,9 +536,13 @@ DanmakuItem? _parseXmlEntry(String param, String text) {
     final color = _parseColor(parts[3].trim());
     final type = DanmakuType.fromBiliMode(mode);
     if (type == null) return null;
+    if (!(seconds * 1000).isFinite) return null;
+    final payload = type == DanmakuType.special ? parseSpecialPayload(text) : null;
+    if (type == DanmakuType.special && payload == null) return null;
     return DanmakuItem(
       timeMs: (seconds * 1000).round(),
-      text: text,
+      text: payload?.text ?? text,
+      special: payload?.effect,
       type: type,
       color: color,
       textSizeSp: DanmakuItem.textSizeForBiliSize(size),
@@ -819,6 +818,9 @@ class DanmakuScene {
           : fixedDurationMs;
       int? track;
       switch (item.type) {
+        case DanmakuType.special:
+          // 旧轨道场景不承载独立动画，交给 DanmakuEngineView。
+          continue;
         case DanmakuType.scroll:
         case DanmakuType.reverse:
           track = allocator.allocateScrollTrack(

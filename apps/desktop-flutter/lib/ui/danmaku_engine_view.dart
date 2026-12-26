@@ -17,11 +17,11 @@
 /// 2. 引擎的轨道数是按**已布局的视图高度**算的；布局之前投放会因为没有轨道被丢弃，
 ///    且游标已前移、不会重放。所以布局就绪前不改选项也不投放。
 ///
-/// ## 保真度损失（如实记录）
-///
-/// 引擎没有反向滚动（B 站 mode 6）。这里把 reverse 归一到 scroll：文本/时间/颜色都对，
-/// 只有移动方向变成常规的从右往左。
+/// 反向滚动（mode 6）与定位动画（mode 7）使用同一引擎的动画通道。
+/// 不另起时钟；显隐、轨道和来源参数由适配层区分。
 library;
+
+import 'dart:math' as math;
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as engine;
 import 'package:flutter/material.dart';
@@ -35,13 +35,17 @@ import '../core/danmaku_style.dart';
 /// 默认用 w400（微软雅黑没有真 Medium，w500 会合成加粗发糊，见 DESIGN.md）。
 const int danmakuFontWeightIndex = 3;
 
+// 引擎的动画通道没有轨道数上限，且会为每条立即创建纹理。即使用户
+// 未设同屏上限也要限制此通道，普通滚动、顶底弹幕不占用这一额度。
+const int _maxEffectTextures = 64;
+
 /// 把 [DanmakuStyle] 翻译成引擎选项。
 engine.DanmakuOption danmakuOptionFor(
   DanmakuStyle style, {
   double rate = 1,
   String? fontFamily,
 }) {
-  final speed = rate <= 0 ? 1.0 : rate;
+  final speed = rate.isFinite && rate > 0 ? rate : 1.0;
   return engine.DanmakuOption(
     fontSize: DanmakuItem.defaultTextSizeSp * style.textScale,
     // 下标语义（见文件头）：3 = FontWeight.w400。绝不能用 400。
@@ -54,22 +58,23 @@ engine.DanmakuOption danmakuOptionFor(
     duration: style.scrollDurationMs / 1000 / speed,
     staticDuration: style.fixedDurationMs / 1000 / speed,
     strokeWidth: style.strokeWidth,
-    // 反向和普通滚动共享引擎通道，投放时分别过滤。
-    hideScroll: !style.showScroll && !style.showReverse,
+    hideScroll: !style.showScroll,
     hideTop: !style.showTop,
     hideBottom: !style.showBottom,
-    hideSpecial: !style.showSpecial,
+    hideSpecial: !style.showSpecial && !style.showReverse,
     lineHeight: style.lineSpacing,
     massiveMode: style.massiveMode,
     safeArea: style.safeArea,
   );
 }
 
-/// 弹幕类型映射。反向滚动没有对应类型，归一到 scroll（见文件头）。
+/// 反向弹幕用从左到右的位移，不能作为普通滚动投放。
 engine.DanmakuItemType danmakuItemTypeFor(DanmakuType type) {
   switch (type) {
-    case DanmakuType.scroll:
     case DanmakuType.reverse:
+    case DanmakuType.special:
+      return engine.DanmakuItemType.special;
+    case DanmakuType.scroll:
       return engine.DanmakuItemType.scroll;
     case DanmakuType.top:
       return engine.DanmakuItemType.top;
@@ -81,13 +86,60 @@ engine.DanmakuItemType danmakuItemTypeFor(DanmakuType type) {
 engine.DanmakuContentItem<Object?> danmakuContentFor(
   DanmakuItem item, {
   DanmakuColorMode colorMode = DanmakuColorMode.original,
-}) => engine.DanmakuContentItem<Object?>(
-  item.text,
-  color: colorMode == DanmakuColorMode.white ? Colors.white : Color(item.color),
-  isColorful: colorMode == DanmakuColorMode.colorful,
-  type: danmakuItemTypeFor(item.type),
-  extra: item,
-);
+  double textScale = 1,
+  double rate = 1,
+  double reverseY = 0,
+  int scrollDurationMs = 20000,
+}) {
+  final color = colorMode == DanmakuColorMode.white
+      ? Colors.white
+      : Color(item.color);
+  final type = danmakuItemTypeFor(item.type);
+  if (type != engine.DanmakuItemType.special) {
+    return engine.DanmakuContentItem<Object?>(
+      item.text,
+      color: color,
+      type: type,
+      extra: item,
+      isColorful: colorMode == DanmakuColorMode.colorful,
+    );
+  }
+  final speed = rate.isFinite && rate > 0 ? rate : 1.0;
+  int scaledMs(int ms) => math.max(1, (ms / speed).round());
+  if (item.type == DanmakuType.reverse) {
+    return engine.SpecialDanmakuContentItem<Object?>(
+      item.text,
+      color: color,
+      extra: item,
+      fontSize: DanmakuItem.defaultTextSizeSp * textScale,
+      duration: scaledMs(scrollDurationMs),
+      hasStroke: true,
+      // 投放后按引擎已排版的真实字宽修正起点，无需额外排版。
+      translateXTween: Tween<double>(begin: -1, end: 1),
+      translateYTween: ConstantTween<double>(reverseY),
+    );
+  }
+  final effect = item.special!;
+  final z = effect.rotateZ * math.pi / 180;
+  final y = effect.rotateY * math.pi / 180;
+  return engine.SpecialDanmakuContentItem<Object?>(
+    item.text,
+    extra: item,
+    // 字形纹理保持不透明，只在合成时应用透明度，起始为 0 的淡入才可见。
+    color: color.withAlpha(255),
+    fontSize: item.textSizeSp * textScale,
+    hasStroke: effect.stroke,
+    duration: scaledMs(effect.durationMs),
+    alphaTween: Tween<double>(begin: effect.startAlpha, end: effect.endAlpha),
+    translateXTween: Tween<double>(begin: effect.x, end: effect.endX),
+    translateYTween: Tween<double>(begin: effect.y, end: effect.endY),
+    translationDuration: scaledMs(effect.moveMs),
+    translationStartDelay: (effect.delayMs / speed).round(),
+    rotateZ: y == 0 ? z : 0,
+    matrix: y == 0 ? null : (Matrix4.rotationZ(z)..rotateY(y)),
+    easingType: effect.easeIn ? Curves.easeInCubic : Curves.linear,
+  );
+}
 
 /// 投放游标：只负责「按播放位置决定投放谁」，与渲染完全解耦（纯逻辑，可单测）。
 class DanmakuEmitCursor {
@@ -212,6 +264,33 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
     _sync(oldWidget);
   }
 
+  /// 反向行从显示区域下方向上分配，普通滚动从上向下。
+  /// 引擎的定位通道没有轨道判定，同一反向行在退出前不能再叠一条。
+  double? _reverseRow(engine.DanmakuController<Object?> controller) {
+    final style = widget.style;
+    final step =
+        controller.option.fontSize * style.lineSpacing / controller.viewHeight;
+    var count = (style.areaRatio / step).floor();
+    if (style.safeArea && style.areaRatio == 1) count--;
+    if (style.maxTracks > 0) count = math.min(count, style.maxTracks);
+    if (count <= 0) return null;
+    final occupied = <int>{};
+    for (final entry in controller.specialDanmaku) {
+      if (entry.expired || entry.content.extra is! DanmakuItem) continue;
+      if ((entry.content.extra as DanmakuItem).type != DanmakuType.reverse) {
+        continue;
+      }
+      final content = entry.content as engine.SpecialDanmakuContentItem;
+      occupied.add((content.translateYTween.begin! / step).round());
+    }
+    for (var row = count - 1; row >= 0; row--) {
+      if (!occupied.contains(row)) return row * step;
+    }
+    return style.massiveMode
+        ? (controller.specialDanmaku.length % count) * step
+        : null;
+  }
+
   void _sync(DanmakuEngineView? oldWidget) {
     final controller = _controller;
     if (controller == null) return;
@@ -229,6 +308,19 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
         widget.style != oldWidget.style ||
         widget.fontFamily != oldWidget.fontFamily ||
         widget.rate != oldWidget.rate) {
+      // 两类共享同一通道，关闭其中一类时只释放它自己的纹理。
+      if (oldWidget != null &&
+          (widget.style.showReverse != oldWidget.style.showReverse ||
+              widget.style.showSpecial != oldWidget.style.showSpecial)) {
+        controller.specialDanmaku.removeWhere((entry) {
+          final source = entry.content.extra;
+          if (source is! DanmakuItem) return false;
+          final hidden = source.type == DanmakuType.reverse
+              ? !widget.style.showReverse
+              : !widget.style.showSpecial;
+          return entry.needRemove(hidden);
+        });
+      }
       controller.updateOption(_option);
     }
 
@@ -300,13 +392,40 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
 
     void emit(DanmakuItem item) {
       if (limit > 0 && active >= limit) return;
-      if (item.type == DanmakuType.reverse && !widget.style.showReverse) return;
+      final reverse = item.type == DanmakuType.reverse;
+      if (reverse && !widget.style.showReverse) return;
+      if (item.type == DanmakuType.special &&
+          (!widget.style.showSpecial || item.special == null)) {
+        return;
+      }
       if (item.type == DanmakuType.scroll && !widget.style.showScroll) return;
+      if ((reverse || item.type == DanmakuType.special) &&
+          controller.specialDanmaku.length >= _maxEffectTextures) {
+        // 引擎只定期回收；新动画到点时先释放已过期的条目。
+        final effects = controller.specialDanmaku;
+        effects.removeWhere((entry) => entry.needRemove(entry.expired));
+        if (effects.length >= _maxEffectTextures) return;
+      }
+      final row = reverse ? _reverseRow(controller) : 0.0;
+      if (row == null) return;
       // 引擎可能因轨道已满或类型被隐藏而拒收。
       final before = limit > 0 ? totalItems() : 0;
-      controller.addDanmaku(
-        danmakuContentFor(item, colorMode: widget.style.colorMode),
+      final content = danmakuContentFor(
+        item,
+        colorMode: widget.style.colorMode,
+        textScale: widget.style.textScale,
+        rate: widget.rate,
+        reverseY: row,
+        scrollDurationMs: widget.style.scrollDurationMs,
       );
+      controller.addDanmaku(content);
+      if (reverse &&
+          content is engine.SpecialDanmakuContentItem &&
+          controller.specialDanmaku.isNotEmpty &&
+          identical(controller.specialDanmaku.last.content, content)) {
+        content.translateXTween.begin =
+            -content.rect.width / controller.viewWidth;
+      }
       if (limit > 0) active += totalItems() - before;
     }
 

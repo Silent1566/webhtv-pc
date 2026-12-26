@@ -10,7 +10,6 @@ library;
 
 import '../services/storage.dart';
 import 'detail_recommendation.dart';
-import 'episode_aggregation.dart' show EpisodeFileSize;
 import 'following.dart';
 import 'recommendation_meta.dart';
 import 'resume_episode.dart';
@@ -671,18 +670,7 @@ bool isNearHeroContentEnd(
   return row.positionMs >= end - tolerance;
 }
 
-final _numberedVideoFile = RegExp(
-  r'^(\d{1,3})(?:\s+(?:4k|8k|2160p|1080p|720p))?\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|m4v)$',
-  caseSensitive: false,
-);
-
-int heroEpisodeNumber(String name) {
-  final label = EpisodeFileSize.strip(name).trim();
-  final fromLabel = sourceEpisodeNumber(label);
-  if (fromLabel > 0) return fromLabel;
-  final fileNumber = _numberedVideoFile.firstMatch(label)?.group(1);
-  return fileNumber == null ? -1 : int.parse(fileNumber);
-}
+int heroEpisodeNumber(String name) => sourceEpisodeNumber(name);
 
 bool isLatestAiredHeroEpisode(
   PlaybackHistory row,
