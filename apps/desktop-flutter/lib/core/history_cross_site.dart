@@ -136,12 +136,14 @@ MappedHistoryCandidate? mapHistoryCandidateToLine({
   // 预告的进度搬到正片同一集上（§9.7 的边界必须真的落地，而不是只写在文档里）。
   if (isExtraEpisodeName(candidate.episodeName)) return null;
 
-  final candidateSeason = sourceSeasonNumber(candidate.episodeName);
-  bool sameSeason(String? targetName) {
-    final target = sourceSeasonNumber(targetName);
-    if (candidateSeason <= 0 || target <= 0) return true;
-    return candidateSeason == target;
-  }
+  final lineSeasons = <int>{
+    for (final episode in episodes) ...sourceSeasonNumbers(episode.name),
+  };
+  bool sameSeason(String? targetName) => historyEpisodeSeasonsCompatible(
+    sourceEpisodeName: candidate.episodeName,
+    targetEpisodeName: targetName ?? '',
+    contextSeasonNumbers: lineSeasons,
+  );
 
   int? index;
 

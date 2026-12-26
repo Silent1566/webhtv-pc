@@ -337,13 +337,34 @@ class SkipPlan {
   ///
   /// [durationMs] `<= 0` 表示时长未知：开头段仍可用（绝对时间戳），尾部段只能
   /// 沿用原始时间戳，因为无从做「距结尾」折算。
-  static SkipPlan resolve(List<RawSkipSegment> raw, {required int durationMs}) {
+  static SkipPlan resolve(
+    List<RawSkipSegment> raw, {
+    required int durationMs,
+    List<String>? sourceOrder,
+  }) {
     if (raw.isEmpty) return empty;
     final openings = <SkipSegment>[];
     final endings = <SkipSegment>[];
+    final resolved = <SkipSegment>[];
     for (final item in _preferClosestVersion(raw, durationMs)) {
       final segment = _resolveOne(item, durationMs);
-      if (segment == null) continue;
+      if (segment != null) resolved.add(segment);
+    }
+    // 折算后才选来源：首选源无有效段时次选源才能补齐。每一种取一家，
+    // 避免两套相距很远的片头连跳；同一家标出的多段广告仍全部保留。
+    final selected = <SkipKind, String>{};
+    if (sourceOrder != null) {
+      for (final id in sourceOrder) {
+        for (final segment in resolved) {
+          if (segment.provider == id) {
+            selected.putIfAbsent(segment.kind, () => id);
+          }
+        }
+      }
+    }
+    for (final segment in resolved) {
+      final provider = selected[segment.kind];
+      if (provider != null && provider != segment.provider) continue;
       _addDeduped(segment.isEnding ? endings : openings, segment);
     }
     openings.sort((a, b) => a.startMs.compareTo(b.startMs));
@@ -686,6 +707,13 @@ abstract final class SkipSourceBits {
 
   /// 兼容别名：语义同 [ids]。
   static const List<String> all = ids;
+
+  static List<String> normalizeOrder(Object? order) => List.unmodifiable({
+    if (order is List)
+      for (final id in order.whereType<String>())
+        if (ids.contains(id)) id,
+    ...ids,
+  });
 
   static int bitOf(String id) => switch (id) {
     'introdb' => introdb,

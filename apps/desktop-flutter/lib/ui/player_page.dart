@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -772,6 +773,8 @@ class _PlayerPageState extends State<PlayerPage>
   /// 用 identity 集合而不是「片头/片尾两个布尔」：远端一集可能同时给回顾、
   /// 片头、片尾、预告四段，布尔表达不了「哪一段处理过」。
   final Set<String> _skipHandled = <String>{};
+  ({Duration origin, String message})? _skipUndo;
+  Timer? _skipUndoTimer;
 
   /// 同一媒体的重开共用缓存；换集/版本后不能沿用旧时间轴。
   IntroSkipCache _skipCache = IntroSkipCache();
@@ -838,6 +841,8 @@ class _PlayerPageState extends State<PlayerPage>
   ({int revision, Duration target})? _danmakuSeek;
 
   void _onDanmakuSeek(Duration position) {
+    // 快捷键、关键帧和菜单跳转也经过此回调。
+    _dismissSkipUndo();
     _markHlsSeek(
       position,
       _isSkipSeekJustNow() ? HlsAdSeekKind.automaticSkip : HlsAdSeekKind.manual,
@@ -1735,14 +1740,14 @@ class _PlayerPageState extends State<PlayerPage>
       'episode=${_request.episodeName}',
       scope: 'player',
     );
-    _showPlayerMessage(
-      '已跳过${segment.kind.label} → ${_formatMs(decision.targetMs)}',
-      kind: ToastKind.success,
-    );
+    _dismissSkipUndo();
+    final message =
+        '已跳过${segment.kind.label} → ${_formatMs(decision.targetMs)}';
     if (decision.openEnd &&
         decision.targetMs >= _controller.duration.inMilliseconds &&
         !_isLive &&
         !_isCatchup) {
+      _showPlayerMessage(message, kind: ToastKind.success);
       unawaited(_finishSkippedEpisode());
       return;
     }
@@ -1750,7 +1755,30 @@ class _PlayerPageState extends State<PlayerPage>
     // 看完了，不能按「seek 伪结束」挡掉连播。
     _skipSeekAt = DateTime.now();
     // 走同一条跳转通道：片尾段可能在缓冲之外，同样只能靠重开定位。
+    final origin = _controller.position;
     unawaited(_seekFromUser(Duration(milliseconds: decision.targetMs)));
+    if (decision.needsConfirm) {
+      _showPlayerMessage(message, kind: ToastKind.success);
+      return;
+    }
+    // 本次 seek 同步触发控制器回调或重开；之后再登记，避免清掉自己的撤销。
+    setState(() => _skipUndo = (origin: origin, message: message));
+    _skipUndoTimer = Timer(const Duration(seconds: 5), _dismissSkipUndo);
+  }
+
+  void _dismissSkipUndo() {
+    if (_skipUndo == null) return;
+    _skipUndoTimer?.cancel();
+    _skipUndoTimer = null;
+    _skipSeekAt = null;
+    setState(() => _skipUndo = null);
+  }
+
+  void _undoAutoSkip() {
+    final undo = _skipUndo;
+    if (undo == null) return;
+    // 保留 _skipHandled：回到原位不能马上再跳一次。
+    unawaited(_seekFromUser(undo.origin));
   }
 
   Future<void> _finishSkippedEpisode() async {
@@ -1844,10 +1872,11 @@ class _PlayerPageState extends State<PlayerPage>
     _skipPlan = SkipPlan.resolve(
       _skipRawSegments,
       durationMs: durationMs,
+      sourceOrder: _options.skipSourceOrder,
     ).withManualOverride(manual: _skipSegments, durationMs: durationMs);
   }
 
-  /// 每集最多发起一次远端查询；无 TMDB 身份或关了远端识别就不发。
+  /// 每集最多发起一次远端查询；缺少身份时异步补查，不等待它起播。
   ///
   /// 只看 [PlayerOptions.skipRemoteEnabled]，**不看跳过模式**：模式管的是「自动跳
   /// 不跳」，而标定本身还要供给右键菜单里的手动跳过与「本集已识别到片头」的显示。
@@ -1863,43 +1892,34 @@ class _PlayerPageState extends State<PlayerPage>
       applyPreloadedOpeningHandoff(opening, durationMs);
       if (_skipLookupStarted) return;
     }
-    if (!_options.skipRemoteEnabled) return;
-    final tmdb = _request.tmdb;
-    if (tmdb == null || !tmdb.hasIdentity) return;
+    if (!_options.skipRemoteEnabled || _isLive) return;
     final providers = buildIntroSkipProviders(_options.skipSources);
     if (providers.isEmpty) return;
     _skipLookupStarted = true;
-    unawaited(
-      _loadRemoteSkipSegments(
-        SkipQuery(
-          tmdbId: tmdb.tmdbId,
-          imdbId: tmdb.imdbId,
-          mediaType: tmdb.mediaType.name,
-          season: tmdb.seasonNumber > 0 ? tmdb.seasonNumber : 0,
-          episode: tmdb.episodeNumber > 0 ? tmdb.episodeNumber : 0,
-          durationMs: durationMs > 0 ? durationMs : 0,
-        ),
-        providers,
-        _skipLookupEpoch,
-      ),
-    );
+    unawaited(_loadRemoteSkipSegments(_request, providers, _skipLookupEpoch));
   }
 
   Future<void> _loadRemoteSkipSegments(
-    SkipQuery query,
+    PlaybackRequest request,
     List<IntroSkipProvider> providers,
     int epoch,
   ) async {
+    bool current() =>
+        mounted &&
+        epoch == _skipLookupEpoch &&
+        _skipIdentityFor(_request) == _skipMediaIdentity;
+    final tmdb = await widget.state.resolveSkipIdentity(
+      request,
+      isCurrent: current,
+      allowLookup: !_isCatchup,
+    );
+    if (tmdb == null || !current()) return;
     final result = await lookupIntroSkip(
-      query: query,
+      query: _skipQuery(tmdb, _controller.duration.inMilliseconds),
       providers: providers,
       cache: _skipCache,
     );
-    if (!mounted ||
-        epoch != _skipLookupEpoch ||
-        _skipIdentityFor(_request) != _skipMediaIdentity) {
-      return;
-    }
+    if (!current()) return;
     setState(() {
       _skipRawSegments = result.segments;
       _rebuildSkipPlan();
@@ -1914,6 +1934,15 @@ class _PlayerPageState extends State<PlayerPage>
     _maybePrimeEpisodePreload();
     _maybeAutoSkip();
   }
+
+  SkipQuery _skipQuery(TmdbPlaybackIdentity tmdb, int durationMs) => SkipQuery(
+    tmdbId: tmdb.tmdbId,
+    imdbId: tmdb.imdbId,
+    mediaType: tmdb.mediaType.name,
+    season: tmdb.isTv ? tmdb.seasonNumber : 0,
+    episode: tmdb.isTv ? tmdb.episodeNumber : 0,
+    durationMs: durationMs > 0 ? durationMs : 0,
+  );
 
   SkipSegment? _manualSkipSegment(SkipKind kind) {
     final durationMs = _controller.duration.inMilliseconds;
@@ -2266,6 +2295,7 @@ class _PlayerPageState extends State<PlayerPage>
     bool? restorePlaying,
     Duration? recoveryOrigin,
   }) async {
+    _dismissSkipUndo();
     _invalidatePreparedEpisodeFrame();
     widget.state.cancelSkipPrefetch(clearCache: false);
     _episodePreloadSeekCooldownUntil = _recoveryNow.add(
@@ -4596,10 +4626,22 @@ class _PlayerPageState extends State<PlayerPage>
     await Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => page));
     if (!mounted) return;
+    final next = widget.state.playerOptions;
+    final sourcesChanged =
+        next.skipRemoteEnabled != _options.skipRemoteEnabled ||
+        next.skipSources != _options.skipSources;
     setState(() {
-      _options = widget.state.playerOptions;
+      _options = next;
+      if (sourcesChanged) {
+        _skipLookupEpoch++;
+        _skipLookupStarted = false;
+        _skipCache = IntroSkipCache();
+        _skipRawSegments = const [];
+        _pendingPreloadedOpening = null;
+      }
       _rebuildSkipPlan();
     });
+    if (sourcesChanged) _maybeStartSkipLookup();
     _primeSkipPrefetch();
     _maybePrimeEpisodePreload();
   }
@@ -4622,6 +4664,7 @@ class _PlayerPageState extends State<PlayerPage>
     _EpisodePreloadKey? keepEpisodePreload,
     bool keepEpisodeSwitchFrame = false,
   }) {
+    _dismissSkipUndo();
     _clearHlsRecovery();
     final interruptedRefresh =
         _refreshOwner != null &&
@@ -4838,6 +4881,7 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _skipUndoTimer?.cancel();
     _contextMenuPopup?.close();
     _invalidatePreparedEpisodeFrame();
     _clearEpisodeSwitchFrame();
@@ -6613,6 +6657,41 @@ class _PlayerPageState extends State<PlayerPage>
                       ),
                     ),
                   ),
+                  if (_skipUndo case final undo?)
+                    Positioned(
+                      left: AppSpace.xl,
+                      right: AppSpace.xl,
+                      bottom: 128,
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: GlassPane(
+                          blurBackdrop: false,
+                          borderRadius: AppRadius.mdAll,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpace.md,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    undo.message,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpace.sm),
+                                TextButton.icon(
+                                  onPressed: _undoAutoSkip,
+                                  icon: const Icon(Icons.undo, size: 18),
+                                  label: const Text('撤销'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (widget.liveSession != null)
                     Builder(
                       builder: (context) => Positioned(
@@ -7312,6 +7391,7 @@ class _PlayerPageState extends State<PlayerPage>
             // 流会报出非零时长，于是滑杆可拖、回调照发——那会把直播流 pause
             // 掉。滑杆负责值域，页面负责语义，两者互为兜底。
             onSeekStart: () {
+              _dismissSkipUndo();
               if (!_options.dragPause || _isLive) {
                 // 关掉/直播时也要清一次：上一次拖动的残留不能带进下一次。
                 _dragPauseGate.reset();

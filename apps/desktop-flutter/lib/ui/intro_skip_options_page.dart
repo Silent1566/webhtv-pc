@@ -59,6 +59,16 @@ class IntroSkipOptionsPage extends StatelessWidget {
   static int _toggleBit(int mask, int bit, bool on) =>
       on ? (mask | bit) : (mask & ~bit);
 
+  Future<void> _moveSource(String id, int delta) async {
+    final options = state.playerOptions;
+    final order = options.skipSourceOrder.toList();
+    final from = order.indexOf(id);
+    final to = from + delta;
+    if (from < 0 || to < 0 || to >= order.length) return;
+    order.insert(to, order.removeAt(from));
+    await state.setPlayerOptions(options.copyWith(skipSourceOrder: order));
+  }
+
   Future<void> _editColor(BuildContext context, SkipKind kind) async {
     final color = await showGlassDialog<int>(
       context: context,
@@ -238,26 +248,58 @@ class IntroSkipOptionsPage extends StatelessWidget {
                   key: const ValueKey('settings-player-skip-sources'),
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final id in SkipSourceBits.ids)
-                      CheckboxListTile(
-                        key: ValueKey('settings-player-skip-source-$id'),
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        title: Text(_sourceLabels[id] ?? id),
-                        value: SkipSourceBits.enabled(options.skipSources, id),
-                        onChanged: (value) async {
-                          if (value == null) return;
-                          await state.setPlayerOptions(
-                            options.copyWith(
-                              skipSources: _toggleBit(
+                    Text(
+                      '靠上的来源优先。缺少某类片段时依次补齐，手动标记优先于所有来源。',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    for (final (index, id) in options.skipSourceOrder.indexed)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CheckboxListTile(
+                              key: ValueKey('settings-player-skip-source-$id'),
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text(_sourceLabels[id] ?? id),
+                              value: SkipSourceBits.enabled(
                                 options.skipSources,
-                                SkipSourceBits.bitOf(id),
-                                value,
+                                id,
                               ),
+                              onChanged: (value) async {
+                                if (value == null) return;
+                                await state.setPlayerOptions(
+                                  options.copyWith(
+                                    skipSources: _toggleBit(
+                                      options.skipSources,
+                                      SkipSourceBits.bitOf(id),
+                                      value,
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
-                          );
-                        },
+                          ),
+                          for (final up in [true, false])
+                            IconButton(
+                              key: ValueKey(
+                                up ? 'skip-up-$id' : 'skip-down-$id',
+                              ),
+                              tooltip:
+                                  '${up ? '上移' : '下移'} ${_sourceLabels[id] ?? id}',
+                              icon: Icon(
+                                up ? Icons.arrow_upward : Icons.arrow_downward,
+                                size: 18,
+                              ),
+                              onPressed:
+                                  (up
+                                      ? index > 0
+                                      : index <
+                                            options.skipSourceOrder.length - 1)
+                                  ? () => _moveSource(id, up ? -1 : 1)
+                                  : null,
+                            ),
+                        ],
                       ),
                   ],
                 ),

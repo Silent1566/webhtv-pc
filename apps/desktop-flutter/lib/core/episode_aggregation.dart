@@ -1,14 +1,16 @@
 import 'dart:collection';
 
+import 'episode_label.dart';
 import 'protocol.dart';
-import 'tmdb_title.dart'
-    show isAncillaryEpisode, parseChineseNumber, sourceEpisodeNumber;
+import 'tmdb_title.dart' show isAncillaryEpisode;
+
+export 'episode_label.dart' show EpisodeFileSize;
 
 /// 提取综艺播出日期（`YYYY-MM-DD`）；忽略目录前缀，存在多个不同日期或无效日期返回空串。
 String episodeAirDate(String name) {
   final slash = mathMaxIndex(name.lastIndexOf('/'), name.lastIndexOf(r'\'));
   final fileName = slash >= 0 ? name.substring(slash + 1) : name;
-  final text = _episodeSourceText(fileName);
+  final text = episodeSourceText(fileName);
   final dates = <String>{};
   for (final match in _airDatePattern.allMatches(text)) {
     final year = int.parse(match.group(1) ?? match.group(4) ?? match.group(7)!);
@@ -38,7 +40,7 @@ final _airDatePattern = RegExp(
 
 /// 提取综艺内容版本标签（`member` / `extra` / `pure` / `behind`，多个按字母排序）。
 String episodeVarietyVariant(String name) {
-  final text = _episodeSourceText(name);
+  final text = episodeSourceText(name);
   final tags = <String>{};
   if (_varietyMember.hasMatch(text)) tags.add('member');
   if (_varietyExtra.hasMatch(text)) tags.add('extra');
@@ -60,16 +62,14 @@ final _varietyBehind = RegExp(r'未播片段|未播|幕后花絮|幕後花絮|�
 /// 自动刮削只使用源名中可确证的单集号，不使用播放列表位置；
 /// 综艺播出日期集与会员/加更/纯享/幕后变体不映射为 TMDB 单集坐标（`isApiSafe` 守卫）。
 int metadataEpisodeNumber(String name) {
-  final text = _episodeSourceText(name);
+  final text = episodeSourceText(name);
   if (isAncillaryEpisode(text) ||
-      _parts(text).length > 1 ||
-      _episodeRange.hasMatch(text) ||
+      _parts(text).isNotEmpty ||
       episodeAirDate(text).isNotEmpty ||
       episodeVarietyVariant(text).isNotEmpty) {
     return -1;
   }
-  return _identity(VodEpisode(name: name, url: ''))?.episode ??
-      sourceEpisodeNumber(text);
+  return EpisodeLabel.parse(name).number;
 }
 
 /// Maps rendered episodes to the first unused source index, preferring object
@@ -116,84 +116,6 @@ List<int> sourceEpisodeIndices(
           -1,
   ];
 }
-
-class EpisodeFileSize {
-  const EpisodeFileSize({required this.label, required this.bytes});
-
-  final String label;
-  final double bytes;
-
-  static EpisodeFileSize? parse(String input) {
-    final tokens = _sizeTokens(input);
-    return tokens.length == 1 ? tokens.single.size : null;
-  }
-
-  static String strip(String input) {
-    final tokens = _sizeTokens(input);
-    if (tokens.isEmpty) return input;
-    var text = input;
-    for (final token in tokens.reversed) {
-      text = text.replaceRange(token.start, token.end, '');
-    }
-    return text
-        .replaceAll(RegExp(r'\[\s*\]|【\s*】|\(\s*\)|（\s*）'), '')
-        .replaceAllMapped(RegExp(r'\s+([\]】)）])'), (match) => match.group(1)!)
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
-}
-
-final _sizePattern = RegExp(
-  r'(?<![a-zA-Z0-9.+-])(\d+(?:\.\d+)?)\s*(KiB|MiB|GiB|TiB|KB|MB|GB|TB|M|G|T)(?![a-zA-Z0-9])',
-  caseSensitive: false,
-);
-
-List<({int start, int end, EpisodeFileSize size})> _sizeTokens(String input) {
-  final tokens = <({int start, int end, EpisodeFileSize size})>[];
-  for (final match in _sizePattern.allMatches(input)) {
-    if (RegExp(
-      r'^\s*/\s*s',
-      caseSensitive: false,
-    ).hasMatch(input.substring(match.end))) {
-      continue;
-    }
-    final value = double.tryParse(match.group(1)!);
-    if (value == null || !value.isFinite || value <= 0) continue;
-    final rawUnit = match.group(2)!.toUpperCase();
-    final unit = switch (rawUnit) {
-      'M' => 'MB',
-      'G' => 'GB',
-      'T' => 'TB',
-      'KIB' => 'KiB',
-      'MIB' => 'MiB',
-      'GIB' => 'GiB',
-      'TIB' => 'TiB',
-      _ => rawUnit,
-    };
-    final bytes = value * _sizeUnits[unit]!;
-    if (!bytes.isFinite) continue;
-    tokens.add((
-      start: match.start,
-      end: match.end,
-      size: EpisodeFileSize(label: '${_number(value)} $unit', bytes: bytes),
-    ));
-  }
-  return tokens;
-}
-
-const _sizeUnits = <String, double>{
-  'KB': 1e3,
-  'MB': 1e6,
-  'GB': 1e9,
-  'TB': 1e12,
-  'KiB': 1024,
-  'MiB': 1048576,
-  'GiB': 1073741824,
-  'TiB': 1099511627776,
-};
-
-String _number(double value) =>
-    value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
 
 class EpisodeVersion {
   const EpisodeVersion({
@@ -263,10 +185,7 @@ class EpisodeGroup {
         : max >= 1e6
         ? 'MB'
         : 'KB';
-    final scale = _sizeUnits[unit]!;
-    final low = _number(min / scale);
-    final high = _number(max / scale);
-    return min == max ? '$low $unit' : '$low–$high $unit';
+    return EpisodeFileSize.range(min, max, unit);
   }
 }
 
@@ -285,8 +204,9 @@ abstract final class EpisodeAggregation {
       final sourceIndex = sourceIndices != null && i < sourceIndices.length
           ? sourceIndices[i]
           : i;
-      final identity = _identity(episode);
-      final airDate = episodeAirDate(episode.name);
+      final label = EpisodeLabel.parse(episode.name);
+      final identity = _identity(episode, label);
+      final airDate = label.ambiguous ? '' : episodeAirDate(episode.name);
       final variant = episodeVarietyVariant(episode.name);
       final part = _contentPart(episode.name);
       var key = identity != null
@@ -297,8 +217,7 @@ abstract final class EpisodeAggregation {
       if (identity == null && airDate.isEmpty && grouped.containsKey(key)) {
         key = '$key:$i';
       }
-      identities[key] =
-          identity ?? (season: _explicitSeason(episode.name), episode: 0);
+      identities[key] = identity ?? (season: label.season, episode: 0);
       (grouped[key] ??= []).add(
         EpisodeVersion(
           episode: episode,
@@ -370,51 +289,14 @@ abstract final class EpisodeAggregation {
   }
 }
 
-String _episodeSourceText(String name) => EpisodeFileSize.strip(name)
-    .replaceFirst(
-      RegExp(
-        r'\.(?:mkv|mp4|avi|ts|m2ts|mov|wmv|flv|webm|m4v)$',
-        caseSensitive: false,
-      ),
-      '',
-    )
-    .trim();
-
-({int season, int episode})? _identity(VodEpisode episode) {
-  final text = _episodeSourceText(episode.name);
-  if (isAncillaryEpisode(text) || _parts(text).length > 1) return null;
-  final numbers = <int>{};
-  final seasons = <int>{};
-  for (final match in _seasonEpisode.allMatches(text)) {
-    seasons.add(int.parse(match.group(1)!));
-    numbers.add(int.parse(match.group(2)!));
-  }
-  for (final match in _chineseEpisode.allMatches(text)) {
-    final number = parseChineseNumber(match.group(1)!);
-    if (number != null) numbers.add(number);
-  }
-  for (final match in _englishEpisode.allMatches(text)) {
-    numbers.add(int.parse(match.group(1)!));
-  }
-  for (final match in _season.allMatches(text)) {
-    final number = parseChineseNumber(
-      match.group(1) ?? match.group(2) ?? match.group(3)!,
-    );
-    if (number != null) seasons.add(number);
-  }
-  final numeric = _numericEpisode.firstMatch(text);
-  if (numeric != null) {
-    final number = int.parse(numeric.group(1)!);
-    if (!const {480, 576, 720}.contains(number)) numbers.add(number);
-  }
-  if (numbers.length > 1 ||
-      seasons.length > 1 ||
-      _episodeRange.hasMatch(text)) {
+({int season, int episode})? _identity(VodEpisode episode, EpisodeLabel label) {
+  if (label.ambiguous ||
+      isAncillaryEpisode(episode.name) ||
+      _parts(episode.name).length > 1) {
     return null;
   }
-  final sourceNumber = numbers.length == 1 ? numbers.single : 0;
-  if (sourceNumber < 0) return null;
-  final sourceSeason = seasons.isEmpty ? -1 : seasons.single;
+  final sourceSeason = label.season;
+  final sourceNumber = label.weak ? -1 : label.number;
   final extra = episode.extra;
   if (extra['episode_identity_confirmed'] == true) {
     final season = extra['tmdb_season_number'];
@@ -422,7 +304,7 @@ String _episodeSourceText(String name) => EpisodeFileSize.strip(name)
     if (season is! int || season < 0 || number is! int || number <= 0) {
       return null;
     }
-    if ((numbers.isNotEmpty && sourceNumber != number) ||
+    if ((sourceNumber > 0 && sourceNumber != number) ||
         (sourceSeason >= 0 && sourceSeason != season)) {
       return null;
     }
@@ -432,40 +314,6 @@ String _episodeSourceText(String name) => EpisodeFileSize.strip(name)
   return (season: sourceSeason, episode: sourceNumber);
 }
 
-int _explicitSeason(String name) {
-  final seasons = <int>{};
-  for (final match in _season.allMatches(EpisodeFileSize.strip(name))) {
-    final number = parseChineseNumber(
-      match.group(1) ?? match.group(2) ?? match.group(3)!,
-    );
-    if (number != null) seasons.add(number);
-  }
-  return seasons.length == 1 ? seasons.single : -1;
-}
-
-// 06_4K 和 06 是同一集。只允许明确的画质后缀，不能凭数字前缀合并范围或任意标题。
-final _numericEpisode = RegExp(
-  r'^(\d{1,3})(?:[._\s-]+(?:[48]k|(?:480|720|1080|2160|4320)p|1080i|[fu]hd))?$',
-  caseSensitive: false,
-);
-final _seasonEpisode = RegExp(
-  r'(?<![a-z0-9])s(\d{1,2})[-._\s]*e(\d{1,3})(?!\d)',
-  caseSensitive: false,
-);
-final _chineseEpisode = RegExp(r'第\s*([0-9零〇一二三四五六七八九十两百]+)\s*[集话話回期章节節]');
-final _englishEpisode = RegExp(
-  r'(?<![a-z])(?:episode|ep|e)\s*(\d{1,3})(?!\d)',
-  caseSensitive: false,
-);
-final _season = RegExp(
-  r'第\s*([0-9零〇一二三四五六七八九十两百]+)\s*[季部]|\bseason\s*(\d{1,2})(?!\d)|(?<![a-z0-9])s(\d{1,2})(?!\d)',
-  caseSensitive: false,
-);
-final _episodeRange = RegExp(
-  r'(?:第\s*\d+\s*[-~至到/]\s*\d+\s*[集话話]|(?:(?:episode|ep|e)\s*\d+|第\d+集)\s*[-~至到&+/]\s*(?:(?:episode|ep|e)?\s*\d+|第\d+集))',
-  caseSensitive: false,
-);
-
 String _contentPart(String text) => _parts(text).join(' ');
 
 Set<String> _parts(String text) {
@@ -473,7 +321,7 @@ Set<String> _parts(String text) {
       .replaceAll(RegExp(r'[【「『〔［]'), '[')
       .replaceAll(RegExp(r'[】」』〕］]'), ']');
   final parts = <String>{};
-  for (final match in _seasonEpisode.allMatches(text)) {
+  for (final match in seasonEpisodePattern.allMatches(text)) {
     final suffix = RegExp(
       r'^([上中下])(?=$|[\s._\-\[\]()（）]|(?:480|576|720|1080|2160|4320)[pi](?![a-z0-9])|(?:4k|8k|uhd|fhd)(?![a-z0-9]))',
       caseSensitive: false,
@@ -525,27 +373,26 @@ Map<String, String> _profile(String name) =>
   VodEpisode episode,
   String remainder,
 ) {
-  final markers =
-      [
-        ..._seasonEpisode.allMatches(remainder),
-        ..._chineseEpisode.allMatches(remainder),
-        ..._englishEpisode.allMatches(remainder),
-      ]..sort((a, b) {
-        final position = a.start.compareTo(b.start);
-        return position != 0 ? position : b.end.compareTo(a.end);
-      });
-  final prefix = markers.isEmpty
+  final label = EpisodeLabel.parse(episode.name);
+  if (label.ambiguous) return (key: null, conflicting: true);
+  // 匹配和切片必须使用同一份已移除技术特征的文本。
+  final title = episodeSourceText(
+    remainder.replaceAll(RegExp(r'\[\s*\]'), ' '),
+  );
+  final marker =
+      episodeMarker.firstMatch(title) ?? episodeReleaseNumber.firstMatch(title);
+  final prefix = marker == null
       ? ''
       : _editionLabel(
-          remainder.substring(0, markers.first.start).replaceAll(_season, ''),
+          title.substring(0, marker.start).replaceAll(sourceSeasonPattern, ''),
         );
   final explicit = RegExp(
     r'(?:^|[\s._\-\[\]【】()（）])((?:番综|番綜|特别版|特別版|正片))(?=$|[\s._\-\[\]【】()（）])',
   ).allMatches(remainder).map((match) => _editionLabel(match.group(1)!)).toSet();
   if (const {'正片', '番综', '特别版'}.contains(prefix)) explicit.add(prefix);
   if (explicit.length > 1) return (key: null, conflicting: true);
-  if (_identity(episode) == null) return (key: null, conflicting: false);
-  if (markers.isEmpty) {
+  if (_identity(episode, label) == null) return (key: null, conflicting: false);
+  if (marker == null) {
     return (
       key: RegExp(r'^\d{1,3}$').hasMatch(EpisodeFileSize.strip(episode.name))
           ? ''
@@ -573,7 +420,7 @@ String _editionLabel(String text) {
 ({Map<String, String> profile, String remainder})? _versionFeatures(
   String name,
 ) {
-  final text = EpisodeFileSize.strip(name);
+  final text = episodeEditionText(name);
   final profile = <String, String>{};
   final recognized = <RegExp>[];
   var ambiguous = false;
@@ -638,7 +485,7 @@ String _editionLabel(String text) {
     ambiguous = true;
   }
   final revisionPattern = RegExp(
-    r'(?<![a-z0-9])v(?:er(?:sion)?)?[ ._-]?(\d{1,2})(?![a-z0-9])',
+    r'(?<![a-z])v(?:er(?:sion)?)?[ ._-]?(\d{1,2})(?![a-z0-9])',
     caseSensitive: false,
   );
   recognized.add(revisionPattern);

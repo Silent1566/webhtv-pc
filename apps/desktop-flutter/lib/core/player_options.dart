@@ -10,6 +10,8 @@
 /// 两处都是需求方明确要的变更，不是漏改。
 library;
 
+import 'package:flutter/foundation.dart' show listEquals;
+
 import 'mpv_properties.dart';
 import 'anime4k.dart';
 import 'voice_enhancement.dart';
@@ -169,6 +171,7 @@ class PlayerOptions {
     int skipKinds = SkipKindBits.defaults,
     this.skipRemoteEnabled = true,
     this.skipSources = defaultSkipSources,
+    this.skipSourceOrder = SkipSourceBits.ids,
     this.skipSegmentColors = const SkipSegmentColors(),
     this.showSkipSegmentHighlights = true,
     this.skipPrefetch = true,
@@ -301,6 +304,9 @@ class PlayerOptions {
 
   /// 启用的远端数据源位图（见 [SkipSourceBits]）。
   final int skipSources;
+
+  /// 来源优先级与开关分开保存，重新启用后仍沿用原顺序。
+  final List<String> skipSourceOrder;
 
   /// 用户自定义的进度条片段颜色；与跳过模式和类型开关独立。
   final SkipSegmentColors skipSegmentColors;
@@ -441,6 +447,7 @@ class PlayerOptions {
         SkipKindBits.defaults,
       ),
       skipRemoteEnabled: skipRemoteEnabled,
+      skipSourceOrder: SkipSourceBits.normalizeOrder(skipSourceOrder),
       skipSegmentColors: skipSegmentColors.normalized(),
       showSkipSegmentHighlights: showSkipSegmentHighlights,
       skipPrefetch: skipPrefetch,
@@ -504,6 +511,7 @@ class PlayerOptions {
     int? skipKinds,
     bool? skipRemoteEnabled,
     int? skipSources,
+    List<String>? skipSourceOrder,
     SkipSegmentColors? skipSegmentColors,
     bool? showSkipSegmentHighlights,
     bool? skipPrefetch,
@@ -539,6 +547,7 @@ class PlayerOptions {
     skipKinds: skipKinds ?? this.skipKinds,
     skipRemoteEnabled: skipRemoteEnabled ?? this.skipRemoteEnabled,
     skipSources: skipSources ?? this.skipSources,
+    skipSourceOrder: skipSourceOrder ?? this.skipSourceOrder,
     skipSegmentColors: skipSegmentColors ?? this.skipSegmentColors,
     showSkipSegmentHighlights:
         showSkipSegmentHighlights ?? this.showSkipSegmentHighlights,
@@ -576,6 +585,7 @@ class PlayerOptions {
     'skipKinds': skipKinds,
     'skipRemoteEnabled': skipRemoteEnabled,
     'skipSources': skipSources,
+    'skipSourceOrder': skipSourceOrder,
     'skipSegmentColors': skipSegmentColors.toJson(),
     'showSkipSegmentHighlights': showSkipSegmentHighlights,
     'skipPrefetch': skipPrefetch,
@@ -653,6 +663,7 @@ class PlayerOptions {
           : (legacyKinds == 0 ? SkipKindBits.defaults : legacyKinds),
       skipRemoteEnabled: boolOf('skipRemoteEnabled', true),
       skipSources: intOf('skipSources', defaultSkipSources),
+      skipSourceOrder: SkipSourceBits.normalizeOrder(map['skipSourceOrder']),
       skipSegmentColors: SkipSegmentColors.fromJson(map['skipSegmentColors']),
       showSkipSegmentHighlights: boolOf('showSkipSegmentHighlights', true),
       skipPrefetch: boolOf('skipPrefetch', true),
@@ -701,6 +712,7 @@ class PlayerOptions {
       other.skipKinds == skipKinds &&
       other.skipRemoteEnabled == skipRemoteEnabled &&
       other.skipSources == skipSources &&
+      listEquals(other.skipSourceOrder, skipSourceOrder) &&
       other.skipSegmentColors == skipSegmentColors &&
       other.showSkipSegmentHighlights == showSkipSegmentHighlights &&
       other.skipPrefetch == skipPrefetch &&
@@ -735,6 +747,7 @@ class PlayerOptions {
     skipKinds,
     skipRemoteEnabled,
     skipSources,
+    Object.hashAll(skipSourceOrder),
     skipSegmentColors,
     showSkipSegmentHighlights,
     skipPrefetch,
