@@ -114,6 +114,77 @@ void main() {
       );
     });
 
+    test('相同季度允许集号命中，季度 0 与已知季度不互认', () {
+      final sameSeason = lineOf('线路一', [('S02E05', 'https://a/s2e5')]);
+      expect(
+        mapHistoryCandidateToLine(
+          candidate: candidateOf(episodeName: 'S02E05', episodeId: ''),
+          line: sameSeason,
+        )?.episodeIndex,
+        0,
+      );
+
+      for (final (source, target) in [
+        ('S00E05', 'S01E05'),
+        ('S01E05', 'S00E05'),
+      ]) {
+        expect(
+          mapHistoryCandidateToLine(
+            candidate: candidateOf(episodeName: source, episodeId: ''),
+            line: lineOf('线路一', [(target, 'https://a/target')]),
+          ),
+          isNull,
+          reason: '明确的特别季 0 必须与 $target 区分',
+        );
+      }
+    });
+
+    test('未知季度只兼容单季线路，不在多季线路猜测同号集', () {
+      final oneSeason = lineOf('线路一', [('S02E05', 'https://a/s2e5')]);
+      expect(
+        mapHistoryCandidateToLine(
+          candidate: candidateOf(episodeName: '第5集', episodeId: ''),
+          line: oneSeason,
+        )?.episodeIndex,
+        0,
+      );
+
+      final multipleSeasons = lineOf('线路一', [
+        ('S01E01', 'https://a/s1e1'),
+        ('S02E05', 'https://a/s2e5'),
+      ]);
+      expect(
+        mapHistoryCandidateToLine(
+          candidate: candidateOf(episodeName: '第5集', episodeId: ''),
+          line: multipleSeasons,
+        ),
+        isNull,
+      );
+    });
+
+    test('冲突季度标签不走集号或单集兜底；URL 精确命中仍优先', () {
+      final ambiguous = lineOf('线路一', [
+        ('S01E05 S02E05', 'https://a/ambiguous'),
+      ]);
+      expect(
+        mapHistoryCandidateToLine(
+          candidate: candidateOf(episodeName: '第5集', episodeId: ''),
+          line: ambiguous,
+        ),
+        isNull,
+      );
+      expect(
+        mapHistoryCandidateToLine(
+          candidate: candidateOf(
+            episodeName: 'S01E05 S02E05',
+            episodeId: 'https://a/ambiguous',
+          ),
+          line: ambiguous,
+        )?.episodeIndex,
+        0,
+      );
+    });
+
     test('附加内容（预告/花絮/特辑）不参与映射', () {
       // 预告的集名也带集号；按集号对齐会把预告的进度搬到正片第 1 集上。
       expect(

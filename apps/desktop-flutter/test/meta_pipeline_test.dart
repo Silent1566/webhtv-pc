@@ -7,6 +7,25 @@ import 'package:webhtv_pc/core/meta_source.dart';
 typedef Ctx = List<String>;
 
 void main() {
+  test('MDBList 提供作品字段但不能创建来源身份或人物引用', () {
+    const m = MetaSourceKind.mdblist;
+    expect(m.isRatingOnly, isFalse);
+    expect(m.isFallback, isFalse);
+    expect(MetaPersonRef.of(m, 1), isNull);
+    expect(MetaIdentity.of(m, TmdbMediaType.tv, 1), isNull);
+    for (final field in MetaField.values) {
+      const fields = {MetaField.title, MetaField.overview, MetaField.poster,
+        MetaField.backdrop, MetaField.releaseDate, MetaField.countries,
+        MetaField.languages, MetaField.genres, MetaField.rating};
+      expect(MetaPipeline.supports(m, field), fields.contains(field) || field == MetaField.videos, reason: field.name);
+      expect(MetaPipeline.defaults.orderOf(field).contains(m), fields.contains(field));
+    }
+    final custom = MetaPipeline.fromJson({'title': {'order': ['mdblist', 'tmdb']}});
+    expect(custom.orderOf(MetaField.title), [m, MetaSourceKind.tmdb]);
+    final off = custom.toggleSource(MetaField.title, m);
+    expect(MetaPipeline.fromJson(off.toJson()).orderOf(MetaField.title), [MetaSourceKind.tmdb]);
+  });
+
   test('IMDb is enabled last for ratings and absent from other fields', () {
     final imdb = MetaSourceKind.parse('imdb');
     expect(imdb, isNotNull);
@@ -21,6 +40,7 @@ void main() {
     for (final field in MetaField.values.where((f) => f != MetaField.rating)) {
       expect(MetaPipeline.defaults.orderOf(field), isNot(contains(imdb)));
       for (final platform in MetaPipeline.multiPlatformRatingSources) {
+        if (platform == MetaSourceKind.mdblist) continue;
         expect(MetaPipeline.defaults.orderOf(field), isNot(contains(platform)));
       }
     }
@@ -35,6 +55,7 @@ void main() {
     for (final field in MetaField.values) {
       expect(MetaPipeline.supports(MetaSourceKind.imdb, field), field == MetaField.rating);
       for (final platform in MetaPipeline.multiPlatformRatingSources) {
+        if (platform == MetaSourceKind.mdblist) continue;
         expect(MetaPipeline.supports(platform, field), field == MetaField.rating);
         expect(platform.isRatingOnly, isTrue);
         expect(platform.isFallback, isFalse);

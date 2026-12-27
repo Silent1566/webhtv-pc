@@ -78,6 +78,15 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
   void initState() {
     super.initState();
     _refreshFonts();
+    _loadPreviewFont(state.danmakuStyle);
+  }
+
+  void _loadPreviewFont(DanmakuStyle style) {
+    if (style.richStyleEnabled &&
+        style.fontKey.isNotEmpty &&
+        state.danmakuFonts.cachedFamilyFor(style.fontKey) == null) {
+      state.loadDanmakuFont(style.fontKey);
+    }
   }
 
   Future<void> _refreshFonts() async {
@@ -125,6 +134,10 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
   /// 回滚只会让滑块自己弹回旧位置，用户看不出刚才那一下到底生没生效
   /// （与其它设置页同一口径）。
   Future<void> _applyStyle(DanmakuStyle next) async {
+    if (state.danmakuStyle.fontKey != next.fontKey ||
+        !state.danmakuStyle.richStyleEnabled) {
+      _loadPreviewFont(next);
+    }
     final ok = await state.setDanmakuStyle(next);
     if (!ok) {
       state.log.warning('保存弹幕显示设置失败，本次修改只在当前会话生效', scope: 'danmaku');
@@ -510,6 +523,7 @@ class _DanmakuSettingsPageState extends State<DanmakuSettingsPage> {
         keyPrefix: 'settings-danmaku',
         style: style,
         fonts: _fonts,
+        fontFamily: state.resolvedDanmakuFontFamily,
         onChanged: _applyStyle,
         onImport: () => _changeFonts(),
         onDelete: (key) => _changeFonts(deleteKey: key),

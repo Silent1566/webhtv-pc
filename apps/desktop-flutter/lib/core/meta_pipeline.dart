@@ -141,13 +141,22 @@ class MetaPipeline {
 
   final Map<MetaField, MetaFieldRule> rules;
 
+  static const _mdbFields = {
+    MetaField.title, MetaField.overview, MetaField.poster, MetaField.backdrop,
+    MetaField.genres, MetaField.countries, MetaField.languages, MetaField.releaseDate,
+  };
+
   static const List<MetaSourceKind> _textOrder = [
     MetaSourceKind.tmdb, MetaSourceKind.douban, MetaSourceKind.bangumi,
-    MetaSourceKind.wikidata, MetaSourceKind.source,
+    MetaSourceKind.wikidata,
   ];
 
   static MetaFieldRule _priority(MetaField field) =>
-      MetaFieldRule(field: field, mode: MetaFieldMode.priority, order: _textOrder);
+      MetaFieldRule(field: field, mode: MetaFieldMode.priority, order: List.unmodifiable([
+        ..._textOrder,
+        if (_mdbFields.contains(field)) MetaSourceKind.mdblist,
+        MetaSourceKind.source,
+      ]));
 
   /// 默认管线：文本类逐字段优先（TMDB → 豆瓣 → Bangumi），
   /// 照片与评论是加法，默认并行聚合。Wikidata 接入后只需加进 order。
@@ -155,7 +164,7 @@ class MetaPipeline {
       MetaFieldRule(field: field, mode: MetaFieldMode.aggregate, order: order);
 
   /// 默认值（Lead 定，2026-11-18）：
-  /// - 文本字段：TMDB → 豆瓣 → Bangumi → Wikidata → 爬虫源，取到即停；
+  /// - 文本字段：TMDB → 豆瓣 → Bangumi → Wikidata → MDBList（有对应字段时）→ 爬虫源，取到即停；
   /// - 人物简介：Bangumi（有 summary）→ Wikidata（最全）→ TMDB → 豆瓣（无简介）；
   /// - 作品剧照：TMDB + 豆瓣 **同类聚合**；人物照片：豆瓣 + Bangumi 同类聚合
   ///   （用户决策 A：横向剧照与竖向写真不混排，所以拆成两个字段）。
@@ -219,6 +228,8 @@ class MetaPipeline {
 
   /// 来源可用于哪些字段；仅评分平台只提供评分。
   static bool supports(MetaSourceKind kind, MetaField field) => switch ((kind, field)) {
+    (MetaSourceKind.mdblist, _) => _mdbFields.contains(field) ||
+        field == MetaField.rating || field == MetaField.videos,
     (MetaSourceKind.douban || MetaSourceKind.tmdb, MetaField.videos) => true,
     (_, MetaField.videos) => false,
     (final source, _) when source.isRatingOnly => field == MetaField.rating,

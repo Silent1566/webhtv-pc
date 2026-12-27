@@ -473,20 +473,7 @@ Set<int> _candidateSeasons(Vod vod) {
   return seasons;
 }
 
-Set<int> _namedSeasons(String? input) {
-  final seasons = <int>{};
-  final parsed = sourceSeasonNumber(input);
-  if (parsed >= 0) seasons.add(parsed);
-  for (final match in sourceSeasonPattern.allMatches(input ?? '')) {
-    for (var group = 1; group <= 3; group++) {
-      final raw = match.group(group);
-      if (raw == null || raw.isEmpty) continue;
-      final number = parseChineseNumber(raw);
-      if (number != null && number >= 0) seasons.add(number);
-    }
-  }
-  return seasons;
-}
+Set<int> _namedSeasons(String? input) => sourceSeasonNumbers(input).toSet();
 
 int? _namedSeason(String? input) {
   final seasons = _namedSeasons(input);

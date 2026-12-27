@@ -37,6 +37,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../core/episode_label.dart' show EpisodeLabel;
 import '../core/episode_range.dart';
 import '../core/protocol.dart';
 import '../core/source_swap.dart';
@@ -48,23 +49,17 @@ import 'share_chapter_strip.dart';
 import 'glass_widgets.dart';
 import 'tokens.dart';
 
-/// 从集名里取出**集号**（取最后一个数字段）。
-///
-/// 为什么不写死「第N集」这类正则：源站的集名格式五花八门
-/// （`第03集`、`03`、`S01E03`、`03 高清`），而「最后一个数字」在这些
-/// 常见格式里都指向集号。取不到返回 `null`，调用方据此回退。
+/// 与刮削和自动换线共用源集号，避免把片尾画质、编码或容量当成集号。
 int? episodeNumberFromName(String name) {
-  if (name.isEmpty) return null;
-  final matches = RegExp(r'\d+').allMatches(name);
-  if (matches.isEmpty) return null;
-  return int.tryParse(matches.last.group(0)!);
+  final number = EpisodeLabel.parse(name).number;
+  return number > 0 ? number : null;
 }
 
 /// 切线路后续播**同一集**的定位（对齐安卓 `VideoActivity.java:3684-3687`）。
 ///
 /// 判定顺序（先精确、后宽松、最后兜底）：
 /// 1. **集名完全相同**——同一部剧的同一集在不同线路里通常一字不差，这是最可靠的一条；
-/// 2. **集号相同**（[episodeNumberFromName]）——线路命名习惯不同但集号一致是常态；
+/// 2. **集号相同**时优先匹配同季，其次允许一方没有季号，不匹配明确的其他季；
 /// 3. 都不命中 → 返回 0（第 1 集）。
 ///
 /// 为什么**不**按下标兜底（`min(旧下标, 新长度-1)`）：两条线路的集数常常不等
@@ -80,13 +75,18 @@ int locateEpisodeInLine({
       if (episodes[i].name == currentName) return i;
     }
   }
-  final number = episodeNumberFromName(currentName);
-  if (number != null) {
-    for (var i = 0; i < episodes.length; i++) {
-      if (episodeNumberFromName(episodes[i].name) == number) return i;
+  final current = EpisodeLabel.parse(currentName);
+  if (current.number <= 0) return 0;
+  int? fallback;
+  for (var i = 0; i < episodes.length; i++) {
+    final candidate = EpisodeLabel.parse(episodes[i].name);
+    if (candidate.number != current.number) continue;
+    if (candidate.season == current.season) return i;
+    if (current.season < 0 || candidate.season < 0) {
+      fallback ??= i;
     }
   }
-  return 0;
+  return fallback ?? 0;
 }
 
 /// 选集回调：`(线路展示标识, 该线路剧集列表里的绝对下标)`。

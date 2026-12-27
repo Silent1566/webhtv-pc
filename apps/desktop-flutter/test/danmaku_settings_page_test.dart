@@ -58,14 +58,17 @@ Future<AppState> isolatedState(WidgetTester tester) async {
   return state;
 }
 
-Future<void> settleWrites(WidgetTester tester) async {
+Future<void> settleWrites(
+  WidgetTester tester, {
+  bool animatedPreview = false,
+}) async {
   for (var round = 0; round < 30; round++) {
     await tester.pump(const Duration(milliseconds: 16));
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 16)),
     );
   }
-  await tester.pumpAndSettle();
+  if (!animatedPreview) await tester.pumpAndSettle();
 }
 
 /// 视口取高一些：两个分区都要一次性建出来，滑块与开关才能直接点/拖。
@@ -159,6 +162,30 @@ Future<void> _tapSetting(WidgetTester tester, Finder target) async {
 }
 
 void main() {
+  testWidgets('特效弹幕：完整设置页共享控件，预览和显示段同步更新', (tester) async {
+    final state = await isolatedState(tester);
+    await openPage(tester, state);
+    final toggle = _setting('richStyleEnabled');
+    expect(toggle, findsOneWidget);
+    expect(_setting('richPreview'), findsNothing);
+    await tester.tap(toggle);
+    await settleWrites(tester, animatedPreview: true);
+    expect(_setting('richPreview'), findsOneWidget);
+    await tester.tap(find.text('炫动幻彩'));
+    await settleWrites(tester, animatedPreview: true);
+    await tester.tap(_setting('prismRandom'));
+    await settleWrites(tester, animatedPreview: true);
+    tester.widget<Slider>(_setting('richStyleRatio')).onChanged!(80);
+    await settleWrites(tester, animatedPreview: true);
+    expect(find.text('随机范围（12/12）'), findsOneWidget);
+    expect(state.danmakuStyle.richStyleRatio, 80);
+    final display = readSettings(state)['danmakuDisplay'] as Map;
+    expect(display['richStyleEnabled'], isTrue);
+    expect(display['richStyleStrength'], DanmakuRichStrength.prism.index);
+    expect(display['richStyleRatio'], 80);
+    expect(display['prismRandom'], isTrue);
+  });
+
   testWidgets('外部字体：导入、切换系统默认、重新选择、删除回退', (tester) async {
     final state = await isolatedState(tester);
     final font = File('${state.paths.settingsPath}.ttf')

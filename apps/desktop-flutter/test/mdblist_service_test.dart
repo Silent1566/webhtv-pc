@@ -62,6 +62,21 @@ class _TrackingClient extends http.BaseClient {
 }
 
 void main() {
+  test('同一作品并发取数合并，电影和剧集不串用', () async {
+    var calls = 0;
+    final service = MdblistService(client: MockClient((_) async {
+      calls++;
+      return jsonResponse(sampleMdblistBody());
+    }));
+    addTearDown(service.close);
+    final results = await Future.wait([
+      for (final type in [TmdbMediaType.movie, TmdbMediaType.movie, TmdbMediaType.tv])
+        service.fetch(apiKey: 'k', tmdbId: 78, mediaType: type),
+    ]);
+    expect(results.map((r) => r.imdb), ['8.8', '8.8', '8.8']);
+    expect(calls, 2);
+  });
+
   test('空 key 或无效 ID 时不发请求直接返回空', () async {
     final requests = <http.Request>[];
     final service = MdblistService(

@@ -296,8 +296,9 @@ void main() {
       }
       expect(tester.takeException(), isNull);
 
-      // 新增 8 个仅评分平台只出现在评分字段下，不污染其他字段。
+      // 仅评分平台不出现在作品字段下。
       for (final source in MetaPipeline.multiPlatformRatingSources) {
+        if (source == MetaSourceKind.mdblist) continue;
         for (final field in MetaField.values.where((f) => f != MetaField.rating)) {
           expect(
             find.byKey(ValueKey('meta-source-${field.key}-${source.key}')),
@@ -316,6 +317,8 @@ void main() {
       );
       await settle(tester);
 
+      expect(find.byKey(const ValueKey('meta-source-overview-mdblist')), findsOneWidget);
+      expect(find.byKey(const ValueKey('meta-source-cast-mdblist')), findsNothing);
       Finder rowOf(MetaSourceKind source) =>
           find.byKey(ValueKey('meta-source-rating-${source.key}'));
       Finder checkboxOf(MetaSourceKind source) =>

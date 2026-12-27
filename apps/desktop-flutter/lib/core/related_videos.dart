@@ -6,6 +6,7 @@ List<TmdbVideo> selectRelatedVideos(
   MetaFieldRule rule, {
   List<TmdbVideo> douban = const [],
   List<TmdbVideo> tmdb = const [],
+  List<TmdbVideo> mdblist = const [],
 }) {
   final seen = <String>{};
   final result = <TmdbVideo>[];
@@ -13,6 +14,7 @@ List<TmdbVideo> selectRelatedVideos(
     final videos = switch (source) {
       MetaSourceKind.douban => douban,
       MetaSourceKind.tmdb => tmdb,
+      MetaSourceKind.mdblist => mdblist,
       _ => const <TmdbVideo>[],
     };
     result.addAll(videos.where((video) => seen.add(video.identity)));

@@ -37,6 +37,7 @@ DanmakuLibraryEntry _entry({
   String libraryId = 's1',
   String libraryName = '中转A',
   String channel = 'bilibili',
+  int? episodeNumber,
 }) => DanmakuLibraryEntry(
   providerId: 'relay',
   id: '$libraryId|$title|$episode',
@@ -47,6 +48,7 @@ DanmakuLibraryEntry _entry({
   libraryId: libraryId,
   libraryName: libraryName,
   channel: channel,
+  episodeNumber: episodeNumber,
 );
 
 /// 「一马当先」两个年份的候选：组间排序的对照组。
@@ -350,6 +352,38 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('danmaku-search-current-only')));
     await tester.pumpAndSettle();
     expect(_rows(), findsNWidgets(4), reason: '再点一次回到全部集');
+  });
+
+  testWidgets('仅本集共享结构化集号且排除跨季或歧义候选', (tester) async {
+    const query = DanmakuQuery(
+      title: '灵笼 第二季',
+      episode: 'S02E03',
+      siteKey: 'demo',
+      vodId: 'vod-1',
+      episodeName: 'S02E03',
+    );
+    await _open(
+      tester,
+      query: query,
+      runner:
+          ({required sources, required title, episode, onSourceResult}) async =>
+              _result([
+                _entry(title: '灵笼 第二季', episode: 'S01E03', episodeNumber: 3),
+                _entry(title: '灵笼 第二季', episode: '第4集', episodeNumber: 3),
+                _entry(title: '灵笼 第二季', episode: '第3-4集', episodeNumber: 3),
+                _entry(title: '灵笼 第二季', episode: '幕后花絮'),
+                _entry(title: '灵笼 第二季', episode: '第3集', episodeNumber: 3),
+              ]),
+    );
+
+    await tester.tap(find.byKey(const ValueKey('danmaku-search-current-only')));
+    await tester.pumpAndSettle();
+
+    expect(_rows(), findsNWidgets(3));
+    expect(find.text('第4集'), findsOneWidget, reason: '结构化集号优先于展示串');
+    expect(find.text('幕后花絮'), findsOneWidget, reason: '未知集号不主动筛除');
+    expect(find.text('S01E03'), findsNothing, reason: '跨季同集号不是本集');
+    expect(find.text('第3-4集'), findsNothing, reason: '范围歧义不能当作确定集号');
   });
 
   testWidgets('分组折叠：点组标题隐藏该组行，再点恢复', (tester) async {

@@ -310,12 +310,35 @@ ResumeEpisodeLocation? locateResumeEpisode({
   return null;
 }
 
+/// 判断两个集名的季度信号是否允许继续比较集身份。
+///
+/// 季号 0 是明确值；任一集名含多个冲突季号都不能猜。缺少一侧季号时，
+/// 仅在相关线路合计不超过一个明确季度时沿用旧兼容。
+bool historyEpisodeSeasonsCompatible({
+  required String sourceEpisodeName,
+  required String targetEpisodeName,
+  required Set<int> contextSeasonNumbers,
+}) {
+  final sourceSeasons = sourceSeasonNumbers(sourceEpisodeName).toSet();
+  final targetSeasons = sourceSeasonNumbers(targetEpisodeName).toSet();
+  if (sourceSeasons.length > 1 || targetSeasons.length > 1) return false;
+  if (sourceSeasons.isNotEmpty && targetSeasons.isNotEmpty) {
+    return sourceSeasons.single == targetSeasons.single;
+  }
+  return <int>{
+        ...contextSeasonNumbers,
+        ...sourceSeasons,
+        ...targetSeasons,
+      }.length <=
+      1;
+}
+
 /// 判定「原记录那一集」与「即将播放的那一集」是否为**同一集**。
 ///
 /// 这是进度迁移的硬闸门：只有同一集才允许把毫秒位置搬过去
 /// （[ResumePositionPolicy.migrate] 的第一条规则）。
 ///
-/// 判定顺序（任一成立即算同一集）：
+/// 目标集 URL 精确命中时直接续播；否则须先通过季度检查，再依次判断：
 /// 1. 两边都只有一集 → 单集作品，整部就是这一集（电影、单集剧）；
 /// 2. 集号相同（[sourceEpisodeNumber] 解析，如 `S01E03`、`第3集`、`EP03`）；
 /// 3. 集名完全相同；
@@ -330,12 +353,35 @@ bool resumeEpisodeMatches({
   required int targetEpisodeIndex,
   required String targetEpisodeName,
 }) {
+  if (seed.episodeId.isNotEmpty &&
+      targetEpisodeIndex >= 0 &&
+      targetEpisodeIndex < targetLine.episodes.length &&
+      targetLine.episodes[targetEpisodeIndex].url == seed.episodeId) {
+    return true;
+  }
+
   final targetName = targetEpisodeName.isNotEmpty
       ? targetEpisodeName
       : (targetEpisodeIndex >= 0 && targetEpisodeIndex < targetLine.episodes.length
             ? targetLine.episodes[targetEpisodeIndex].name
             : '');
+  final contextSeasonNumbers = <int>{
+    for (final line in lines)
+      for (final episode in line.episodes) ...sourceSeasonNumbers(episode.name),
+    for (final episode in targetLine.episodes) ...sourceSeasonNumbers(episode.name),
+  };
+
+  // 同 flag 下可能仅凭集名定位，不能把相同下标当成 URL 命中。
   final located = locateResumeEpisode(lines: lines, seed: seed);
+  final sourceName = located?.episodeName ?? seed.episodeName;
+  if (!historyEpisodeSeasonsCompatible(
+    sourceEpisodeName: sourceName,
+    targetEpisodeName: targetName,
+    contextSeasonNumbers: contextSeasonNumbers,
+  )) {
+    return false;
+  }
+
   // 定位不到原记录那一集：只能拿原记录自带的名字比一次，仍不知道就不迁移。
   if (located == null) {
     return _sameEpisodeByNumber(seed.episodeName, targetName);

@@ -6,6 +6,7 @@ typedef _EpisodePreloadHints = ({
   int kinds,
   bool remote,
   int sources,
+  List<String> sourceOrder,
   SkipSegments manual,
 });
 typedef _EpisodeOpeningResolution = ({
@@ -58,6 +59,11 @@ extension _PlayerEpisodePreload on _PlayerPageState {
     kinds: _options.skipKinds,
     remote: _options.skipRemoteEnabled,
     sources: _options.skipSources,
+    // 记录类型按 List 引用比较。无关设置被规范化时复用原顺序，避免丢掉预载。
+    sourceOrder:
+        listEquals(_episodePreloadHints?.sourceOrder, _options.skipSourceOrder)
+        ? _episodePreloadHints!.sourceOrder
+        : _options.skipSourceOrder,
     manual: _skipSegments,
   );
 
@@ -246,7 +252,7 @@ extension _PlayerEpisodePreload on _PlayerPageState {
       for (final key in [first, ?second]) {
         if (!current()) return;
         if (_episodePreloadLeases.containsKey(key)) continue;
-        final identity = _identityForEpisode(episodes[key.index], key.flag);
+        final episode = episodes[key.index];
         _EpisodeOpeningResolution? resolvedOpening;
 
         final preload = state.prepareEpisodePreload(
@@ -259,6 +265,27 @@ extension _PlayerEpisodePreload on _PlayerPageState {
           immediateNext: key == first,
           isCurrent: current,
           startAt: (durationMs) async {
+            TmdbPlaybackIdentity? identity;
+            if (hints.mode == SkipMode.auto &&
+                (hints.kinds & SkipKind.intro.bit) != 0 &&
+                hints.manual.introEndMs == null &&
+                hints.remote &&
+                hints.sources != 0 &&
+                current()) {
+              identity = await state
+                  .resolveSkipIdentity(
+                    request.copyWith(
+                      episodeName: episode.name,
+                      episodeTarget: key.target,
+                      episodeIndex: key.index,
+                      flag: key.flag,
+                      tmdb: _identityForEpisode(episode, key.flag),
+                    ),
+                    isCurrent: current,
+                  )
+                  .timeout(const Duration(seconds: 2), onTimeout: () => null);
+              if (!current()) return 0;
+            }
             final opening = await _episodeOpeningResolution(
               durationMs,
               key,
@@ -376,14 +403,7 @@ extension _PlayerEpisodePreload on _PlayerPageState {
         identity.hasIdentity) {
       lookupAttempted = true;
       final result = await lookupIntroSkip(
-        query: SkipQuery(
-          tmdbId: identity.tmdbId,
-          imdbId: identity.imdbId,
-          mediaType: identity.mediaType.name,
-          season: identity.seasonNumber,
-          episode: identity.episodeNumber,
-          durationMs: durationMs,
-        ),
+        query: _skipQuery(identity, durationMs),
         providers: buildIntroSkipProviders(hints.sources),
         timeout: const Duration(seconds: 2),
       );
@@ -395,6 +415,7 @@ extension _PlayerEpisodePreload on _PlayerPageState {
         plan: SkipPlan.resolve(
           raw,
           durationMs: durationMs,
+          sourceOrder: hints.sourceOrder,
         ).withManualOverride(manual: hints.manual, durationMs: durationMs),
         mode: hints.mode,
         kinds: hints.kinds,

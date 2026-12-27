@@ -15,7 +15,7 @@
 ///    这是最普遍的弹幕文件格式（media3 `BiliParser`）。
 /// 3. **纯文本弹幕**：每行 `[参数]文本`（media3 `TxtParser`）。
 ///
-/// 因此这里的解析规则**逐条对齐 media3 `androidx.media3.ui.danmaku`**：
+/// 基础类型对齐 media3；额外支持 B 站 mode 7 声明式动画：
 /// 类型常量（1 滚动 / 4 底部 / 5 顶部 / 6 反向）、Bili mode 映射、
 /// 文本行正则 `\[([^\]]+)\](.*)`、参数位置（时间,模式,字号,颜色）、
 /// 字号小/大档位（12/18）。
@@ -23,7 +23,10 @@ library;
 
 import 'dart:convert';
 
+import 'danmaku_special.dart';
 import 'protocol.dart';
+
+export 'danmaku_special.dart' show DanmakuSpecial;
 
 /// 弹幕类型（与 media3 `Danmaku.TYPE_*` 数值一致，便于对照上游）。
 enum DanmakuType {
@@ -37,7 +40,10 @@ enum DanmakuType {
   top(5),
 
   /// 反向滚动弹幕（media3 `TYPE_REVERSE = 6`）。
-  reverse(6);
+  reverse(6),
+
+  /// Bilibili 定位/动画弹幕，不占用常规轨道。
+  special(7);
 
   const DanmakuType(this.code);
 
@@ -63,7 +69,7 @@ enum DanmakuType {
   /// | 4 | 底部 | 4 |
   /// | 5 | 顶部 | 5 |
   /// | 6 | 反向 | 6 |
-  /// | 7 | 高级/定位 | 不支持（[DanmakuType] 无对应值） |
+  /// | 7 | 高级/定位 | 7（需额外验证动画参数） |
   static DanmakuType? fromBiliMode(int mode) {
     switch (mode) {
       case 1:
@@ -76,8 +82,10 @@ enum DanmakuType {
         return DanmakuType.top;
       case 6:
         return DanmakuType.reverse;
+      case 7:
+        return DanmakuType.special;
       default:
-        // 7（定位弹幕）与未知值按 media3 语义返回 -1 → 丢弃。
+        // 不接收脚本弹幕或未知类型。
         return null;
     }
   }
@@ -89,7 +97,11 @@ class DanmakuItem {
     required this.timeMs,
     required this.text,
     this.type = DanmakuType.scroll,
+    this.special,
     this.color = defaultColor,
+    this.pool = 0,
+    this.rowId = 0,
+    this.sourceGradientColors,
     this.textSizeSp = defaultTextSizeSp,
   });
 
@@ -97,9 +109,17 @@ class DanmakuItem {
   final int timeMs;
   final String text;
   final DanmakuType type;
+  final DanmakuSpecial? special;
 
   /// ARGB 颜色。默认白色（`0xFFFFFFFF`）。
   final int color;
+
+  /// Bili 池（0 普通、1 字幕、2 特殊）与源行号。
+  final int pool;
+  final int rowId;
+
+  /// 源渐变（ARGB），独立于原色和用户选择的显示模式。
+  final List<int>? sourceGradientColors;
 
   /// 字号（sp）。默认 [defaultTextSizeSp]。
   final double textSizeSp;
@@ -127,20 +147,33 @@ class DanmakuItem {
     'timeMs': timeMs,
     'text': text,
     'type': type.code,
+    if (special case final effect?) 'special': encodeSpecialPayload(text, effect),
     'color': color,
+    if (pool != 0) 'pool': pool,
+    if (rowId != 0) 'rowId': rowId,
+    if (sourceGradientColors != null)
+      'sourceGradientColors': sourceGradientColors,
     'textSizeSp': textSizeSp,
   };
 
   static DanmakuItem? fromJson(Object? value) {
     final map = asMap(value);
-    final text = asNonEmptyString(map['text']);
-    if (text == null) return null;
+    final text = _sourceText(asString(map['text']) ?? '');
+    if (text.isEmpty) return null;
     final type = DanmakuType.fromCode(asInt(map['type']) ?? 1);
+    final payload = type == DanmakuType.special
+        ? decodeSpecialPayload(map['special'], relative: true)
+        : null;
+    if (type == DanmakuType.special && payload?.text != text) return null;
     return DanmakuItem(
       timeMs: asInt(map['timeMs']) ?? 0,
       text: text,
       type: type ?? DanmakuType.scroll,
+      special: payload?.effect,
       color: asInt(map['color']) ?? defaultColor,
+      pool: _sourceInt(map['pool']),
+      rowId: _sourceInt(map['rowId']),
+      sourceGradientColors: _sourceGradient(map['sourceGradientColors']),
       textSizeSp: _asDouble(map['textSizeSp']) ?? defaultTextSizeSp,
     );
   }
@@ -159,11 +192,25 @@ class DanmakuItem {
       other.timeMs == timeMs &&
       other.text == text &&
       other.type == type &&
+      other.special == special &&
       other.color == color &&
+      other.pool == pool &&
+      other.rowId == rowId &&
+      _sameGradient(other.sourceGradientColors, sourceGradientColors) &&
       other.textSizeSp == textSizeSp;
 
   @override
-  int get hashCode => Object.hash(timeMs, text, type, color, textSizeSp);
+  int get hashCode => Object.hash(
+    timeMs,
+    text,
+    type,
+    special,
+    color,
+    textSizeSp,
+    pool,
+    rowId,
+    sourceGradientColors == null ? null : Object.hashAll(sourceGradientColors!),
+  );
 
   @override
   String toString() =>
@@ -461,7 +508,7 @@ DanmakuParseResult _parseText(String content) {
   final items = <DanmakuItem>[];
   var skipped = 0;
   for (final rawLine in content.split('\n')) {
-    final line = rawLine.trim();
+    final line = rawLine.trimLeft();
     if (line.isEmpty) continue;
     final item = parseDanmakuTextLine(line);
     if (item == null) {
@@ -484,29 +531,7 @@ DanmakuItem? parseDanmakuTextLine(String line) {
   if (match == null) return null;
   final param = match.group(1);
   final text = _decodeEntities(match.group(2) ?? '');
-  if (param == null || text.isEmpty) return null;
-
-  final parts = param.split(',');
-  if (parts.length < 4) return null;
-
-  try {
-    final seconds = double.parse(parts[0].trim());
-    final mode = int.parse(parts[1].trim());
-    final size = int.parse(parts[2].trim());
-    // 颜色是十进制（Android 用 Long.parseLong），也可能是 `0xRRGGBB` 写法。
-    final color = _parseColor(parts[3].trim());
-    final type = DanmakuType.fromBiliMode(mode);
-    if (type == null) return null;
-    return DanmakuItem(
-      timeMs: (seconds * 1000).round(),
-      text: text,
-      type: type,
-      color: color,
-      textSizeSp: DanmakuItem.textSizeForBiliSize(size),
-    );
-  } on FormatException {
-    return null;
-  }
+  return param == null ? null : _parseEntry(param, text);
 }
 
 DanmakuParseResult _parseXml(String content) {
@@ -515,7 +540,7 @@ DanmakuParseResult _parseXml(String content) {
   for (final match in danmakuXmlEntryPattern.allMatches(content)) {
     final param = match.group(1) ?? match.group(2) ?? '';
     final text = _decodeEntities(match.group(3) ?? '');
-    final item = _parseXmlEntry(param, text);
+    final item = _parseEntry(param, text);
     if (item == null) {
       skipped++;
       continue;
@@ -526,11 +551,11 @@ DanmakuParseResult _parseXml(String content) {
   return DanmakuParseResult(items: items, format: 'xml', skipped: skipped);
 }
 
-/// 解析 `<d p="...">` 的 `p` 属性。
+/// XML 的 `p` 属性与 TXT 的参数头共用同一套解析和校验。
 ///
-/// Bili 的 `p` 字段顺序：`时间,模式,字号,颜色,时间戳,池,用户,行号`。
+/// Bili 的 `p` 字段顺序：`时间,模式,字号,颜色,时间戳,池,用户,行号,源渐变`。
 /// 只有前 4 个是必需的（与 media3 一致）。
-DanmakuItem? _parseXmlEntry(String param, String text) {
+DanmakuItem? _parseEntry(String param, String text) {
   if (param.isEmpty || text.isEmpty) return null;
   final parts = param.split(',');
   if (parts.length < 4) return null;
@@ -541,16 +566,56 @@ DanmakuItem? _parseXmlEntry(String param, String text) {
     final color = _parseColor(parts[3].trim());
     final type = DanmakuType.fromBiliMode(mode);
     if (type == null) return null;
+    if (!(seconds * 1000).isFinite) return null;
+    final payload = type == DanmakuType.special ? parseSpecialPayload(text) : null;
+    if (type == DanmakuType.special && payload == null) return null;
     return DanmakuItem(
       timeMs: (seconds * 1000).round(),
-      text: text,
+      text: payload?.text ?? text,
+      special: payload?.effect,
       type: type,
       color: color,
+      pool: parts.length > 5 ? _sourceInt(parts[5]) : 0,
+      rowId: parts.length > 7 ? _sourceInt(parts[7]) : 0,
+      sourceGradientColors: parts.length > 8 ? _sourceGradient(parts[8]) : null,
       textSizeSp: DanmakuItem.textSizeForBiliSize(size),
     );
   } on FormatException {
     return null;
   }
+}
+
+int _sourceInt(Object? value) => switch (value) {
+  int v => v,
+  String v => int.tryParse(v.trim()) ?? 0,
+  _ => 0,
+};
+
+bool _sameGradient(List<int>? a, List<int>? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+final _gradientHex = RegExp(r'^#?([0-9a-fA-F]{6})$');
+
+/// XML/TXT 用冒号分隔的六位色，JSON 往返使用 ARGB 整数数组。
+List<int>? _sourceGradient(Object? value) {
+  final parts = value is String ? value.split(':') : value;
+  if (parts is! List || parts.length < 2) return null;
+  final colors = <int>[];
+  for (final part in parts) {
+    if (part is int && part >= -0x80000000 && part <= 0xffffffff) {
+      colors.add(part);
+    } else if (part is String) {
+      final hex = _gradientHex.firstMatch(part.trim())?.group(1);
+      if (hex != null) colors.add(0xff000000 | int.parse(hex, radix: 16));
+    }
+  }
+  return colors.length < 2 ? null : List.unmodifiable(colors);
 }
 
 /// 解析颜色：支持十进制（Android 形态）与 `0x`/`#` 十六进制写法。
@@ -577,15 +642,22 @@ int _parseColor(String value) {
   return DanmakuItem.defaultColor;
 }
 
+// 保留含细空格的源文边界，避免 trim 把后面还有空白的计数误判为末尾标记。
+String _sourceText(String raw) {
+  final trimmed = raw.trim();
+  return trimmed.isNotEmpty && raw.contains('\u200a') ? raw : trimmed;
+}
+
 /// 解码弹幕文本里的 XML 实体（对齐 Android `DanmakuData.getText`）。
-String _decodeEntities(String text) => text
-    .replaceAll('&amp;', '&')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&#39;', "'")
-    .trim();
+String _decodeEntities(String text) => _sourceText(
+  text
+      .replaceAll('&amp;', '&')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&#39;', "'"),
+);
 
 // ------------------------------------------------------------------ 轨道布局
 
@@ -819,6 +891,9 @@ class DanmakuScene {
           : fixedDurationMs;
       int? track;
       switch (item.type) {
+        case DanmakuType.special:
+          // 旧轨道场景不承载独立动画，交给 DanmakuEngineView。
+          continue;
         case DanmakuType.scroll:
         case DanmakuType.reverse:
           track = allocator.allocateScrollTrack(

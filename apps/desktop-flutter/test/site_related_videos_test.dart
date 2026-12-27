@@ -48,6 +48,20 @@ class _Meta extends ExternalMetaService {
   final queries = <MetaQuery>[];
   final pins = <MetaIdentity?>[];
   final pending = <Completer<List<TmdbVideo>>>[];
+  final mdbRequests = <String>[];
+
+  @override
+  Future<List<TmdbVideo>> mdblistVideos({
+    TmdbIdentity? identity,
+    Vod? source,
+    String imdbId = '',
+    bool? isTv,
+  }) async {
+    mdbRequests.add(identity?.key ?? source?.vodId ?? '');
+    return const [TmdbVideo(
+      id: 'mdb', key: 'WKuZJjPSLXQ', site: 'YouTube', name: 'MDBList 预告', type: 'Trailer',
+    )];
+  }
 
   @override
   Future<List<TmdbVideo>> doubanVideos(
@@ -170,6 +184,21 @@ void main() {
         .map((v) => v.name)
         .toList();
   }
+
+  testWidgets('MDBList 视频优先时命中不再请求豆瓣，停用后清除', (tester) async {
+    state.change(
+      order: [MetaSourceKind.mdblist, MetaSourceKind.douban],
+      mode: MetaFieldMode.priority,
+    );
+    await pump(tester);
+    await tester.pump();
+    expect(await names(tester), ['MDBList 预告']);
+    expect(meta.mdbRequests, [vod.vodId]);
+    expect(meta.queries, isEmpty);
+    state.change(enabled: false);
+    await tester.pump();
+    expect(await names(tester), isEmpty);
+  });
 
   SourceClient priorityClient({required bool tmdbFirst}) {
     state.change(

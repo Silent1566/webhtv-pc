@@ -43,6 +43,8 @@ List<DanmakuItem> filterDanmakuItems(
         return style.showScroll;
       case DanmakuType.reverse:
         return style.showReverse;
+      case DanmakuType.special:
+        return style.showSpecial;
       case DanmakuType.top:
         return style.showTop;
       case DanmakuType.bottom:
@@ -573,6 +575,8 @@ class DanmakuPainter extends CustomPainter {
     final item = entry.item;
     final trackHeight = danmakuTrackHeight * style.textScale;
     switch (item.type) {
+      case DanmakuType.special:
+        return null; // 仅活动引擎支持定位动画。
       case DanmakuType.scroll:
         // 从右侧进入、向左移出：progress 0 → x = width，1 → x = -textWidth。
         final travel = size.width + textWidth;

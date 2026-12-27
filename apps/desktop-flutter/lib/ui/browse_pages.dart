@@ -2895,8 +2895,8 @@ class _DetailPageState extends State<DetailPage> {
   String? _commentsKey;
   String? _videosKey;
   int _videosGeneration = 0;
-  List<TmdbVideo> _doubanVideos = const [];
-  bool _doubanVideosSettled = false;
+  // null 表示请求中，空列表表示已完成且无结果。
+  final _externalVideos = <MetaSourceKind, List<TmdbVideo>?>{};
 
   /// 额外来源的评分（豆瓣等）；TMDB 分由 headerData 自带，不重复。
   Map<MetaSourceKind, double> _extraRatings = const {};
@@ -3166,18 +3166,10 @@ class _DetailPageState extends State<DetailPage> {
         : (_externalMeta?.imdbId ?? '').trim(),
   );
 
-  bool get _skipDoubanVideos {
-    final rule = widget.state.metaPipeline.ruleOf(MetaField.videos);
-    return rule.mode == MetaFieldMode.priority &&
-        rule.order.contains(MetaSourceKind.tmdb) &&
-        rule.order.indexOf(MetaSourceKind.tmdb) <
-            rule.order.indexOf(MetaSourceKind.douban) &&
-        ((_ownedTmdb?.videos.isNotEmpty ?? false) ||
-            (_ownedTmdb?.videosPending ?? false) ||
-            (widget.state.detailPhase == LoadPhase.loading &&
-                (_ownedTmdb == null ||
-                    _ownedTmdb?.phase == TmdbLoadPhase.idle)));
-  }
+  bool get _waitingForTmdbVideos =>
+      (_ownedTmdb?.videosPending ?? false) ||
+      (widget.state.detailPhase == LoadPhase.loading &&
+          (_ownedTmdb == null || _ownedTmdb?.phase == TmdbLoadPhase.idle));
 
   String _videoKey(Vod vod) {
     final state = widget.state;
@@ -3193,7 +3185,14 @@ class _DetailPageState extends State<DetailPage> {
       state.externalMetaEnabled,
       state.metaPipeline.ruleOf(MetaField.videos).toJson(),
       _ownedTmdb?.generation,
-      _skipDoubanVideos,
+      if (state.metaPipeline.orderOf(MetaField.videos).contains(MetaSourceKind.mdblist)) ...[
+        state.tmdbConfigRevision,
+        _ownedTmdb?.identity?.key,
+        _externalMeta?.imdbId,
+        vod.extra['imdb_id'],
+        vod.extra['tmdb_id'],
+        vod.extra['media_type'],
+      ],
     ]);
   }
 
@@ -3202,16 +3201,11 @@ class _DetailPageState extends State<DetailPage> {
     final rule = widget.state.metaPipeline.ruleOf(MetaField.videos);
     if (tmdb == null ||
         rule.mode != MetaFieldMode.priority ||
-        rule.order.firstOrNull != MetaSourceKind.douban ||
+        rule.order.firstOrNull == MetaSourceKind.tmdb ||
         !rule.order.contains(MetaSourceKind.tmdb)) {
       return;
     }
-    if (!reset &&
-        (!_doubanVideosSettled ||
-            _doubanVideos.isNotEmpty ||
-            !tmdb.videoRequestsDeferred)) {
-      return;
-    }
+    if (!reset && !tmdb.videoRequestsDeferred) return;
     final key = _videoKey(vod);
     final generation = _videosGeneration;
     final tmdbGeneration = tmdb.generation;
@@ -3239,61 +3233,73 @@ class _DetailPageState extends State<DetailPage> {
     if (!state.externalMetaEnabled) {
       _videosKey = null;
       _videosGeneration++;
-      _doubanVideos = const [];
-      _doubanVideosSettled = false;
+      _externalVideos.clear();
       return;
     }
     final key = _videoKey(vod);
-    if (_videosKey == key) {
-      _updateTmdbVideoFallback(vod);
-      return;
-    }
-    _videosKey = key;
-    final generation = ++_videosGeneration;
-    _doubanVideos = const [];
-    _doubanVideosSettled = false;
     final rule = state.metaPipeline.ruleOf(MetaField.videos);
-    if (state.externalMetaEnabled) {
+    final priority = rule.mode == MetaFieldMode.priority;
+    if (_videosKey != key) {
+      _videosKey = key;
+      _videosGeneration++;
+      _externalVideos.clear();
       _updateTmdbVideoFallback(vod, reset: true);
     }
-    if (!state.externalMetaEnabled ||
-        !rule.order.contains(MetaSourceKind.douban) ||
-        _skipDoubanVideos) {
-      return;
+    // 优先模式只推进到第一个未完成的来源；聚合模式同时加载各来源。
+    for (final kind in rule.order) {
+      if (kind == MetaSourceKind.tmdb) {
+        if (!priority) continue;
+        if (_ownedTmdb?.videoRequestsDeferred == true) {
+          _updateTmdbVideoFallback(vod);
+          return;
+        }
+        if (_waitingForTmdbVideos || (_ownedTmdb?.videos.isNotEmpty ?? false)) {
+          return;
+        }
+        continue;
+      }
+      if (!_externalVideos.containsKey(kind)) {
+        _externalVideos[kind] = null;
+        unawaited(_loadExternalVideos(kind, vod, key, _videosGeneration));
+      }
+      if (priority && (_externalVideos[kind]?.isNotEmpty ?? true)) return;
     }
+  }
+
+  Future<void> _loadExternalVideos(
+    MetaSourceKind kind, Vod vod, String key, int generation,
+  ) async {
+    final state = widget.state;
     final query = _videoQuery(vod);
     final pinned = state.metaOverrides.of(vod.vodId);
-    if (query.title.isEmpty && pinned?.kind != MetaSourceKind.douban) {
-      _doubanVideosSettled = true;
-      _updateTmdbVideoFallback(vod);
+    List<TmdbVideo> videos;
+    try {
+      videos = switch (kind) {
+        MetaSourceKind.douban when query.title.isNotEmpty ||
+            pinned?.kind == MetaSourceKind.douban =>
+          await state.externalMetaService.doubanVideos(query, pinned: pinned),
+        MetaSourceKind.mdblist => await state.externalMetaService.mdblistVideos(
+          identity: pinned == null ? _ownedTmdb?.identity : null,
+          source: pinned == null ? vod : null,
+          imdbId: pinned == null ? query.imdbId : _externalMeta?.imdbId ?? '',
+          isTv: pinned?.isTv ?? _externalMeta?.identity.isTv ?? query.isTv,
+        ),
+        _ => const [],
+      };
+    } catch (_) {
+      videos = const [];
+    }
+    if (!mounted || generation != _videosGeneration ||
+        key != _videoKey(_currentVod ?? widget.vod)) {
       return;
     }
-    unawaited(() async {
-      List<TmdbVideo> videos;
-      try {
-        videos = await state.externalMetaService.doubanVideos(
-          query,
-          pinned: pinned,
-        );
-      } catch (_) {
-        videos = const [];
-      }
-      if (!mounted ||
-          generation != _videosGeneration ||
-          key != _videoKey(_currentVod ?? widget.vod)) {
-        return;
-      }
-      setState(() {
-        _doubanVideos = videos;
-        _doubanVideosSettled = true;
-      });
-      _updateTmdbVideoFallback(vod);
-    }());
+    setState(() => _externalVideos[kind] = videos);
   }
 
   List<TmdbVideo> get _relatedVideos => selectRelatedVideos(
     widget.state.metaPipeline.ruleOf(MetaField.videos),
-    douban: widget.state.externalMetaEnabled ? _doubanVideos : const [],
+    douban: _externalVideos[MetaSourceKind.douban] ?? const [],
+    mdblist: _externalVideos[MetaSourceKind.mdblist] ?? const [],
     tmdb: _ownedTmdb?.videos ?? const [],
   );
 
@@ -3657,7 +3663,7 @@ class _DetailPageState extends State<DetailPage> {
     _ratingsGeneration++;
     _videosGeneration++;
     _videosKey = null;
-    _doubanVideos = const [];
+    _externalVideos.clear();
     _externalMeta = null;
     _externalFields = null;
     _externalMetaInputs = null;

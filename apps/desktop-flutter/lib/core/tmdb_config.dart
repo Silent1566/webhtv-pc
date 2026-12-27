@@ -296,7 +296,7 @@ class TmdbConfig {
   /// 用于详情页 IMDb / 烂番茄 / Metacritic 评分；为空时 PC 端一次都不请求 OMDb。
   final String omdbApiKey;
 
-  /// 用于详情页 MDBList 多平台评分；为空时一次都不请求 MDBList。
+  /// 用于 MDBList 作品元数据和多平台评分；为空时一次都不请求 MDBList。
   final String mdblistApiKey;
   final String language;
   final String imageBase;

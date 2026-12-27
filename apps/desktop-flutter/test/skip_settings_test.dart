@@ -36,6 +36,23 @@ Future<void> _flush(WidgetTester tester) async {
 }
 
 void main() {
+  test('标定顺序可持久化，剔除未知和重复项并保留开关', () {
+    final options = PlayerOptions.fromJson({
+      'skipSources': SkipSourceBits.introdb,
+      'skipSourceOrder': ['todb', 'bad', 'todb', 3],
+    });
+    expect(options.toJson()['skipSourceOrder'], [
+      'todb',
+      'introdb',
+      'theintrodb',
+    ]);
+    expect(options.skipSources, SkipSourceBits.introdb);
+    expect(PlayerOptions.fromJson(options.toJson()), options);
+    expect(
+      options,
+      isNot(const PlayerOptions(skipSources: SkipSourceBits.introdb)),
+    );
+  });
   group('旧配置迁移（fromJson）', () {
     test('{"autoSkipIntro":true,"autoSkipOutro":false} → auto + 只有片头位', () {
       final options = PlayerOptions.fromJson(const <String, Object?>{
@@ -292,6 +309,22 @@ void main() {
       await tester.ensureVisible(finder);
       await tester.pumpAndSettle();
     }
+
+    testWidgets('提高数据源优先级不影响勾选状态', (tester) async {
+      await pumpPage(tester);
+      await reveal(
+        tester,
+        find.byKey(const ValueKey('settings-player-skip-source-todb')),
+      );
+      await tester.tap(find.byKey(const ValueKey('skip-up-todb')));
+      await _flush(tester);
+      expect(state.playerOptions.toJson()['skipSourceOrder'], [
+        'introdb',
+        'todb',
+        'theintrodb',
+      ]);
+      expect(state.playerOptions.skipSources, SkipSourceBits.defaults);
+    });
 
     testWidgets('播放参数中的跳过片段入口打开同名设置页', (tester) async {
       tester.view.physicalSize = const Size(900, 1200);

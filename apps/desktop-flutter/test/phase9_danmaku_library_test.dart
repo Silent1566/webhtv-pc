@@ -728,7 +728,7 @@ void main() {
   group('匹配质量（design/02 §2.3）', () {
     test('集号按可信度择序提取', () {
       expect(extractEpisodeNumber('【bilibili1】 第2话 波澜初起'), 2);
-      expect(extractEpisodeNumber('第12-13集'), 12);
+      expect(extractEpisodeNumber('第12-13集'), isNull);
       expect(extractEpisodeNumber('EP03'), 3);
       expect(extractEpisodeNumber('12'), 12);
       expect(extractEpisodeNumber('第1集'), 1);

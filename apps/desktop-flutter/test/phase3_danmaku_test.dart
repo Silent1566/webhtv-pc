@@ -178,7 +178,7 @@ void main() {
     test('识别为 xml 并按时间排序', () {
       expect(parsed.format, 'xml');
       expect(parsed.items, hasLength(8));
-      // 丢弃：mode=7 高级弹幕、参数不足、非法时间 → 3 条。
+      // 丢弃：mode=7 缺少动画参数、参数不足、非法时间 → 3 条。
       expect(parsed.skipped, 3);
       final times = parsed.items.map((item) => item.timeMs).toList();
       expect(times, List.of(times)..sort());
@@ -191,7 +191,7 @@ void main() {
       expect(byText['底部固定弹幕']!.type, DanmakuType.bottom);
       expect(byText['顶部固定弹幕']!.type, DanmakuType.top);
       expect(byText['反向滚动弹幕']!.type, DanmakuType.reverse);
-      // mode=7 高级弹幕按 media3 语义丢弃。
+      // mode=7 必须是声明式参数数组，只有正文的条目仍丢弃。
       expect(byText.containsKey('高级弹幕应被丢弃'), isFalse);
     });
 
@@ -357,7 +357,7 @@ void main() {
       final temp = await Directory.systemTemp.createTemp('webhtv-danmaku-empty');
       addTearDown(() => temp.deleteSync(recursive: true));
       final file = File(p.join(temp.path, 'only-bad.xml'));
-      // 全是 mode=7（不支持）。
+      // 全是没有动画参数的 mode=7。
       await file.writeAsString(
         '<i><d p="1,7,25,16777215">高级</d><d p="2,7,25,16777215">高级2</d></i>',
       );

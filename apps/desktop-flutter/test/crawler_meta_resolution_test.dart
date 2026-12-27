@@ -108,6 +108,7 @@ void main() {
                 MetaSourceKind.douban,
                 MetaSourceKind.bangumi,
                 MetaSourceKind.wikidata,
+                MetaSourceKind.mdblist,
                 MetaSourceKind.source,
               ],
       );

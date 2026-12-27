@@ -7,12 +7,14 @@ DanmakuLibraryEntry entry({
   required String id,
   String title = '',
   String episode = '',
+  int? episodeNumber,
   double score = 0,
 }) => DanmakuLibraryEntry(
   providerId: 'tvbox',
   id: id,
   title: title,
   episode: episode,
+  episodeNumber: episodeNumber,
   url: 'https://cdn.test/$id.xml',
   score: score,
 );
@@ -151,10 +153,16 @@ void main() {
     test('复用 extractEpisodeNumber 的语义', () {
       expect(danmakuEpisodeOf('【bilibili1】 第1话 末世桃源'), 1);
       expect(danmakuEpisodeOf('【dandan】 第12集'), 12);
-      expect(danmakuEpisodeOf('第12-13集'), 12);
+      expect(danmakuEpisodeOf('第12-13集'), isNull);
       expect(danmakuEpisodeOf('EP03'), 3);
       expect(danmakuEpisodeOf('S02E07'), 7);
       expect(danmakuEpisodeOf('第１０集'), 10, reason: '全角数字要归一后再解析');
+      expect(danmakuEpisodeOf('第一百零二集'), 102);
+      expect(danmakuEpisodeOf('灵笼 1x03'), 3);
+      expect(danmakuEpisodeOf('【bilibili1】 第2话'), 2);
+      expect(danmakuEpisodeOf('S01E03 第4集'), isNull);
+      expect(danmakuEpisodeOf('S01E03 S02E03'), isNull);
+      expect(danmakuEpisodeOf('Show (2024).mkv'), isNull);
       expect(danmakuEpisodeOf('灵笼'), isNull);
       expect(danmakuEpisodeOf(''), isNull);
     });
@@ -274,6 +282,21 @@ void main() {
         ).single.entries.map((e) => e.id),
         ['e3', 'e2', 'e1', 'ex'],
         reason: '倒序时解析不出集号的仍在末尾',
+      );
+    });
+
+    test('中文数词与复合集号排序，范围和冲突不会借数字排进有效集号', () {
+      final entries = [
+        entry(id: 'range', title: '灵笼 from bilibili', episode: '第2-3集'),
+        entry(id: 'chinese', title: '灵笼 from bilibili', episode: '第十二集'),
+        entry(id: 'conflict', title: '灵笼 from bilibili', episode: 'S01E03 第4集'),
+        entry(id: 'x03', title: '灵笼 from bilibili', episode: '1x03'),
+        entry(id: 'e03', title: '灵笼 from bilibili', episode: 'S01E03'),
+      ];
+
+      expect(
+        groupDanmakuEntries(entries: entries).single.entries.map((e) => e.id),
+        ['x03', 'e03', 'chinese', 'range', 'conflict'],
       );
     });
 
@@ -455,6 +478,28 @@ void main() {
   });
 
   group('分组按相似度排序（design/02 §2.3）', () {
+    test('跨季时相同集号不拿到本集组加分', () {
+      final groups = groupDanmakuEntries(
+        entries: [
+          entry(
+            id: 's1',
+            title: '灵笼 第一季 from qq',
+            episode: '第3集',
+            episodeNumber: 3,
+          ),
+          entry(
+            id: 's2',
+            title: '灵笼 第二季 from qq',
+            episode: '第3集',
+            episodeNumber: 3,
+          ),
+        ],
+        query: danmakuQuery(episode: 'S02E03'),
+      );
+
+      expect(groups.map((group) => group.title), ['灵笼 第二季', '灵笼 第一季']);
+    });
+
     test('年份：query 带 2026 时 2026 组排在 2023 组之前', () {
       final groups = groupDanmakuEntries(
         entries: [

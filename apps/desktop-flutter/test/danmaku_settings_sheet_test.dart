@@ -14,10 +14,12 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/danmaku_style.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/danmaku_font_service.dart';
+import 'package:webhtv_pc/ui/danmaku_rich_preview.dart';
 import 'package:webhtv_pc/ui/danmaku_settings_sheet.dart';
 import 'package:webhtv_pc/ui/player_overlay.dart';
 import 'package:webhtv_pc/ui/theme.dart';
@@ -60,6 +62,7 @@ Future<void> _openSheet(
   required ValueChanged<DanmakuStyle> onChanged,
   Future<DanmakuSourceLoadOutcome> Function(DanmakuSource)? onSelectSource,
   List<DanmakuFontEntry> fonts = const [],
+  ValueNotifier<String?>? fontFamily,
   Future<DanmakuFontEntry?> Function()? onImportFont,
 }) async {
   _actions.clear();
@@ -81,6 +84,7 @@ Future<void> _openSheet(
                   onChanged: onChanged,
                   sourceView: sourceView,
                   fonts: fonts,
+                  fontFamily: fontFamily,
                   onImportFont: onImportFont,
                   onSelectSource: onSelectSource ?? _defaultSelect,
                 );
@@ -120,7 +124,115 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
   await tester.pumpAndSettle();
 }
 
+// 预览会持续刷新，不能用 pumpAndSettle 等待界面静止。
+Future<void> _tapRich(WidgetTester tester, Finder target) async {
+  await tester.ensureVisible(target);
+  await tester.pump();
+  await tester.tap(target);
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 350));
+}
+
 void main() {
+  testWidgets('特效弹幕：默认关闭，启用后可改四档与 5% 步进比例', (tester) async {
+    var style = DanmakuStyle.defaults;
+    final family = ValueNotifier<String?>(null);
+    addTearDown(family.dispose);
+    await _openSheet(
+      tester,
+      onChanged: (value) => style = value,
+      fontFamily: family,
+    );
+    expect(find.text('特效弹幕'), findsOneWidget);
+    expect(
+      tester.widget<SwitchListTile>(_control('richStyleEnabled')).value,
+      isFalse,
+    );
+    expect(_control('richPreview'), findsNothing);
+    expect(find.text('样式强度'), findsOneWidget);
+    expect(find.text('带框比例'), findsOneWidget);
+    const labels = ['静态', '局部微动', '流光增强', '炫动幻彩'];
+    for (final label in labels) {
+      final chip = find.widgetWithText(ChoiceChip, label);
+      expect(tester.widget<ChoiceChip>(chip).onSelected, isNull);
+    }
+    final ratio = _control('richStyleRatio');
+    expect(tester.widget<Slider>(ratio).onChanged, isNull);
+
+    await _tapRich(tester, _control('richStyleEnabled'));
+    expect(style.richStyleEnabled, isTrue);
+    expect(_control('richPreview'), findsOneWidget);
+    family.value = 'LoadedExternal';
+    await tester.pump();
+    expect(
+      tester.widget<DanmakuRichPreview>(_control('richPreview')).fontFamily,
+      'LoadedExternal',
+    );
+    final slider = tester.widget<Slider>(ratio);
+    expect((slider.min, slider.max, slider.divisions), (0.0, 100.0, 20));
+    slider.onChanged!(65);
+    await tester.pump();
+    expect(style.richStyleRatio, 65);
+    expect(find.text('65%'), findsOneWidget);
+    for (final strength in DanmakuRichStrength.values) {
+      await _tapRich(tester, find.text(labels[strength.index]));
+      expect(style.richStyleStrength, strength);
+      expect(
+        find.text('随机特效'),
+        strength == DanmakuRichStrength.prism ? findsOneWidget : findsNothing,
+      );
+    }
+    expect(_control('prismEffectRange'), findsNothing);
+    await _tapRich(tester, _control('richStyleEnabled'));
+    expect(find.text('随机特效'), findsNothing);
+    expect(_control('richPreview'), findsNothing);
+    expect(tester.widget<Slider>(ratio).onChanged, isNull);
+    expect(style.richStyleRatio, 65);
+  });
+
+  testWidgets('特效弹幕：窄窗选择随机范围，至少一项，取消不提交', (tester) async {
+    var style = DanmakuStyle(prismEffectMask: DanmakuPrismEffect.aurora.bit);
+    await _openSheet(
+      tester,
+      size: const Size(430, 570),
+      style: style,
+      onChanged: (value) => style = value,
+    );
+    await _tapRich(tester, _control('richStyleEnabled'));
+    await _tapRich(tester, find.text('炫动幻彩'));
+    await _tapRich(tester, _control('prismRandom'));
+    expect(find.text('随机范围（1/12）'), findsOneWidget);
+    final range = _control('prismEffectRange');
+    await _tapRich(tester, range);
+    expect(find.text('随机范围（至少选一项）'), findsOneWidget);
+    await _tapRich(tester, find.text('极光幻彩'));
+    final ok = find.widgetWithText(FilledButton, '确定');
+    expect(tester.widget<FilledButton>(ok).onPressed, isNull);
+    await _tapRich(tester, find.text('全选'));
+    expect(tester.widget<FilledButton>(ok).onPressed, isNotNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(style.prismEffectMask, DanmakuPrismEffect.aurora.bit);
+
+    await _tapRich(tester, range);
+    await _tapRich(tester, find.text('星环绕字'));
+    expect(style.prismEffectMask, DanmakuPrismEffect.aurora.bit);
+    await _tapRich(tester, ok);
+    expect(
+      style.activePrismMask,
+      DanmakuPrismEffect.aurora.bit | DanmakuPrismEffect.orbit.bit,
+    );
+    expect(find.text('随机范围（2/12）'), findsOneWidget);
+    await _tapRich(tester, range);
+    await _tapRich(tester, find.text('全选'));
+    await _tapRich(tester, ok);
+    expect(style.activePrismMask, DanmakuPrismEffect.allMask);
+    expect(find.text('随机范围（12/12）'), findsOneWidget);
+    await _tapRich(tester, _control('prismRandom'));
+    expect(range, findsNothing);
+  });
+
   testWidgets('显示：粗体、颜色、已有字体和重复导入', (tester) async {
     const first = DanmakuFontEntry(
       key: 'A.ttf',

@@ -4,6 +4,7 @@
 /// 因此阈值更低（0.6），且「集号相同」比「标题完全一致」更重要。
 library;
 
+import 'episode_label.dart' show EpisodeLabel, sourceSeasonNumbers;
 import 'subtitle_provider.dart' show normalizeSubtitleTitle;
 
 /// 一次弹幕库查询。
@@ -76,13 +77,11 @@ class DanmakuLibraryEntry {
   /// 渠道（bilibili / dandan / qq…），由 `danmakuChannelOf` 解析。
   final String channel;
 
-  /// 集号（数值）。在**协议转换时**从弹幕名解析一次，之后排序/过滤只读它。
-  ///
-  /// 为什么不排序时再解析 `episode` 字符串：那串是给人看的
-  /// （`【qq】 一马当先 第1集`），格式随上游变的概率远高于数值本身；
-  /// 一旦某个源换了写法，解析失败就会让整组退化成「按上游原始顺序」，
-  /// 看起来就像按字符串排序。字段化之后，解析只在入口做一次、可单测、可回退。
+  /// 协议转换时提取的集号，优先于单个展示集号，但不覆盖范围或冲突。
   final int? episodeNumber;
+
+  /// 分组排序和「未识别集号」标记使用同一解析结果。
+  int? get danmakuEpisodeNumber => _episodeNumber(_danmakuEntryLabel(this));
 
   String get normalizedTitle => normalizeSubtitleTitle(title);
 
@@ -384,66 +383,84 @@ int? _danmakuNumber(String raw) {
   }
   return null;
 }
-/// 集号候选的识别顺序：越靠前越可信。
-///
-/// 首个整数不可靠——中转标题形如「【bilibili1】 第2话 波澜初起」，
-/// 直接取首个整数会得到 1，让不同集互相撞车。
-const List<String> _episodePatterns = [
-  // 第12集 / 第 12 话 / 第12-13集（区间取首集）
-  r'第\s*(\d+)\s*(?:[-~～－—]\s*\d+\s*)?[集话期回章部]',
-  // S01E12 / s1 e12（安卓 `DanmakuTitle.EPISODE_SEASON` 同款）
-  r'[Ss]\s*\d{1,2}\s*[Ee]\s*(\d{1,5})',
-  // EP03 / E12 / ep 5
-  r'[Ee][Pp]?\s*(\d+)',
-  // 「2话」这类紧跟集单位、但没有「第」的写法
-  r'(\d+)\s*[集话期回章部]',
-];
 
-/// 从「第12集 / EP12 / 12 / 第12-13集」里抽出集号；抽不出返回 null。
-int? extractEpisodeNumber(String? raw) {
-  // 全角数字先归一成半角：上游偶尔下发「第１２集」，正则不认全角，
-  // 解析失败会退化成「按上游原始顺序」，表现就像按字符串排序。
-  final text = (raw ?? '')
-      .replaceAllMapped(
-        RegExp(r'[０-９]'),
-        (match) => String.fromCharCode(match.group(0)!.codeUnitAt(0) - 0xFEE0),
-      )
-      .trim();
-  if (text.isEmpty) return null;
-  for (final pattern in _episodePatterns) {
-    final match = RegExp(pattern).firstMatch(text);
-    if (match == null) continue;
-    final value = int.tryParse(match.group(1)!);
-    if (value != null) return value;
+// 中转有时省略「第」（如「【bilibili1】 2话」）。只补齐开头的短标记，
+// 仍由共享解析器判定集号、范围和冲突，不从来源名或任意数字兜底。
+final _relayShortEpisode = RegExp(
+  r'^(?:[【\[][^】\]]+[】\]]\s*)?(?=[0-9０-９]{1,4}\s*[集话話期回章])',
+);
+
+EpisodeLabel _parseEpisode(String raw) => EpisodeLabel.parse(
+  raw.trim().replaceFirstMapped(_relayShortEpisode, (m) => '${m[0]}第'),
+);
+
+int? _episodeNumber(EpisodeLabel label) =>
+    label.ambiguous || label.number <= 0 ? null : label.number;
+
+/// 与影片/网盘共用解析规则；未知、范围、冲突都返回 null。
+int? extractEpisodeNumber(String? raw) =>
+    _episodeNumber(_parseEpisode(raw ?? ''));
+
+/// 单独解析集名以保留裸数字、网盘序号等依赖行首的语义；片名只补充季号。
+EpisodeLabel _danmakuLabel(String title, String episode, {int? episodeNumber}) {
+  final label = _parseEpisode(episode);
+  if (label.ambiguous) return label;
+  final seasons = {
+    ...sourceSeasonNumbers(title),
+    if (label.season >= 0) label.season,
+  };
+  if (seasons.length > 1) return const EpisodeLabel(-1, -1, ambiguous: true);
+  return EpisodeLabel(seasons.firstOrNull ?? -1, episodeNumber ?? label.number);
+}
+
+EpisodeLabel _danmakuEntryLabel(DanmakuLibraryEntry entry) => _danmakuLabel(
+  entry.title,
+  entry.episode.trim().isEmpty ? entry.title : entry.episode,
+  episodeNumber: entry.episodeNumber,
+);
+
+/// 「仅本集」只在明确不同集、不同季或候选自身矛盾时排除。
+/// 查询不确定时不筛选；无集号不代表不是本集。
+bool? danmakuEpisodeMatches({
+  required DanmakuQuery query,
+  required DanmakuLibraryEntry entry,
+}) => _matchesEpisode(
+  _danmakuLabel(query.title, query.episode ?? ''),
+  _danmakuEntryLabel(entry),
+);
+
+bool? _matchesEpisode(EpisodeLabel target, EpisodeLabel candidate) {
+  if (_episodeNumber(target) == null) return null;
+  if (candidate.ambiguous) return false;
+  if (candidate.number <= 0) return null;
+  if (target.season >= 0 &&
+      candidate.season >= 0 &&
+      target.season != candidate.season) {
+    return false;
   }
-  final fallback = RegExp(r'\d+').firstMatch(text);
-  if (fallback == null) return null;
-  return int.tryParse(fallback.group(0)!);
+  return target.number == candidate.number;
 }
 
-/// 集号一致性得分：任一侧缺失 0.5（不奖不罚）；相同 1；否则 0。
-double _episodeScore(DanmakuQuery query, DanmakuLibraryEntry entry) {
-  // 候选侧优先读协议转换时算好的数值字段：展示串（`【qq】 一马当先 第1集`）
-  // 的写法随上游变，字段不会；字段为空才回退到现场解析。
-  final candidate = entry.episodeNumber ?? extractEpisodeNumber(entry.episode);
-  final target = extractEpisodeNumber(query.episode);
-  if (target == null || candidate == null) return 0.5;
-  return target == candidate ? 1 : 0;
-}
-
-/// 一条候选与查询的相似度（0..1）：复合题分 × 0.7 + 集号一致性 × 0.3。
-///
-/// 为什么单独暴露：分组要按「组内最像的那条」排序（`danmaku_catalog.dart` 的
-/// 组间排序），UI 也要能直接展示「这条有多像」。打分只有这一处，避免两套算法
-/// 慢慢跑偏。
+/// 同集加满集号分，未知给一半；明确不匹配或歧义禁止自动加载。
 double danmakuEntrySimilarity({
   required DanmakuLibraryEntry entry,
   required DanmakuQuery query,
 }) {
-  final title = titleScoreForDanmaku(query.title, entry.title, year: query.year);
-  final episode = _episodeScore(query, entry);
+  final target = _danmakuLabel(query.title, query.episode ?? '');
+  final candidate = _danmakuEntryLabel(entry);
+  final matches = _matchesEpisode(target, candidate);
+  final title = titleScoreForDanmaku(
+    query.title,
+    entry.title,
+    year: query.year,
+  );
+  if (target.ambiguous || candidate.ambiguous || matches == false) {
+    // 同名仅靠题分即可得 0.63，超过自动加载阈值。保留手选时的题名顺序，
+    // 但让这类候选即使题分满分也低于阈值。
+    return title * (kDanmakuAutoPickThreshold - 0.01);
+  }
   return title * kDanmakuEntryWeightTitle +
-      episode * kDanmakuEntryWeightEpisode;
+      (matches == true ? 1 : 0.5) * kDanmakuEntryWeightEpisode;
 }
 
 /// 综合得分：复合题分 0.7 + 集号 0.3（旧名字，行为等于 [danmakuEntrySimilarity]）。
