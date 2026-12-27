@@ -31,6 +31,32 @@ enum DanmakuColorMode {
   }
 }
 
+/// 下标与安卓偏好及随机特效位序一致，只能在末尾追加。
+enum DanmakuRichStrength { still, local, enhanced, prism }
+
+enum DanmakuPrismEffect {
+  aurora,
+  stars,
+  arc,
+  embers,
+  wave,
+  meteor,
+  crystal,
+  impact,
+  fan,
+  beat,
+  bubbles,
+  orbit;
+
+  static const allMask = (1 << 12) - 1;
+  int get bit => 1 << index;
+
+  static int sanitizeMask(int mask) {
+    final known = mask & allMask;
+    return known == 0 ? allMask : known;
+  }
+}
+
 /// 弹幕显示设置。
 class DanmakuStyle {
   const DanmakuStyle({
@@ -40,6 +66,11 @@ class DanmakuStyle {
     this.textBold = false,
     this.fontKey = '',
     this.colorMode = DanmakuColorMode.original,
+    this.richStyleEnabled = false,
+    this.richStyleStrength = DanmakuRichStrength.local,
+    this.richStyleRatio = 35,
+    this.prismRandom = false,
+    this.prismEffectMask = DanmakuPrismEffect.allMask,
     this.showScroll = true,
     this.showTop = true,
     this.showBottom = true,
@@ -81,6 +112,20 @@ class DanmakuStyle {
 
   /// 弹幕色彩模式（原色 / 纯白 / 炫彩）。
   final DanmakuColorMode colorMode;
+
+  /// 普通滚动弹幕的客户端装饰，与 mode 7 的 showSpecial 无关。
+  final bool richStyleEnabled;
+  final DanmakuRichStrength richStyleStrength;
+  final int richStyleRatio;
+  final bool prismRandom;
+  final int prismEffectMask;
+
+  int get activePrismMask =>
+      richStyleEnabled &&
+          richStyleStrength == DanmakuRichStrength.prism &&
+          prismRandom
+      ? DanmakuPrismEffect.sanitizeMask(prismEffectMask)
+      : 0;
 
   final bool showScroll;
   final bool showTop;
@@ -134,6 +179,11 @@ class DanmakuStyle {
     strokeWidth: defaults.strokeWidth,
     textBold: defaults.textBold,
     colorMode: defaults.colorMode,
+    richStyleEnabled: defaults.richStyleEnabled,
+    richStyleStrength: defaults.richStyleStrength,
+    richStyleRatio: defaults.richStyleRatio,
+    prismRandom: defaults.prismRandom,
+    prismEffectMask: defaults.prismEffectMask,
     fontKey: defaults.fontKey,
   );
 
@@ -166,6 +216,11 @@ class DanmakuStyle {
     bool? textBold,
     String? fontKey,
     DanmakuColorMode? colorMode,
+    bool? richStyleEnabled,
+    DanmakuRichStrength? richStyleStrength,
+    int? richStyleRatio,
+    bool? prismRandom,
+    int? prismEffectMask,
     bool? showScroll,
     bool? showTop,
     bool? showBottom,
@@ -189,6 +244,13 @@ class DanmakuStyle {
       textBold: textBold ?? this.textBold,
       fontKey: (fontKey ?? this.fontKey).trim(),
       colorMode: colorMode ?? this.colorMode,
+      richStyleEnabled: richStyleEnabled ?? this.richStyleEnabled,
+      richStyleStrength: richStyleStrength ?? this.richStyleStrength,
+      richStyleRatio: _clampInt(richStyleRatio ?? this.richStyleRatio, 0, 100),
+      prismRandom: prismRandom ?? this.prismRandom,
+      prismEffectMask: DanmakuPrismEffect.sanitizeMask(
+        prismEffectMask ?? this.prismEffectMask,
+      ),
       showScroll: showScroll ?? this.showScroll,
       showTop: showTop ?? this.showTop,
       showBottom: showBottom ?? this.showBottom,
@@ -226,6 +288,14 @@ class DanmakuStyle {
     if (textBold) 'textBold': textBold,
     if (fontKey.isNotEmpty) 'fontKey': fontKey,
     if (colorMode != DanmakuColorMode.original) 'colorMode': colorMode.name,
+    if (richStyleEnabled) 'richStyleEnabled': true,
+    if (richStyleStrength != defaults.richStyleStrength)
+      'richStyleStrength': richStyleStrength.index,
+    if (richStyleRatio != defaults.richStyleRatio)
+      'richStyleRatio': richStyleRatio,
+    if (prismRandom) 'prismRandom': true,
+    if (prismEffectMask != defaults.prismEffectMask)
+      'prismEffectMask': prismEffectMask,
     'showScroll': showScroll,
     'showTop': showTop,
     'showBottom': showBottom,
@@ -259,7 +329,7 @@ class DanmakuStyle {
 
     int readInt(String key, int fallback) {
       final value = map[key];
-      if (value is num) return value.round();
+      if (value is num && value.isFinite) return value.round();
       return fallback;
     }
 
@@ -276,16 +346,23 @@ class DanmakuStyle {
       textBold: readBool('textBold', defaults.textBold),
       fontKey: readString('fontKey', defaults.fontKey),
       colorMode: DanmakuColorMode.fromJson(map['colorMode']),
+      richStyleEnabled: readBool('richStyleEnabled', defaults.richStyleEnabled),
+      richStyleStrength:
+          DanmakuRichStrength.values[_clampInt(
+            readInt('richStyleStrength', defaults.richStyleStrength.index),
+            0,
+            DanmakuRichStrength.values.length - 1,
+          )],
+      richStyleRatio: readInt('richStyleRatio', defaults.richStyleRatio),
+      prismRandom: readBool('prismRandom', defaults.prismRandom),
+      prismEffectMask: readInt('prismEffectMask', defaults.prismEffectMask),
       showScroll: readBool('showScroll', defaults.showScroll),
       showTop: readBool('showTop', defaults.showTop),
       showBottom: readBool('showBottom', defaults.showBottom),
       showReverse: readBool('showReverse', defaults.showReverse),
       showSpecial: readBool('showSpecial', defaults.showSpecial),
       strokeWidth: readDouble('strokeWidth', defaults.strokeWidth),
-      scrollDurationMs: readInt(
-        'scrollDurationMs',
-        defaults.scrollDurationMs,
-      ),
+      scrollDurationMs: readInt('scrollDurationMs', defaults.scrollDurationMs),
       fixedDurationMs: readInt('fixedDurationMs', defaults.fixedDurationMs),
       areaRatio: readDouble('areaRatio', defaults.areaRatio),
       lineSpacing: readDouble('lineSpacing', defaults.lineSpacing),
@@ -309,6 +386,11 @@ class DanmakuStyle {
       other.textBold == textBold &&
       other.fontKey == fontKey &&
       other.colorMode == colorMode &&
+      other.richStyleEnabled == richStyleEnabled &&
+      other.richStyleStrength == richStyleStrength &&
+      other.richStyleRatio == richStyleRatio &&
+      other.prismRandom == prismRandom &&
+      other.prismEffectMask == prismEffectMask &&
       other.showScroll == showScroll &&
       other.showTop == showTop &&
       other.showBottom == showBottom &&
@@ -333,6 +415,11 @@ class DanmakuStyle {
     textBold,
     fontKey,
     colorMode,
+    richStyleEnabled,
+    richStyleStrength,
+    richStyleRatio,
+    prismRandom,
+    prismEffectMask,
     showScroll,
     showTop,
     showBottom,
@@ -362,6 +449,5 @@ class DanmakuStyle {
 double _clampDouble(double value, double min, double max) =>
     value.isNaN ? min : value.clamp(min, max).toDouble();
 
-int _clampInt(int value, int min, int max) => value < min
-    ? min
-    : (value > max ? max : value);
+int _clampInt(int value, int min, int max) =>
+    value < min ? min : (value > max ? max : value);
