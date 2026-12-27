@@ -18,7 +18,7 @@
 ///    且游标已前移、不会重放。所以布局就绪前不改选项也不投放。
 ///
 /// 反向滚动（mode 6）与定位动画（mode 7）使用同一引擎的动画通道。
-/// 不另起时钟；显隐、轨道和来源参数由适配层区分。
+/// 开启特效时滚动改用 RichDanmakuTracks，同样按帧推进，不开逐条时钟。
 library;
 
 import 'dart:math' as math;
@@ -27,7 +27,9 @@ import 'package:canvas_danmaku/canvas_danmaku.dart' as engine;
 import 'package:flutter/material.dart';
 
 import '../core/danmaku.dart';
+import '../core/danmaku_rich.dart';
 import '../core/danmaku_style.dart';
+import 'danmaku_rich_tracks.dart';
 
 /// 引擎要的是 `FontWeight.values` 的下标，不是 CSS 字重。
 ///
@@ -58,7 +60,7 @@ engine.DanmakuOption danmakuOptionFor(
     duration: style.scrollDurationMs / 1000 / speed,
     staticDuration: style.fixedDurationMs / 1000 / speed,
     strokeWidth: style.strokeWidth,
-    hideScroll: !style.showScroll,
+    hideScroll: !style.showScroll || style.richStyleEnabled,
     hideTop: !style.showTop,
     hideBottom: !style.showBottom,
     hideSpecial: !style.showSpecial && !style.showReverse,
@@ -147,6 +149,12 @@ class DanmakuEmitCursor {
     : _items = _sorted(items);
 
   List<DanmakuItem> _items;
+  Map<DanmakuItem, int>? _ranks;
+
+  // 首次启用才从完整有序列表排名，定位和改强度都不重新抽取。
+  int _threshold(DanmakuItem item) =>
+      (_ranks ??= rankRichDanmaku(_items))[item] ?? 101;
+
   int _next = 0;
   int _positionMs = 0;
 
@@ -161,6 +169,7 @@ class DanmakuEmitCursor {
 
   void reset(List<DanmakuItem> items, {int positionMs = 0}) {
     _items = _sorted(items);
+    _ranks = null;
     _positionMs = positionMs;
     _next = _lowerBound(positionMs);
   }
@@ -232,17 +241,33 @@ class DanmakuEngineView extends StatefulWidget {
   State<DanmakuEngineView> createState() => _DanmakuEngineViewState();
 }
 
-class _DanmakuEngineViewState extends State<DanmakuEngineView> {
+class _DanmakuEngineViewState extends State<DanmakuEngineView>
+    with SingleTickerProviderStateMixin {
   engine.DanmakuController<Object?>? _controller;
+  late final _rich = RichDanmakuTracks(this);
   final DanmakuEmitCursor _cursor = DanmakuEmitCursor();
   Object? _itemsKey;
-  final Set<DanmakuItem> _liveEmitted = Set<DanmakuItem>.identity();
+  final _liveEmitted = Map<DanmakuItem, int>.identity();
+  int _liveCursor = 0;
   bool _paused = false;
   ({int revision, Duration target})? _lastSeek;
   int? _pendingSeekTargetMs;
   int _seekOriginMs = 0;
 
   bool get _shouldPause => !widget.playing || widget.held || widget.seeking;
+
+  @override
+  void dispose() {
+    _rich.dispose();
+    super.dispose();
+  }
+
+  int _threshold(DanmakuItem item) {
+    final arrival = _liveEmitted[item];
+    return arrival == null
+        ? _cursor._threshold(item)
+        : rankLiveDanmaku(item, arrival);
+  }
 
   int get _cursorPositionMs => widget.style.offsetPositionMs(
     _pendingSeekTargetMs ?? widget.position.inMilliseconds,
@@ -259,6 +284,8 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
     if (!widget.style.enabled) {
       _controller = null;
       _liveEmitted.clear();
+      _liveCursor = 0;
+      _rich.clear();
       return;
     }
     _sync(oldWidget);
@@ -291,6 +318,63 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
         : null;
   }
 
+  void _configureRich(Size size) {
+    _rich.configure(
+      style: widget.style,
+      fontFamily: widget.fontFamily,
+      rate: widget.rate,
+      paused: _shouldPause,
+      size: size,
+    );
+  }
+
+  // 切换时按已走完的路程比例迁移；不回拨游标、不碰固定与 mode 6/7 通道。
+  void _syncScroll(
+    engine.DanmakuController<Object?> controller,
+    DanmakuStyle? old,
+  ) {
+    final style = widget.style;
+    if (style.richStyleEnabled) {
+      _configureRich(Size(controller.viewWidth, controller.viewHeight));
+      if (style.showScroll && old?.richStyleEnabled == false) {
+        for (final entry in controller.scrollDanmaku) {
+          final item = entry.content.extra;
+          if (entry.expired || item is! DanmakuItem) continue;
+          final progress =
+              (controller.viewWidth - entry.xPosition) /
+              (controller.viewWidth + entry.width);
+          _rich.add(item, _threshold(item), progress: progress.clamp(0.0, 1.0));
+        }
+      }
+    }
+    final option = _option;
+    if (option.lineHeight != controller.option.lineHeight) {
+      // 0.3.4 遇到行距变化会提前返回，合并恢复默认值时须另行清空旧通道。
+      controller.updateOption(
+        controller.option.copyWith(lineHeight: option.lineHeight),
+      );
+    }
+    controller.updateOption(option);
+    if (old?.richStyleEnabled == true && !style.richStyleEnabled) {
+      _rich.clear(
+        transfer: (item, progress) {
+          if (!style.showScroll) return;
+          final content = danmakuContentFor(item, colorMode: style.colorMode);
+          final screen = controller.viewWidth;
+          // 原引擎只按「从右侧入场」判定能否复用轨道。按投放顺序迁回时，
+          // 将先前条目暂退到本条入场那一刻，否则同刻过屏的条目会挤到首行。
+          for (final earlier in controller.scrollDanmaku) {
+            earlier.xPosition += (screen + earlier.width) * progress;
+          }
+          controller.addDanmaku(content);
+          for (final entry in controller.scrollDanmaku) {
+            entry.xPosition -= (screen + entry.width) * progress;
+          }
+        },
+      );
+    }
+  }
+
   void _sync(DanmakuEngineView? oldWidget) {
     final controller = _controller;
     if (controller == null) return;
@@ -321,7 +405,9 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
           return entry.needRemove(hidden);
         });
       }
-      controller.updateOption(_option);
+      _syncScroll(controller, oldWidget?.style);
+    } else if (widget.style.richStyleEnabled && _paused != _shouldPause) {
+      _configureRich(Size(controller.viewWidth, controller.viewHeight));
     }
 
     final pause = _shouldPause;
@@ -337,10 +423,12 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
     if (!identical(widget.items, _itemsKey)) {
       _itemsKey = widget.items;
       controller.clear();
+      _rich.clear();
       _cursor.reset(widget.items, positionMs: _cursorPositionMs);
     } else if (oldWidget != null &&
         widget.style.timeOffsetMs != oldWidget.style.timeOffsetMs) {
       controller.clear();
+      _rich.clear();
       _cursor.seek(_cursorPositionMs);
     }
 
@@ -351,12 +439,15 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
           oldWidget?.position.inMilliseconds ?? widget.position.inMilliseconds;
       _pendingSeekTargetMs = seek.target.inMilliseconds;
       controller.clear();
+      _rich.clear();
       _cursor.seek(_cursorPositionMs);
     }
 
     final limit = widget.style.maxOnScreen;
-    var active = 0;
-    final retainedLive = Set<DanmakuItem>.identity()..addAll(widget.liveItems);
+    var active = _rich.length;
+    final retainedLive = Set<DanmakuItem>.identity()
+      ..addAll(widget.liveItems)
+      ..addAll(_rich.items);
     for (final item in [
       ...controller.scrollDanmaku,
       ...controller.staticDanmaku,
@@ -369,7 +460,7 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
         retainedLive.add(arrival);
       }
     }
-    _liveEmitted.retainAll(retainedLive);
+    _liveEmitted.removeWhere((item, _) => !retainedLive.contains(item));
     if (_shouldPause) return;
     final targetMs = _pendingSeekTargetMs;
     if (targetMs != null) {
@@ -398,7 +489,13 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
           (!widget.style.showSpecial || item.special == null)) {
         return;
       }
-      if (item.type == DanmakuType.scroll && !widget.style.showScroll) return;
+      if (item.type == DanmakuType.scroll) {
+        if (!widget.style.showScroll) return;
+        if (widget.style.richStyleEnabled) {
+          if (_rich.add(item, _threshold(item))) active++;
+          return;
+        }
+      }
       if ((reverse || item.type == DanmakuType.special) &&
           controller.specialDanmaku.length >= _maxEffectTextures) {
         // 引擎只定期回收；新动画到点时先释放已过期的条目。
@@ -431,7 +528,14 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
 
     // 同一对象在滚动窗口或仍在屏幕上时只投放一次。
     for (final item in widget.liveItems) {
-      if (_liveEmitted.add(item)) emit(item);
+      if (_liveEmitted.containsKey(item)) continue;
+      _liveEmitted[item] = _liveCursor;
+      if (item.type == DanmakuType.scroll &&
+          item.pool == 0 &&
+          item.text.isNotEmpty) {
+        _liveCursor++;
+      }
+      emit(item);
     }
 
     for (final item in _cursor.advanceTo(_cursorPositionMs)) {
@@ -442,7 +546,21 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
   @override
   Widget build(BuildContext context) {
     if (!widget.style.enabled) return const SizedBox.shrink();
-    return engine.DanmakuScreen<Object?>(
+    return LayoutBuilder(builder: _buildLayers);
+  }
+
+  Widget _buildLayers(BuildContext context, BoxConstraints constraints) {
+    // 最小化时不保留无轨道的引擎。恢复后以最新选项和当前位置初始化，
+    // 而不是在宽高仍为零时向旧控制器投放或丢掉这期间的开关变化。
+    if (constraints.biggest.isEmpty) {
+      _controller = null;
+      _rich.clear();
+      return const SizedBox.shrink();
+    }
+    final showRich = widget.style.richStyleEnabled && widget.style.showScroll;
+    if (showRich) _configureRich(constraints.biggest);
+    final screen = engine.DanmakuScreen<Object?>(
+      key: const ValueKey('danmaku-engine-screen'),
       createdController: (controller) {
         _controller = controller;
         _itemsKey = widget.items;
@@ -454,6 +572,29 @@ class _DanmakuEngineViewState extends State<DanmakuEngineView> {
         });
       },
       option: _option,
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // 给引擎固定身份；切换特效时只迁移滚动，不能重建引擎。
+        if (showRich)
+          IgnorePointer(
+            child: ClipRect(
+              child: Opacity(
+                opacity: widget.style.opacity,
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: RichDanmakuPainter(
+                      _rich,
+                      MediaQuery.disableAnimationsOf(context),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        screen,
+      ],
     );
   }
 }

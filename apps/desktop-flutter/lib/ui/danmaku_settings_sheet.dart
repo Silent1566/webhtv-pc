@@ -11,11 +11,13 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../core/danmaku_style.dart';
 import '../core/protocol.dart';
 import '../services/danmaku_font_service.dart';
+import 'danmaku_rich_controls.dart';
 import 'player_overlay.dart' show PlayerGlassDropdown, showPlayerGlassSheet;
 import 'tokens.dart';
 
@@ -88,20 +90,30 @@ Future<DanmakuSheetAction> showDanmakuSettingsSheet(
   required Future<DanmakuSourceLoadOutcome> Function(DanmakuSource)
   onSelectSource,
   List<DanmakuFontEntry> fonts = const [],
+  ValueListenable<String?>? fontFamily,
   Future<DanmakuFontEntry?> Function()? onImportFont,
 }) async {
   final result = await showPlayerGlassSheet<DanmakuSheetAction>(
     context: context,
     isScrollControlled: true,
     constraints: const BoxConstraints(maxWidth: _sheetMaxWidth),
-    builder: (context) => DanmakuSettingsSheet(
-      style: style,
-      onChanged: onChanged,
-      sourceView: sourceView,
-      onSelectSource: onSelectSource,
-      fonts: fonts,
-      onImportFont: onImportFont,
-    ),
+    builder: (context) {
+      Widget sheet(String? family) => DanmakuSettingsSheet(
+        style: style,
+        onChanged: onChanged,
+        sourceView: sourceView,
+        onSelectSource: onSelectSource,
+        fonts: fonts,
+        fontFamily: family,
+        onImportFont: onImportFont,
+      );
+      // 播放器注册外部字体是异步的；弹层首帧不等它，加载后就地刷新预览。
+      if (fontFamily == null) return sheet(null);
+      return ValueListenableBuilder<String?>(
+        valueListenable: fontFamily,
+        builder: (_, family, _) => sheet(family),
+      );
+    },
   );
   return result ?? DanmakuSheetAction.closed;
 }
@@ -115,6 +127,7 @@ class DanmakuSettingsSheet extends StatefulWidget {
     required this.sourceView,
     required this.onSelectSource,
     this.fonts = const [],
+    this.fontFamily,
     this.onImportFont,
   });
 
@@ -123,6 +136,7 @@ class DanmakuSettingsSheet extends StatefulWidget {
   final DanmakuSourceView sourceView;
   final Future<DanmakuSourceLoadOutcome> Function(DanmakuSource) onSelectSource;
   final List<DanmakuFontEntry> fonts;
+  final String? fontFamily;
   final Future<DanmakuFontEntry?> Function()? onImportFont;
 
   @override
@@ -490,6 +504,7 @@ class _DanmakuSettingsSheetState extends State<DanmakuSettingsSheet> {
         keyPrefix: 'player-danmaku',
         style: _style,
         fonts: _fonts.values.toList(),
+        fontFamily: widget.fontFamily,
         onChanged: _update,
         onImport: widget.onImportFont == null ? null : _importFont,
         busy: _importing,
@@ -1054,6 +1069,7 @@ class DanmakuAppearanceChoices extends StatelessWidget {
     required this.style,
     required this.fonts,
     required this.onChanged,
+    this.fontFamily,
     this.onImport,
     this.onDelete,
     this.busy = false,
@@ -1063,6 +1079,7 @@ class DanmakuAppearanceChoices extends StatelessWidget {
   final DanmakuStyle style;
   final List<DanmakuFontEntry> fonts;
   final ValueChanged<DanmakuStyle> onChanged;
+  final String? fontFamily;
   final VoidCallback? onImport;
   final ValueChanged<String>? onDelete;
   final bool busy;
@@ -1129,6 +1146,13 @@ class DanmakuAppearanceChoices extends StatelessWidget {
                 onPressed: busy ? null : onImport,
               ),
           ],
+        ),
+        const SizedBox(height: AppSpace.sm),
+        DanmakuRichControls(
+          keyPrefix: keyPrefix,
+          style: style,
+          fontFamily: fontFamily,
+          onChanged: onChanged,
         ),
       ],
     );

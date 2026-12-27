@@ -881,7 +881,7 @@ class _PlayerPageState extends State<PlayerPage>
       ValueNotifier<Duration>(Duration.zero);
 
   /// 已加载到引擎的外部弹幕字体家族名（null = 系统默认）。
-  String? _danmakuFontFamily;
+  final _danmakuFontFamily = ValueNotifier<String?>(null);
   int _danmakuFontGeneration = 0;
 
   /// 弹幕选源代次：手动选源/搜索/本地导入/切集都会递增，阻断迟到的自动搜索覆盖。
@@ -4036,6 +4036,7 @@ class _PlayerPageState extends State<PlayerPage>
       ),
       onSelectSource: _selectDanmakuSourceForSheet,
       fonts: fonts,
+      fontFamily: _danmakuFontFamily,
       onImportFont: _importDanmakuFontForSheet,
     );
     _danmakuSheetGeneration = null;
@@ -4078,15 +4079,15 @@ class _PlayerPageState extends State<PlayerPage>
     final key = fontKey.trim();
     final generation = ++_danmakuFontGeneration;
     if (key.isEmpty) {
-      if (mounted && _danmakuFontFamily != null) {
-        setState(() => _danmakuFontFamily = null);
+      if (mounted && _danmakuFontFamily.value != null) {
+        setState(() => _danmakuFontFamily.value = null);
       }
       return;
     }
     final family = await widget.state.loadDanmakuFont(key);
     if (!mounted || generation != _danmakuFontGeneration) return;
-    if (_danmakuFontFamily != family) {
-      setState(() => _danmakuFontFamily = family);
+    if (_danmakuFontFamily.value != family) {
+      setState(() => _danmakuFontFamily.value = family);
     }
   }
 
@@ -4922,6 +4923,7 @@ class _PlayerPageState extends State<PlayerPage>
     _subtitleTools.dispose();
     _danmakuPositionNotifier.dispose();
     _danmakuOffsetNotifier.dispose();
+    _danmakuFontFamily.dispose();
     // 直播弹幕会话是网络资源，必须显式关闭（§20 资源释放）。
     unawaited(_teardownLiveSession('dispose'));
     _sleepTicker?.cancel();
@@ -6379,7 +6381,7 @@ class _PlayerPageState extends State<PlayerPage>
                             // 弹幕层（§21 Phase 3 / §13.1 直播弹幕）：绘制在视频上方、
                             // 控制层下方。关闭时（style.enabled=false）不渲染任何内容。
                             //
-                            // 运动由 canvas_danmaku 自己的动画时钟推进；播放位置只决定
+                            // 运动由引擎或特效滚动层的帧时钟推进；播放位置只决定
                             // 「此刻该投放哪几条」。位置上报迟到/重复/倒退因此不再影响画面，
                             // 见 ADR-0013 修订 5。
                             Positioned.fill(
@@ -6387,7 +6389,7 @@ class _PlayerPageState extends State<PlayerPage>
                                 items: _danmakuItems,
                                 position: _controller.position,
                                 style: _effectiveDanmakuStyle,
-                                fontFamily: _danmakuFontFamily,
+                                fontFamily: _danmakuFontFamily.value,
                                 playing: _controller.isPlaying,
                                 rate: _controller.rate,
                                 held: _pictureStalled,

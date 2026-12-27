@@ -99,6 +99,9 @@ class DanmakuItem {
     this.type = DanmakuType.scroll,
     this.special,
     this.color = defaultColor,
+    this.pool = 0,
+    this.rowId = 0,
+    this.sourceGradientColors,
     this.textSizeSp = defaultTextSizeSp,
   });
 
@@ -110,6 +113,13 @@ class DanmakuItem {
 
   /// ARGB 颜色。默认白色（`0xFFFFFFFF`）。
   final int color;
+
+  /// Bili 池（0 普通、1 字幕、2 特殊）与源行号。
+  final int pool;
+  final int rowId;
+
+  /// 源渐变（ARGB），独立于原色和用户选择的显示模式。
+  final List<int>? sourceGradientColors;
 
   /// 字号（sp）。默认 [defaultTextSizeSp]。
   final double textSizeSp;
@@ -139,13 +149,17 @@ class DanmakuItem {
     'type': type.code,
     if (special case final effect?) 'special': encodeSpecialPayload(text, effect),
     'color': color,
+    if (pool != 0) 'pool': pool,
+    if (rowId != 0) 'rowId': rowId,
+    if (sourceGradientColors != null)
+      'sourceGradientColors': sourceGradientColors,
     'textSizeSp': textSizeSp,
   };
 
   static DanmakuItem? fromJson(Object? value) {
     final map = asMap(value);
-    final text = asNonEmptyString(map['text']);
-    if (text == null) return null;
+    final text = _sourceText(asString(map['text']) ?? '');
+    if (text.isEmpty) return null;
     final type = DanmakuType.fromCode(asInt(map['type']) ?? 1);
     final payload = type == DanmakuType.special
         ? decodeSpecialPayload(map['special'], relative: true)
@@ -157,6 +171,9 @@ class DanmakuItem {
       type: type ?? DanmakuType.scroll,
       special: payload?.effect,
       color: asInt(map['color']) ?? defaultColor,
+      pool: _sourceInt(map['pool']),
+      rowId: _sourceInt(map['rowId']),
+      sourceGradientColors: _sourceGradient(map['sourceGradientColors']),
       textSizeSp: _asDouble(map['textSizeSp']) ?? defaultTextSizeSp,
     );
   }
@@ -177,10 +194,23 @@ class DanmakuItem {
       other.type == type &&
       other.special == special &&
       other.color == color &&
+      other.pool == pool &&
+      other.rowId == rowId &&
+      _sameGradient(other.sourceGradientColors, sourceGradientColors) &&
       other.textSizeSp == textSizeSp;
 
   @override
-  int get hashCode => Object.hash(timeMs, text, type, special, color, textSizeSp);
+  int get hashCode => Object.hash(
+    timeMs,
+    text,
+    type,
+    special,
+    color,
+    textSizeSp,
+    pool,
+    rowId,
+    sourceGradientColors == null ? null : Object.hashAll(sourceGradientColors!),
+  );
 
   @override
   String toString() =>
@@ -478,7 +508,7 @@ DanmakuParseResult _parseText(String content) {
   final items = <DanmakuItem>[];
   var skipped = 0;
   for (final rawLine in content.split('\n')) {
-    final line = rawLine.trim();
+    final line = rawLine.trimLeft();
     if (line.isEmpty) continue;
     final item = parseDanmakuTextLine(line);
     if (item == null) {
@@ -523,7 +553,7 @@ DanmakuParseResult _parseXml(String content) {
 
 /// XML 的 `p` 属性与 TXT 的参数头共用同一套解析和校验。
 ///
-/// Bili 的 `p` 字段顺序：`时间,模式,字号,颜色,时间戳,池,用户,行号`。
+/// Bili 的 `p` 字段顺序：`时间,模式,字号,颜色,时间戳,池,用户,行号,源渐变`。
 /// 只有前 4 个是必需的（与 media3 一致）。
 DanmakuItem? _parseEntry(String param, String text) {
   if (param.isEmpty || text.isEmpty) return null;
@@ -545,11 +575,47 @@ DanmakuItem? _parseEntry(String param, String text) {
       special: payload?.effect,
       type: type,
       color: color,
+      pool: parts.length > 5 ? _sourceInt(parts[5]) : 0,
+      rowId: parts.length > 7 ? _sourceInt(parts[7]) : 0,
+      sourceGradientColors: parts.length > 8 ? _sourceGradient(parts[8]) : null,
       textSizeSp: DanmakuItem.textSizeForBiliSize(size),
     );
   } on FormatException {
     return null;
   }
+}
+
+int _sourceInt(Object? value) => switch (value) {
+  int v => v,
+  String v => int.tryParse(v.trim()) ?? 0,
+  _ => 0,
+};
+
+bool _sameGradient(List<int>? a, List<int>? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+final _gradientHex = RegExp(r'^#?([0-9a-fA-F]{6})$');
+
+/// XML/TXT 用冒号分隔的六位色，JSON 往返使用 ARGB 整数数组。
+List<int>? _sourceGradient(Object? value) {
+  final parts = value is String ? value.split(':') : value;
+  if (parts is! List || parts.length < 2) return null;
+  final colors = <int>[];
+  for (final part in parts) {
+    if (part is int && part >= -0x80000000 && part <= 0xffffffff) {
+      colors.add(part);
+    } else if (part is String) {
+      final hex = _gradientHex.firstMatch(part.trim())?.group(1);
+      if (hex != null) colors.add(0xff000000 | int.parse(hex, radix: 16));
+    }
+  }
+  return colors.length < 2 ? null : List.unmodifiable(colors);
 }
 
 /// 解析颜色：支持十进制（Android 形态）与 `0x`/`#` 十六进制写法。
@@ -576,15 +642,22 @@ int _parseColor(String value) {
   return DanmakuItem.defaultColor;
 }
 
+// 保留含细空格的源文边界，避免 trim 把后面还有空白的计数误判为末尾标记。
+String _sourceText(String raw) {
+  final trimmed = raw.trim();
+  return trimmed.isNotEmpty && raw.contains('\u200a') ? raw : trimmed;
+}
+
 /// 解码弹幕文本里的 XML 实体（对齐 Android `DanmakuData.getText`）。
-String _decodeEntities(String text) => text
-    .replaceAll('&amp;', '&')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&lt;', '<')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&#39;', "'")
-    .trim();
+String _decodeEntities(String text) => _sourceText(
+  text
+      .replaceAll('&amp;', '&')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&#39;', "'"),
+);
 
 // ------------------------------------------------------------------ 轨道布局
 

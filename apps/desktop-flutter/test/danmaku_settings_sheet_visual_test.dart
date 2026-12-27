@@ -168,6 +168,35 @@ void main() {
     await _writeCapture(tester, capture, 'danmaku-sheet-sources.png');
   });
 
+  testWidgets('特效弹幕：炫动幻彩预览和随机范围写入 PNG 证据', (tester) async {
+    tester.view.physicalSize = const Size(1024, 820);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final capture = GlobalKey();
+    await _pumpHost(tester, capture: capture, sourceView: _evidenceSourceView);
+
+    Finder control(String field) =>
+        find.byKey(ValueKey('player-danmaku-$field'));
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pump();
+      await tester.tap(target);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await tap(control('richStyleEnabled'));
+    await tap(find.text('炫动幻彩'));
+    await tap(control('prismRandom'));
+    await tester.ensureVisible(control('richStyleEnabled'));
+    await tester.pump();
+    expect(control('richPreview').hitTestable(), findsOneWidget);
+    await _writeCapture(tester, capture, 'danmaku-rich-after.png');
+    await tap(control('prismEffectRange'));
+    await tap(find.text('星河追光'));
+    await _writeCapture(tester, capture, 'danmaku-rich-range.png');
+  });
+
   testWidgets('弹幕源空状态写入 PNG 证据', (tester) async {
     tester.view.physicalSize = const Size(1024, 820);
     tester.view.devicePixelRatio = 1;
