@@ -10,7 +10,7 @@ part of 'player_page.dart';
 extension _PlayerPageMenuSections on _PlayerPageState {
   /// 右键菜单的分组内容（`design/04` §4.1）。
   ///
-  /// ## 为什么是 11 组、且大多数组能往下钻
+  /// ## 为什么是 12 组、且大多数组能往下钻
   ///
   /// 上一版是 7 个**扁平**组、约 40 项：子菜单基本为空，本该分层的选项
   /// （字幕字号/描边/位置/底色、各画面比例、7 个屏显开关、定时关闭）全被摊在
@@ -691,7 +691,35 @@ extension _PlayerPageMenuSections on _PlayerPageState {
         ],
       ),
 
-      // ------------------------------------------------------ 10. 信息
+      // ------------------------------------------------------ 10. AI 陪看
+      PlayerMenuSection(
+        title: 'AI 陪看',
+        items: [
+          PlayerMenuItem(
+            id: 'companion_watch',
+            label: '影伴陪看',
+            icon: Icons.forum_outlined,
+            onSelect: act(_openCompanion),
+          ),
+          PlayerMenuItem(
+            id: 'companion_settings',
+            label: '影伴设置',
+            icon: Icons.settings_outlined,
+            onSelect: act(() {
+              unawaited(openCompanionSettingsPage(context, widget.state));
+            }),
+          ),
+          PlayerMenuItem(
+            id: 'playback_sharing',
+            label: '本机只读 MCP',
+            icon: Icons.share_outlined,
+            selected: _playbackSharing.isRunning,
+            onSelect: act(_showPlaybackSharing),
+          ),
+        ],
+      ),
+
+      // ------------------------------------------------------ 11. 信息
       PlayerMenuSection(
         title: '信息',
         items: [
@@ -717,7 +745,7 @@ extension _PlayerPageMenuSections on _PlayerPageState {
         ],
       ),
 
-      // ------------------------------------------------------ 11. 设置
+      // ------------------------------------------------------ 12. 设置
       //
       // 这一组是**下钻设置树**，不再只是三个跳转入口：硬解 / 缓存 / 自动连播
       // 这类开关本身就在这里改，用户不必离开画面（上一版三项全是
