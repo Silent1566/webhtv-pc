@@ -652,7 +652,9 @@ class _PlayerPageState extends State<PlayerPage>
     final source = _request.tmdb;
     if (source == null || !source.hasSeason || !source.hasEpisodeNumber ||
         !p.isTv || p.tmdbId != source.tmdbId || p.season != source.seasonNumber ||
-        p.episode != source.episodeNumber) return null;
+        p.episode != source.episodeNumber) {
+      return null;
+    }
     final key = TmdbIdentity.of(source.mediaType, source.tmdbId);
     if (key == null || !key.isTv) return null;
     final episodes = widget.state.tmdbService.cachedSeasonEpisodes(key, source.seasonNumber);

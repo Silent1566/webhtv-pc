@@ -540,7 +540,7 @@ Future<void> _mainFirstTiming() async {
       server.emit('chat.done', {
         'turn_id': server.received.last['id'], 'full_text': 'private reply',
         'film_timing': {
-          'main_ms': 48, if (value != null) 'main_first_ms': value,
+          'main_ms': 48, 'main_first_ms': ?value,
           'first_ms': 5002, 'total_ms': 5262, 'extra': 'private data',
         },
       });

@@ -1,8 +1,8 @@
 // Standalone contract checks: no Flutter, playback, configuration or I/O fixtures.
 import 'dart:io';
 
-import '../lib/services/companion/film_router.dart';
-import '../lib/services/companion/film_weights.dart';
+import 'package:webhtv_pc/services/companion/film_router.dart';
+import 'package:webhtv_pc/services/companion/film_weights.dart';
 
 void main() {
   var checks = 0;

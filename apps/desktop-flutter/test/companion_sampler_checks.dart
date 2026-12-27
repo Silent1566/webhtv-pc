@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:webhtv_pc/services/companion/subtitle_sampler.dart';
 
 void check(bool condition, String message) {
@@ -39,5 +41,5 @@ void main() {
   check(!sampler.accept(320, Uint8List(320 * 289), 12000), 'oversized strip should be ignored');
   check(!sampler.accept(0, Uint8List(5), 14000), 'zero width should be ignored');
   check(!sampler.accept(320, Uint8List(320 * 64 + 1), 16000), 'partial row should be ignored');
-  print('companion sampler checks passed');
+  stdout.writeln('companion sampler checks passed');
 }

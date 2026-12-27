@@ -291,10 +291,10 @@ final class CompanionSession {
      final details = route.intent == 'metadata' ? _filmDetails(before) : null;
      _send('chat.send', {
        'text': query, 'target_persona_id': _persona, 'request_tts': false,
-       'intent': route.intent, if (anchor != null) 'reply_to': anchor,
+        'intent': route.intent, 'reply_to': ?anchor,
        if (route.parallelFallback) 'parallel_fallback': true,
        'film_details': ?details,
-       if (_overview(before, route.intent) case final overview?) 'episode_overview': overview,
+        'episode_overview': ?_overview(before, route.intent),
      }, id:id);
      if (!route.followUp) _subject = query;
      _quote = null;
@@ -465,7 +465,9 @@ final class CompanionSession {
        if (ms is int && (ms > current.positionMs || current.positionMs - ms > 12000)) return;
        final messageId = body['message_id'] ?? event['id'];
        if (messageId is! String || messageId.isEmpty || messageId.length > 128 ||
-           messages.any((m) => m.id == messageId)) return;
+           messages.any((m) => m.id == messageId)) {
+         return;
+       }
        reaction = body['text'] as String;
        _remember(messageId, reaction, live:true);
        _mood(body['emotion']);

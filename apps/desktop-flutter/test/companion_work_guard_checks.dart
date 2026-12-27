@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import '../lib/services/companion/playback.dart';
-import '../lib/services/companion/work_guard.dart';
+import 'package:webhtv_pc/services/companion/playback.dart';
+import 'package:webhtv_pc/services/companion/work_guard.dart';
 
 CompanionPlayback work(
   String title, {

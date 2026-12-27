@@ -1,8 +1,8 @@
 // Offline, deterministic fit and evaluation. No input/output files or Flutter.
 import 'dart:io';
 
-import '../lib/services/companion/film_router.dart';
-import '../lib/services/companion/film_weights.dart';
+import 'package:webhtv_pc/services/companion/film_router.dart';
+import 'package:webhtv_pc/services/companion/film_weights.dart';
 
 typedef _Route = ({bool needsFrame, bool followUp, String intent});
 

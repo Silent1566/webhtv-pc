@@ -1,5 +1,7 @@
-import '../lib/core/audio_ai/srt_cues.dart';
-import '../lib/services/companion/playback.dart';
+import 'dart:io';
+
+import 'package:webhtv_pc/core/audio_ai/srt_cues.dart';
+import 'package:webhtv_pc/services/companion/playback.dart';
 
 void check(bool condition, String reason) {
   if (!condition) throw StateError(reason);
@@ -193,5 +195,5 @@ void main() {
     'a backward seek must recompute the window without future text',
   );
 
-  print('companion_window_checks: all checks passed');
+  stdout.writeln('companion_window_checks: all checks passed');
 }

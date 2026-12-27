@@ -1,7 +1,9 @@
 // Frozen synthetic holdout. Keep case IDs (one-based list positions) stable.
 // Do not use these prompts or labels to fit the classifier or tune routing.
 // Evaluation mismatches are reported, not asserted; malformed fixtures fail.
-import '../lib/services/companion/film_router.dart';
+import 'dart:io';
+
+import 'package:webhtv_pc/services/companion/film_router.dart';
 
 typedef _Sample = ({String text, String category, bool frame, bool ocr});
 
@@ -325,4 +327,4 @@ List<String> check() {
   ];
 }
 
-void main() => check().forEach(print);
+void main() => check().forEach(stdout.writeln);
