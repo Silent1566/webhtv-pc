@@ -16,7 +16,7 @@ import 'support/player_page_harness.dart';
 /// 从真实的 `PlayerPage` 右键菜单里读出内容结构。
 ///
 /// **为什么不用「找到几个 widget」这种断言**：本轮的交付物是**一棵菜单树**
-/// （11 组 / 多层 / 每层的选中态），「找到 11 个 Text」既证明不了分组标题
+/// （12 组 / 多层 / 每层的选中态），「找到 12 个 Text」既证明不了分组标题
 /// 是哪些，也证明不了某组下面真的有子项。这里读的是引擎按
 /// `PlayerMenuItem` 渲染出来的每一行（行 = `InkWell`），逐行比对文字、
 /// 对勾与可点状态。
@@ -110,7 +110,7 @@ void main() {
   // 本文件锁定的是**内容结构**（哪一组、有哪些层、当前值），不是引擎的
   // 渲染细节——后者在 `test/phase8_context_menu_test.dart` 里。
   group('右键菜单内容结构', () {
-    testWidgets('主列恰好 11 个分组行（不再是 43 个平铺的项）', (tester) async {
+    testWidgets('主列恰好 12 个分组行（不再是 43 个平铺的项）', (tester) async {
       await _openMenu(tester);
 
       const titles = [
@@ -124,6 +124,7 @@ void main() {
         '轨道',
         '显示',
         '跳过片段',
+        'AI 陪看',
         '信息',
         '设置',
       ];
@@ -131,14 +132,14 @@ void main() {
       final sectionRows = _rowsAt(tester, 0);
       expect(
         sectionRows.length,
-        11,
-        reason: '主列必须恰好 11 行（用户报的就是「43 行平铺、速度的档位没进子菜单」）',
+        12,
+        reason: '主列必须恰好 12 行（用户报的就是「43 行平铺、速度的档位没进子菜单」）',
       );
       final rendered = [for (final row in sectionRows) _labelOf(tester, row)];
       expect(
         rendered,
         titles,
-        reason: '顶层分组必须是这 11 个、且顺序固定（${rendered.join("/")}）',
+        reason: '顶层分组必须是这 12 个、且顺序固定（${rendered.join("/")}）',
       );
       // 每一行都必须是**可飞出的父项**：带 `▸`，且 key 是分组命名空间。
       for (var i = 0; i < sectionRows.length; i++) {
@@ -155,7 +156,7 @@ void main() {
           reason: '分组「${titles[i]}」没有 `▸`，用户看不出它能飞出',
         );
       }
-      // 主列的项 key 恰 11 个 `section:*`，一个别的都没有。
+      // 主列的项 key 恰 12 个 `section:*`，一个别的都没有。
       expect(
         find.descendant(
           of: find.byType(PlayerContextMenu),
@@ -167,7 +168,7 @@ void main() {
                 ),
           ),
         ),
-        findsNWidgets(11),
+        findsNWidgets(12),
       );
     });
 
@@ -182,13 +183,13 @@ void main() {
         lessThan(viewport.height - 16),
         reason: '主列放不下就得滚动，用户又会看不见下面的分组（main=$main）',
       );
-      expect(main.height, 11 * 36);
+      expect(main.height, 12 * 36);
     });
 
     testWidgets('分组行本身没有 selected 勾（勾只属于组内的叶子）', (tester) async {
       await _openMenu(tester);
       final rows = _rowsAt(tester, 0);
-      expect(rows.length, 11);
+      expect(rows.length, 12);
       final checked = [
         for (final row in rows)
           if (_isChecked(tester, row)) _labelOf(tester, row),
@@ -255,7 +256,7 @@ void main() {
       await mouse.moveTo(Offset.zero);
     });
 
-    testWidgets('逐个展开每个分组：第 2 列的行数与内容表一致（共 55 项）', (tester) async {
+    testWidgets('逐个展开每个分组：第 2 列的行数与内容表一致（共 58 项）', (tester) async {
       await _openMenu(tester);
 
       // 计数口径是「该组飞出列的行数」：基线 44，加屏显样式 1 项、HDR 两项，
@@ -265,7 +266,7 @@ void main() {
       // P2 的增减（相对 51）：弹幕三项从「轨道」挪进新的「弹幕」组 → 轨道
       // -3、弹幕 +3；「设置 → 弹幕库」子菜单删除 → 设置 -1。净 -1，即 50。
       // 新增「显示片段高亮」开关后共 51，再加「播放核心」和「刷新播放」共 53，
-      // 弹幕升级新增「弹幕内容…」「本地弹幕文件…」后共 55。
+      // 弹幕升级新增「弹幕内容…」「本地弹幕文件…」后共 55；AI 陪看增加 3 项，共 58。
       const expected = <String, int>{
         '播放': 13,
         '速度': 6,
@@ -279,6 +280,7 @@ void main() {
         // 「显示」组多了「屏显样式」（字号 / 不透明度 / 恢复默认，P1-4）。
         '显示': 3,
         '跳过片段': 8,
+        'AI 陪看': 3,
         '信息': 3,
         // 设置组已从「3 个跳转入口」改造成下钻树：播放参数 / 字幕源 /
         // 控制栏按钮 / 完整设置页。弹幕库已被「弹幕 → 弹幕设置…」整页吸收。
@@ -289,13 +291,13 @@ void main() {
       }
       expect(
         expected.values.reduce((a, b) => a + b),
-        55,
+        58,
         reason:
-            '十一个分组的项数之和必须是 55：P2 前是 51（基线 44 + 屏显样式 1 + '
+            '十二个分组的项数之和必须是 58：P2 前是 51（基线 44 + 屏显样式 1 + '
             'HDR 2 + 关键帧与缩略图 3 + 拖动暂停 1），'
             'P2 把弹幕三项从「轨道」挪进「弹幕」组（-3 +3），'
             '并删除「设置 → 弹幕库」子菜单（-1），新增片段高亮开关（+1），'
-            '新增播放核心和刷新播放入口（+2），弹幕升级新增弹幕内容与本地弹幕文件（+2）',
+            '新增播放核心和刷新播放入口（+2），弹幕升级新增弹幕内容与本地弹幕文件（+2），AI 陪看（+3）',
       );
       for (final entry in expected.entries) {
         await _drill(tester, entry.key);
@@ -363,6 +365,7 @@ void main() {
         '轨道',
         '显示',
         '跳过片段',
+        'AI 陪看',
         '信息',
         '设置',
       ];
@@ -641,7 +644,7 @@ void main() {
     // 第 4 层。
 
     /// 设置组飞出的 4 行（第 2 列，顺序与 `_contextMenuSections` 里
-    /// 「11. 设置」一致）。调用前必须先 [_drill] 点开「设置」组。
+    /// 「12. 设置」一致）。调用前必须先 [_drill] 点开「设置」组。
     List<InkWell> settingsRows(WidgetTester tester) {
       final rows = _rowsAt(tester, 1);
       expect(rows.length, 4, reason: '设置组必须飞出 4 行');

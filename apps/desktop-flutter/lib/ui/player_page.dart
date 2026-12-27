@@ -18,6 +18,15 @@ import 'package:media_kit/media_kit.dart' show NativePlayer, Player;
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../services/companion/playback.dart';
+import '../services/companion/session.dart';
+import '../services/companion/work_guard.dart';
+import '../services/companion/danmaku.dart';
+import '../services/companion_mcp/playback_mcp_server.dart';
+import 'playback_sharing_dialog.dart';
+import '../core/subtitle_text_track.dart';
+import 'companion_panel.dart';
+import 'companion_settings_page.dart';
 import '../core/app_error.dart';
 import '../core/media_spec.dart';
 import '../core/navigation_playback_target.dart';
@@ -66,6 +75,7 @@ import '../core/subtitle.dart';
 import '../core/subtitle_provider.dart';
 import '../core/subtitle_style.dart';
 import '../core/tmdb_playback.dart';
+import '../core/tmdb_identity.dart' show TmdbIdentity;
 import '../core/tmdb_season.dart';
 import '../core/tmdb_title.dart';
 import '../services/intro_skip/provider.dart';
@@ -443,6 +453,15 @@ class _PlayerPageState extends State<PlayerPage>
   Future<void> _aiSubtitleQueue = Future<void>.value();
   SubtitleOption? _originalAiSubtitle;
   bool _audioPanelVisible = false;
+  CompanionSession? _companionSession;
+  late final _playbackSharing = PlaybackMcpServer(
+    readSnapshot: _companionPlaybackSnapshot,
+  );
+  final _companionCues = <SrtCue>[];
+  StreamSubscription<RealtimeSubtitleCue>? _companionCueSubscription;
+  Object? _companionDocument;
+  List<SrtCue> _companionText = const [];
+  int? _companionSeekRevision;
   String _audioLanguage = 'en';
   KaraokePitchTrack? _karaokeTrack;
   List<TimedLyricLine> _karaokeLines = const [];
@@ -539,6 +558,201 @@ class _PlayerPageState extends State<PlayerPage>
     _lastEpisodeCapture = null;
     _preparedEpisodeFrame?.image.dispose();
     _preparedEpisodeFrame = null;
+  }
+
+  // Both consumers read engine time, never the seek thumb or resume placeholder.
+  Map<String, Object?>? _companionPlaybackSnapshot() =>
+      _readCompanionPlayback()?.snapshot;
+
+  bool get _companionReady =>
+      mounted &&
+      _progressReady &&
+      !_isLive &&
+      !_isCatchup &&
+      !_coreSwitching &&
+      !_navigationOpenRevoked &&
+      _loadError == null &&
+      _externalPlayerRunning == null &&
+      _controller.enginePositionSeen &&
+      _controller.enginePositionRevision != _companionSeekRevision &&
+      !_controller.enginePosition.isNegative &&
+      !_controller.isCompleted &&
+      !_controller.isLoading &&
+      !_controller.isSeeking &&
+      !_controller.isRepositioning;
+
+  CompanionPlayback? _readCompanionPlayback() {
+    if (!_companionReady) return null;
+    final doc = _controller.selectedSubtitleDocument ??
+        _controller.secondarySubtitleDocument;
+    if (!identical(doc, _companionDocument)) {
+      _companionDocument = doc;
+      _companionText = const [];
+      if (doc != null) {
+        try {
+          _companionText = SubtitleTextTrack.parse(doc.text, doc.format).document.cues;
+        } on FormatException {
+          // An unsupported or malformed track is not a playback error.
+        }
+      }
+    }
+    final identity = _request.tmdb;
+    final number = sourceEpisodeNumber(_request.episodeName);
+    final tv = identity?.isTv ?? (_episodes.length > 1 || number > 0);
+    final useRealtime = _companionText.isEmpty &&
+        _audioAi?.realtime.state == RealtimeSubtitleState.listening;
+    final position = _controller.enginePosition.inMilliseconds;
+    final comments = _companionSession?.shareDanmaku == true && _liveSession == null
+        ? _companionDanmaku?.window(
+            generation: _mediaGeneration,
+            selection: _danmakuSelectionGeneration,
+            items: _danmakuItems,
+            positionMs: position,
+            offsetMs: _danmakuOffsetNotifier.value,
+          )
+        : null;
+    return CompanionPlayback(
+      title: _request.vodName.trim().isEmpty ? _request.title : _request.vodName,
+      episodeLabel: _request.episodeName,
+      episodeIndex: _request.episodeIndex,
+      isTv: tv,
+      tmdbId: identity?.hasIdentity == true ? identity!.tmdbId : null,
+      year: int.tryParse(_request.vodYear ?? ''),
+      season: identity?.hasSeason == true ? identity!.seasonNumber : null,
+      episode: identity?.hasEpisodeNumber == true
+          ? identity!.episodeNumber
+          : tv && number > 0 ? number : null,
+      positionMs: position,
+      viewerComments: comments ?? const [],
+      durationMs: _controller.duration.isNegative ? 0 : _controller.duration.inMilliseconds,
+      isPlaying: _controller.isPlaying && !_controller.isBuffering,
+      cues: useRealtime ? _companionCues : _companionText,
+      delayMs: useRealtime ? 0 : _subtitleDelayMs,
+      realtime: useRealtime,
+    );
+  }
+
+  Map<String, Object?>? _cachedCompanionDetail(CompanionPlayback playback) {
+    final source = _request.tmdb;
+    final key = TmdbIdentity.of(source?.mediaType, source?.tmdbId);
+    if (key == null || key.tmdbId != playback.tmdbId ||
+        key.isTv != playback.isTv) {
+      return null;
+    }
+    // The normal cache reader initializes a missing directory; a companion
+    // lookup is read-only and must not create a cache just to miss it.
+    if (!Directory(p.join(widget.state.paths.cacheDir, 'tmdb')).existsSync()) {
+      return null;
+    }
+    return widget.state.tmdbService.cachedDetail(key);
+  }
+
+  // Only the verified, cached season and episode. Do not resolve ambiguous entries or fetch.
+  String? _cachedCompanionOverview(CompanionPlayback p) {
+    final source = _request.tmdb;
+    if (source == null || !source.hasSeason || !source.hasEpisodeNumber ||
+        !p.isTv || p.tmdbId != source.tmdbId || p.season != source.seasonNumber ||
+        p.episode != source.episodeNumber) {
+      return null;
+    }
+    final key = TmdbIdentity.of(source.mediaType, source.tmdbId);
+    if (key == null || !key.isTv) return null;
+    final episodes = widget.state.tmdbService.cachedSeasonEpisodes(key, source.seasonNumber);
+    for (final ep in episodes) {
+      if (ep.seasonNumber == p.season && ep.number == p.episode) return ep.overview;
+    }
+    return null;
+  }
+
+  Future<({int width, Uint8List gray})?> _companionStrip(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 960, allowUpscaling: false);
+    try {
+      final image = (await codec.getNextFrame()).image;
+      try {
+        final w = image.width;
+        final h = (image.height * 3 ~/ 10).clamp(0, 288);
+        if (w < 320 || h < 24 || image.height > 1920) return null;
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null) return null;
+        final gray = Uint8List(w * h);
+        for (var i = 0, j = (image.height - h) * w * 4; i < gray.length; i++, j += 4) {
+          gray[i] = (299 * data.getUint8(j) + 587 * data.getUint8(j + 1) +
+              114 * data.getUint8(j + 2)) ~/ 1000;
+        }
+        return (width: w, gray: gray);
+      } finally { image.dispose(); }
+    } finally { codec.dispose(); }
+  }
+
+  // MPV's screenshot-raw video mode returns JPEG, without the window or OSD.
+  Future<CompanionFrame?> _captureCompanionFrame() async {
+    if (!_companionReady || _playerCore != PlayerCore.mpv ||
+        _controller.isBuffering || _episodeFrameCapturePending) {
+      return null;
+    }
+    final generation = _mediaGeneration;
+    final controller = _controller;
+    final seek = controller.seekCount;
+    final bytes = await controller.captureEpisodeFrame();
+    if (!_companionReady || generation != _mediaGeneration ||
+        seek != controller.seekCount || bytes == null || bytes.length < 4 ||
+        bytes.length > 2 * 1024 * 1024 || bytes[0] != 0xff || bytes[1] != 0xd8) {
+      return null;
+    }
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 8, targetHeight: 8);
+    try {
+      final image = (await codec.getNextFrame()).image;
+      try {
+        final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        if (data == null || data.lengthInBytes != 256) return null;
+        final luma = <int>[];
+        for (var i = 0; i < 256; i += 4) {
+          luma.add((299 * data.getUint8(i) + 587 * data.getUint8(i + 1) +
+              114 * data.getUint8(i + 2)) ~/ 1000);
+        }
+        final needStrip = _companionSession?.busy == false &&
+            _companionText.isEmpty && _companionCues.isEmpty;
+        final strip = needStrip ? await _companionStrip(bytes) : null;
+        if (generation != _mediaGeneration || seek != controller.seekCount) return null;
+        return CompanionFrame(jpeg: bytes, luma: luma, strip: strip);
+      } finally {
+        image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  void _openCompanion() {
+    if (!mounted || _companionSession != null) return;
+    setState(() {
+      _companionSession = CompanionSession(
+        read: _readCompanionPlayback,
+        diagnostic: (message) => widget.state.log.info(message, scope: 'companion'),
+        workGuard: WorkGuard(Directory(widget.state.paths.configDir)),
+        cachedFilmDetail: _cachedCompanionDetail,
+        episodeOverview: _cachedCompanionOverview,
+        capture: _playerCore == PlayerCore.mpv ? _captureCompanionFrame : null,
+        pause: () => _controller.pause(),
+        rewind: (ms) {
+          final target = _controller.enginePosition - Duration(milliseconds: ms);
+          return _seekFromUser(target.isNegative ? Duration.zero : target);
+        },
+      );
+    });
+  }
+
+  void _endCompanion({bool completed = false}) {
+    final session = _companionSession;
+    if (session == null) return;
+    _companionSession = null;
+    session.onUpdate = null;
+    unawaited(session.stop(completed: completed));
+  }
+
+  void _closeCompanion() {
+    setState(() => _endCompanion());
+    _playerFocus.requestFocus();
   }
 
   void _maybePrepareEpisodeSwitchFrame() {
@@ -837,12 +1051,16 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 当前集已加载的弹幕（按时间排序）。
   List<DanmakuItem> _danmakuItems = const [];
+  CompanionDanmaku? _companionDanmaku;
 
   ({int revision, Duration target})? _danmakuSeek;
 
   void _onDanmakuSeek(Duration position) {
     // 快捷键、关键帧和菜单跳转也经过此回调。
     _dismissSkipUndo();
+    _companionCues.clear();
+    _companionSeekRevision = _controller.enginePositionRevision;
+    _companionSession?.seek();
     _markHlsSeek(
       position,
       _isSkipSeekJustNow() ? HlsAdSeekKind.automaticSkip : HlsAdSeekKind.manual,
@@ -1440,6 +1658,7 @@ class _PlayerPageState extends State<PlayerPage>
         !_navigationOpenCurrent &&
         !_navigationInitialFailurePending) {
       _navigationOpenRevoked = true;
+      _endCompanion();
       _navigationPlayingDeadline?.cancel();
       _mediaGeneration++;
       _subtitleTools.clear();
@@ -2108,6 +2327,9 @@ class _PlayerPageState extends State<PlayerPage>
         scope: 'player',
       );
       return;
+    }
+    if (_companionSession != null) {
+      setState(() => _endCompanion(completed: true));
     }
     if (_sleepTimer.shouldStopOnEpisodeEnd()) {
       _sleepStoppedAtCompletion = true;
@@ -3662,6 +3884,7 @@ class _PlayerPageState extends State<PlayerPage>
     if (memory != null) {
       await _loadDanmakuSource(
         origin: 'auto:memory',
+        match: (title: memory.title, episode: memory.episode, number: null),
         selectionGeneration: selectionGeneration,
         DanmakuSource(
           url: memory.url,
@@ -3720,6 +3943,7 @@ class _PlayerPageState extends State<PlayerPage>
           ),
           quiet: true,
           origin: 'auto:candidate',
+          match: (title: entry.title, episode: entry.episode, number: entry.episodeNumber),
           selectionGeneration: selectionGeneration,
         );
       },
@@ -3769,6 +3993,7 @@ class _PlayerPageState extends State<PlayerPage>
         source: selected.providerId,
       ),
       origin: 'search:selected',
+      match: (title: selected.title, episode: selected.episode, number: selected.episodeNumber),
       selectionGeneration: selectionGeneration,
     );
     await widget.state.learnBusinessTitle(
@@ -3945,9 +4170,11 @@ class _PlayerPageState extends State<PlayerPage>
     DanmakuSource source, {
     bool quiet = false,
     String origin = 'unknown',
+    ({String title, String episode, int? number})? match,
     int? selectionGeneration,
   }) async {
     final generation = _mediaGeneration;
+    final startedSelection = _danmakuSelectionGeneration;
     bool isCurrent() =>
         mounted &&
         generation == _mediaGeneration &&
@@ -3961,6 +4188,29 @@ class _PlayerPageState extends State<PlayerPage>
       );
       if (!isCurrent()) return false;
       _danmakuItems = document.items;
+      final currentSelection = selectionGeneration ?? startedSelection;
+      final isEpisodeSource = _request.danmaku.any((item) => item.url == source.url && !item.isLive);
+      final identity = _request.tmdb;
+      final number = sourceEpisodeNumber(_request.episodeName);
+      _companionDanmaku = source.isLive || (!isEpisodeSource && match == null)
+          ? null
+          : CompanionDanmaku.bind(
+              generation: generation,
+              selection: currentSelection,
+              items: document.items,
+              title: _request.vodName.trim().isEmpty ? _request.title : _request.vodName,
+              year: _danmakuQueryYear,
+              season: identity?.hasSeason == true ? identity!.seasonNumber : null,
+              episode: identity?.hasEpisodeNumber == true
+                  ? identity!.episodeNumber
+                  : number > 0 ? number : null,
+              isTv: identity?.isTv ?? (_episodes.length > 1 || number > 0),
+              episodeLabel: _request.episodeName,
+              fromEpisodeSource: isEpisodeSource && match == null,
+              matchTitle: match?.title ?? '',
+              matchEpisode: match?.episode ?? '',
+              matchNumber: match?.number,
+            );
       // 只有真的载入到非空弹幕才算「当前在用」：空源等于没弹幕，标它只会误导。
       // 直播弹幕走 [_connectLiveDanmaku]，不是这里加载的一条点播弹幕。
       _danmakuSourceUrl = !source.isLive && document.items.isNotEmpty
@@ -3977,6 +4227,7 @@ class _PlayerPageState extends State<PlayerPage>
     } catch (error) {
       if (!isCurrent()) return false;
       _danmakuItems = const [];
+      _companionDanmaku = null;
       _danmakuSourceUrl = null;
       _danmakuError = describeDanmakuFailure(error);
       final detail = error is AppError ? error.detail : null;
@@ -4666,6 +4917,12 @@ class _PlayerPageState extends State<PlayerPage>
     bool keepEpisodeSwitchFrame = false,
   }) {
     _dismissSkipUndo();
+    _endCompanion();
+    _companionSeekRevision = null;
+    _companionCues.clear();
+    _companionDocument = null;
+    _companionText = const [];
+    _companionDanmaku = null;
     _clearHlsRecovery();
     final interruptedRefresh =
         _refreshOwner != null &&
@@ -4883,6 +5140,9 @@ class _PlayerPageState extends State<PlayerPage>
   @override
   void dispose() {
     _skipUndoTimer?.cancel();
+    unawaited(_playbackSharing.stop());
+    _endCompanion();
+    unawaited(_companionCueSubscription?.cancel());
     _contextMenuPopup?.close();
     _invalidatePreparedEpisodeFrame();
     _clearEpisodeSwitchFrame();
@@ -5005,6 +5265,8 @@ class _PlayerPageState extends State<PlayerPage>
   /// 「全屏的列表页」；而且 pop 之后页面没了，没有任何 UI 能提示失败。
   Future<void> _onPopInvokedWithResult(bool didPop, Object? result) async {
     if (didPop) {
+      unawaited(_playbackSharing.stop());
+      _endCompanion();
       widget.liveSession?.cancelPendingTimeshift();
       _subtitleTools.clear();
       // pop 动画期间页面仍 mounted；未完成的刷新不能趁退场重新打开媒体。
@@ -5610,7 +5872,8 @@ class _PlayerPageState extends State<PlayerPage>
       }
       // 外调成功后暂停内置：否则两个播放器同时出声。
       unawaited(_controller.pause());
-      setState(() => _externalPlayerRunning = executable);
+    _endCompanion();
+    setState(() => _externalPlayerRunning = executable);
       _showPlayerMessage('已用外部播放器打开', kind: ToastKind.success);
     } finally {
       if (mounted) setState(() => _launchingExternalPlayer = false);
@@ -6317,7 +6580,10 @@ class _PlayerPageState extends State<PlayerPage>
       canPop: !_fullscreen || !_enteredFullscreen,
       onPopInvokedWithResult: _onPopInvokedWithResult,
       child: CallbackShortcuts(
-        bindings: shortcuts,
+        // Keep text editing and IME keys available while the panel is open.
+        bindings: _companionSession == null
+            ? shortcuts
+            : {const SingleActivator(LogicalKeyboardKey.escape): _closeCompanion},
         child: Focus(
           focusNode: _playerFocus,
           autofocus: true,
@@ -6745,6 +7011,14 @@ class _PlayerPageState extends State<PlayerPage>
                       ),
                     ),
                   ],
+                  if (_companionSession case final session?)
+                    Positioned.fill(
+                      child: CompanionPanel(
+                        key: ObjectKey(session),
+                        session: session,
+                        onClose: _closeCompanion,
+                      ),
+                    ),
                   // 第 4 层：右键菜单（`design/04` §3）。
                   if (_contextMenuAnchor != null) ...[
                     // 全屏透明遮罩：点击菜单外关闭。
@@ -6835,6 +7109,8 @@ class _PlayerPageState extends State<PlayerPage>
 
   Future<void> _configureAudioAi(String? modelId, String language) async {
     final old = _audioAi;
+    await _companionCueSubscription?.cancel();
+    _companionCues.clear();
     await _audioStateSubscription?.cancel();
     if (old != null) {
       await old.dispose();
@@ -6849,6 +7125,24 @@ class _PlayerPageState extends State<PlayerPage>
       modelId: modelId,
     );
     _audioAi = session;
+    _companionCueSubscription = session.realtime.cues.listen((cue) {
+      if (!mounted || !identical(_audioAi, session) ||
+          cue.sessionId != session.clock.sessionId ||
+          cue.generation != session.clock.generation) {
+        return;
+      }
+      final start = cue.start.inMilliseconds;
+      final end = cue.end.inMilliseconds;
+      _companionCues.removeWhere((old) =>
+          old.startMs == start && old.endMs == end);
+      _companionCues.add(SrtCue(
+        index: 0,
+        startMs: start,
+        endMs: end,
+        text: cue.translatedText.isEmpty ? cue.text : cue.translatedText,
+      ));
+      if (_companionCues.length > 64) _companionCues.removeAt(0);
+    });
     await session.karaoke.bindMedia(_karaokeMedia);
     session.update(
       position: _controller.position,
@@ -6856,6 +7150,7 @@ class _PlayerPageState extends State<PlayerPage>
       rate: _controller.rate,
     );
     _audioStateSubscription = session.realtime.states.listen((state) {
+      if (state != RealtimeSubtitleState.listening) _companionCues.clear();
       final generation = _mediaGeneration;
       _aiSubtitleQueue = _aiSubtitleQueue.then((_) async {
         if (!mounted ||
@@ -7113,14 +7408,40 @@ class _PlayerPageState extends State<PlayerPage>
     );
   }
 
+  void _showPlaybackSharing() {
+    if (!mounted) return;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PlaybackSharingDialog(server: _playbackSharing),
+    ));
+  }
+
   Future<void> _showAiBusinessMenu() => showDialog<void>(
     context: context,
     builder: (context) => GlassAlertDialog(
       blurBackdrop: false,
-      title: const Text('当前播放AI业务'),
+      title: const Text('AI 陪看与推荐'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          ListTile(
+            title: const Text('影伴陪看'),
+            leading: const Icon(Icons.forum_outlined),
+            onTap: () {
+              Navigator.pop(context);
+              _openCompanion();
+            },
+          ),
+          ListTile(
+            title: const Text('本机只读 MCP'),
+            leading: const Icon(Icons.share_outlined),
+            trailing: _playbackSharing.isRunning ? const Text('共享中') : null,
+            onTap: () {
+              Navigator.pop(context);
+              _showPlaybackSharing();
+            },
+          ),
           ListTile(
             title: const Text('当前影片推荐'),
             leading: const Icon(Icons.movie_outlined),
@@ -7280,7 +7601,7 @@ class _PlayerPageState extends State<PlayerPage>
         ),
         IconButton(
           key: const ValueKey('player-ai-business'),
-          tooltip: 'AI推荐 / 广告规则',
+          tooltip: 'AI 陪看 / 推荐 / 广告规则',
           icon: const Icon(Icons.auto_awesome_outlined),
           onPressed: () => _showAiBusinessMenu(),
         ),
@@ -8996,6 +9317,10 @@ double? debugLastGestureSpeed(State<PlayerPage> state) =>
 @visibleForTesting
 void debugRevealPlayerControls(State<PlayerPage> state) =>
     (state as _PlayerPageState)._touchControls();
+
+@visibleForTesting
+Map<String, Object?>? debugCompanionPlaybackSnapshot(State<PlayerPage> state) =>
+    (state as _PlayerPageState)._companionPlaybackSnapshot();
 
 /// 仅供测试：冻结屏显时钟（`design/05` §8.1）。
 ///

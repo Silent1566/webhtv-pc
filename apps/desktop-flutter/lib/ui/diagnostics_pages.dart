@@ -22,6 +22,7 @@ import 'app.dart';
 import 'app_update_page.dart';
 import 'backup_page.dart';
 import 'common.dart';
+import 'companion_settings_page.dart';
 import 'config_pages.dart';
 import 'webdav_sync_section.dart';
 import 'danmaku_settings_page.dart';
@@ -228,6 +229,14 @@ class _SettingsCategoriesBodyState extends State<SettingsCategoriesBody> {
           title: '推荐反馈',
           subtitle: '管理「已看」和「不感兴趣」记录',
           onTap: () => _push(context, RecommendationFeedbackPage(state: state)),
+        ),
+        const Divider(height: 1),
+        SettingsNavRow(
+          key: const ValueKey('settings-companion-open'),
+          icon: Icons.forum_outlined,
+          title: '影伴陪看',
+          subtitle: '连接本机影伴，设置访问令牌和默认角色',
+          onTap: () => openCompanionSettingsPage(context, state),
         ),
         const Divider(height: 1),
         const SizedBox(height: AppSpace.lg),
