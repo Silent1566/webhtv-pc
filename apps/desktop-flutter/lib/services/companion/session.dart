@@ -166,7 +166,7 @@ final class CompanionSession {
    if (start == null) return;
    final log = StringBuffer('$outcome seq=$_turnSequence total_ms=${_turnElapsed(start)}');
    if (timing is Map) {
-     for (final key in const ['lookup_ms', 'main_ms', 'first_ms', 'total_ms']) {
+     for (final key in const ['lookup_ms', 'main_ms', 'main_first_ms', 'first_ms', 'total_ms']) {
        final value = timing[key];
        if (value is int && value >= -1) log.write(' film_$key=$value');
      }

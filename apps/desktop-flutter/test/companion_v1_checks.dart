@@ -262,6 +262,7 @@ final scenarios=<String, Future<void> Function()>{
   'share matched comments only for this room and playback instant': _watchHints,
   'one snapshot even if playback advances during capture': _advancingCapture,
   'time first text and completion even during transient playback loss': _terminalWithoutPlayback,
+  'separate model and partial timings without logging untrusted values': _mainFirstTiming,
   'only a matching chat error can end the active turn': _turnErrors,
   'discard a heartbeat capture completing after chat.done': _overlappingHeartbeat,
   'heartbeat cannot erase a pending question frame': _pendingVision,
@@ -518,6 +519,45 @@ Future<void> _filmDetailsProjection() async {
       'TV aggregate roles, optional year, or rating handling');
 }
 
+Future<void> _mainFirstTiming() async {
+  final server = _LocalServer();
+  await server.start();
+  final changes = StreamController<void>.broadcast();
+  final logs = <String>[];
+  final w = CompanionSession(read: () => _sample(playing: false),
+      capture: () async => _frame(40), diagnostic: logs.add,
+      onUpdate: () => changes.add(null));
+  try {
+    await w.start(server.client, 'pi');
+    await server.untilWindows(1);
+    // A verified partial may precede the first text from the main model.
+    for (final value in const <Object?>[5250, null, '5250', -2]) {
+      server.received.clear();
+      logs.clear();
+      check(await w.ask('这部电影的导演是谁？'), 'cannot ask timing question');
+      await server.untilType('chat.send');
+      final done = changes.stream.firstWhere((_) => !w.busy);
+      server.emit('chat.done', {
+        'turn_id': server.received.last['id'], 'full_text': 'private reply',
+        'film_timing': {
+          'main_ms': 48, if (value != null) 'main_first_ms': value,
+          'first_ms': 5002, 'total_ms': 5262, 'extra': 'private data',
+        },
+      });
+      await done.timeout(const Duration(seconds: 2));
+      final line = logs.singleWhere((l) => l.startsWith('done '));
+      final field = value == 5250 ? ' film_main_first_ms=5250' : '';
+      check(line.endsWith(' film_main_ms=48$field film_first_ms=5002 film_total_ms=5262'),
+          'missing main first text timing or logged an invalid field');
+      check(!logs.join().contains('private'), 'unsafe timing log');
+    }
+  } finally {
+    await w.stop();
+    await changes.close();
+    await server.close();
+  }
+}
+
 Future<void> _terminalWithoutPlayback() async {
   final s = _LocalServer();
   await s.start();
@@ -579,13 +619,14 @@ Future<void> _terminalWithoutPlayback() async {
     sample = null;
     final done = changes.stream.firstWhere((_) => !w.busy);
     s.emit('chat.done', {'turn_id': first, 'full_text': 'ok', 'film_timing': {
-      'lookup_ms': 4, 'main_ms': -1, 'first_ms': 21, 'total_ms': 30,
+      'lookup_ms': 4, 'main_ms': -1, 'main_first_ms': -1, 'first_ms': 21, 'total_ms': 30,
       'source': 'player', 'fallback': false, 'message': 'private output',
     }});
     await done.timeout(const Duration(seconds: 2));
     check(logs.where((l) => l.startsWith('first ')).length == 1 &&
         logs.contains('done seq=1 total_ms=50 film_lookup_ms=4 film_main_ms=-1 '
-            'film_first_ms=21 film_total_ms=30 film_source=player film_fallback=false'),
+            'film_main_first_ms=-1 film_first_ms=21 film_total_ms=30 '
+            'film_source=player film_fallback=false'),
         'duplicate first text or missing safe backend timings');
     sample = playback();
     s.received.clear();
