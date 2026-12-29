@@ -23,9 +23,12 @@ class StartupTrace {
   /// 追踪文件路径；为空时只写日志。
   static String? sinkPath;
 
+  /// 只读采样，与 [mark] 共用单调时钟，不追加阶段或写盘。
+  static int nowMilliseconds() => _stopwatch.elapsedMilliseconds;
+
   /// 记录一个阶段。
   static void mark(String stage) {
-    final milliseconds = _stopwatch.elapsedMilliseconds;
+    final milliseconds = nowMilliseconds();
     _marks.add((stage, milliseconds));
     _writeLine('startup-trace $stage=${milliseconds}ms');
   }

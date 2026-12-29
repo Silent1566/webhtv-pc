@@ -1724,11 +1724,15 @@ class AppDatabase {
   /// 与 [saveConfig] 的区别同样是「按 id 直达」：刷新是让**现有这条**记录
   /// 换上最新内容，绝不能因为地址变了就另起一条，否则用户每刷新一次列表就
   /// 长一条。`updated_at` 由这里统一刷新，调用方不必自己算时间。
+  /// 传入 [sites] 时在同一事务内替换站点；空列表清空站点，省略或传 null 则保留。
+  /// [contentHash] 仅用于复用本次 [json] 的 [configRecordContentHash] 计算结果。
   void refreshConfigContent(
     int id, {
     required Map<String, Object?> json,
     required int siteCount,
     required int liveCount,
+    Iterable<Site>? sites,
+    String? contentHash,
     String? contentType,
     String? origin,
     String? sourceKey,
@@ -1758,13 +1762,14 @@ class AppDatabase {
           sourceKey,
           etag,
           lastModified,
-          configRecordContentHash(safeJson),
+          contentHash ?? configRecordContentHash(safeJson),
           now,
           encodedBackups,
           now,
           id,
         ],
       );
+      if (sites != null) _replaceConfigSites(id, sites);
       _db.execute('COMMIT;');
     } catch (error) {
       _db.execute('ROLLBACK;');
@@ -1831,6 +1836,11 @@ class AppDatabase {
 
   /// 站点状态：只保存 header 键名，不保存值（§16.3 敏感 Header 不明文入库）。
   void saveConfigSites(int configId, Iterable<Site> sites) {
+    runInTransaction(() => _replaceConfigSites(configId, sites));
+  }
+
+  // 由调用方持有事务，刷新配置时与 configs 的更新一起提交。
+  void _replaceConfigSites(int configId, Iterable<Site> sites) {
     _db.execute('DELETE FROM config_sites WHERE config_id = ?;', [configId]);
     final statement = _db.prepare(
       'INSERT OR REPLACE INTO config_sites(config_id, site_key, name, type, '

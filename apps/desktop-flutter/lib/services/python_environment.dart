@@ -8,6 +8,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../core/startup_probe.dart';
 import 'app_paths.dart';
 import 'spider_process.dart';
 import 'python_runtime_provision.dart' show venvPythonPath, managedPythonRoot;
@@ -74,6 +75,7 @@ class PythonEnvironment {
   final Future<ProcessResult> Function(String, List<String>)? launcherRunner;
   final Duration launcherTimeout;
   final DateTime Function()? clock;
+  void Function(StartupWorkerTiming)? onStartupTiming;
   PythonEnvironmentStatus? status;
   List<String> arguments = const [];
   bool busy = false;
@@ -153,6 +155,7 @@ class PythonEnvironment {
       _cancellation = message as SendPort;
       if (_closed) _cancellation!.send(null);
     });
+    final dispatchedUs = startupNowUs();
     final future =
         _operateEnvironment(
               operation,
@@ -171,7 +174,21 @@ class PythonEnvironment {
               control.sendPort,
             )
             .then(
-              (result) {
+              (work) {
+                final receivedUs = startupNowUs();
+                try {
+                  onStartupTiming?.call(
+                    StartupWorkerTiming(
+                      dispatchedUs: dispatchedUs,
+                      startedUs: work.startedUs,
+                      finishedUs: work.finishedUs,
+                      receivedUs: receivedUs,
+                    ),
+                  );
+                } catch (_) {
+                  // 观测失败不能改变探测结果或阻断关闭清理。
+                }
+                final result = work.result;
                 if (_closed) {
                   error =
                       result.error ??
@@ -397,7 +414,13 @@ Future<PythonEnvironmentStatus> _probePython(
   }
 }
 
-Future<_EnvironmentResult> _operateEnvironment(
+typedef _TimedEnvironmentResult = ({
+  _EnvironmentResult result,
+  int startedUs,
+  int finishedUs,
+});
+
+Future<_TimedEnvironmentResult> _operateEnvironment(
   String operation,
   String executable,
   String data,
@@ -415,6 +438,7 @@ Future<_EnvironmentResult> _operateEnvironment(
   int? writeStamp,
   SendPort control,
 ) => Isolate.run(() async {
+  final startedUs = startupNowUs();
   final preparation = _PythonPreparation();
   final cancellation = ReceivePort();
   final subscription = cancellation.listen((_) => preparation.cancel());
@@ -460,8 +484,9 @@ Future<_EnvironmentResult> _operateEnvironment(
     }
   }
 
+  final _EnvironmentResult result;
   try {
-    return await _performEnvironment(
+    result = await _performEnvironment(
       operation,
       executable,
       data,
@@ -481,6 +506,7 @@ Future<_EnvironmentResult> _operateEnvironment(
     cancellation.close();
     await subscription.cancel();
   }
+  return (result: result, startedUs: startedUs, finishedUs: startupNowUs());
 });
 
 Future<_EnvironmentResult> _performEnvironment(

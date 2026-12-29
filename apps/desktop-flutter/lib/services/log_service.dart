@@ -106,6 +106,8 @@ class LogService {
   /// 待落盘的行（不含换行符）。
   final List<String> _pending = <String>[];
   Timer? _flushTimer;
+  /// 仅在启动时包裹非空批次。不能在计时回调中再写日志。
+  void Function(void Function() action)? measureFlush;
 
   Stream<LogEntry> get stream => _controller.stream;
 
@@ -267,6 +269,15 @@ class LogService {
     final file = _file;
     if (file == null || _fileDisabled) return;
     if (_pending.isEmpty) return;
+    final measure = measureFlush;
+    if (measure == null) {
+      _writeBatch(file);
+    } else {
+      measure(() => _writeBatch(file));
+    }
+  }
+
+  void _writeBatch(File file) {
     final batch = '${_pending.join('\n')}\n';
     _pending.clear();
     try {

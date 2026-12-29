@@ -499,7 +499,7 @@ class SpiderRouter {
         ? (registry == null
               ? null
               : SpiderLocalBinding(registry: registry!).resolve(site.api))
-        : directSpiders[site.key];
+        : _directSpiders[site.key];
     final kind = directSpiderKind(site);
     final usesPython = local != null
         ? local.manifest.runtime.toLowerCase().startsWith('python')
@@ -620,7 +620,7 @@ class SpiderRouter {
         ? (registry == null
               ? null
               : SpiderLocalBinding(registry: registry!).resolve(site.api))
-        : directSpiders[site.key];
+        : _directSpiders[site.key];
     // Only command discovery is shared across sites; an entry lookup or JAR
     // inspection must never own the readiness future of another site.
     if (local != null) {
@@ -679,7 +679,7 @@ class SpiderRouter {
       [site],
       registry?.root,
       registry?.spiders.values.toList() ?? <LocalSpider>[],
-      Map.of(directSpiders),
+      Map.of(_directSpiders),
       Set.of(provisioningSiteKeys),
       cspBinding,
       hostPath,
@@ -775,7 +775,15 @@ class SpiderRouter {
   /// 直连 js/py 站点自动注册结果（`site.key` → 已注册 spider）。
   ///
   /// 由 `AppState` 在导入配置后填充；为空时直连站点按「未注册」如实报错。
-  Map<String, LocalSpider> directSpiders = const {};
+  Map<String, LocalSpider> get directSpiders =>
+      _directSnapshot ??= Map.unmodifiable(_directSpiders);
+  set directSpiders(Map<String, LocalSpider> value) => setDirectSpiders(value);
+
+  // 外部按需取不可变快照。单站查询和发布不再逐次复制整张路由表。
+  final Map<String, LocalSpider> _directSpiders = {};
+  Map<String, LocalSpider>? _directSnapshot;
+
+  LocalSpider? directSpiderFor(String key) => _directSpiders[key];
 
   /// 后台自动安装中的 csp 站点。判定用它把「正在装」与「永远装不上」分开：
   /// 导入那一刻站点还没落盘，如实报「缺少 jar」会把正在进行的安装说成失败。
@@ -809,14 +817,29 @@ class SpiderRouter {
 
   /// 更新直连站点注册结果（并清理旧缓存，使下次判定拿到新结论）。
   void setDirectSpiders(Map<String, LocalSpider> spiders) {
+    _updateDirectSpiders(spiders, replace: true);
+  }
+
+  /// 增量发布已就绪的站点，不移除并行注册的其他结果。
+  bool mergeDirectSpiders(Map<String, LocalSpider> spiders) =>
+      _updateDirectSpiders(spiders, replace: false);
+
+  bool _updateDirectSpiders(
+    Map<String, LocalSpider> spiders, {
+    required bool replace,
+  }) {
     final changed = <String>{
-      for (final key in {...directSpiders.keys, ...spiders.keys})
-        if (!identical(directSpiders[key], spiders[key])) key,
+      for (final key in spiders.keys)
+        if (!identical(_directSpiders[key], spiders[key])) key,
+      if (replace)
+        for (final key in _directSpiders.keys)
+          if (!spiders.containsKey(key)) key,
     };
-    if (changed.isEmpty) return;
+    if (changed.isEmpty) return false;
     final commandKeys = <String>{
       for (final key in changed) ...[
-        if (directSpiders[key] case final previous?) _commandCacheKey(previous),
+        if (_directSpiders[key] case final previous?)
+          _commandCacheKey(previous),
         if (spiders[key] case final next?) _commandCacheKey(next),
       ],
     };
@@ -827,7 +850,9 @@ class SpiderRouter {
         commandKeys.add(_commandCacheKey(entry.value.spider));
       }
     }
-    directSpiders = Map.unmodifiable(spiders);
+    if (replace) _directSpiders.clear();
+    _directSpiders.addAll(spiders);
+    _directSnapshot = null;
     _cache.removeWhere((key, _) => affected(key));
     _preparedAvailability.removeWhere((key, _) => affected(key));
     _preparedSidecars.removeWhere((key, _) => affected(key));
@@ -840,6 +865,7 @@ class SpiderRouter {
       );
     }
     _siteRevision++;
+    return true;
   }
 
   /// 运行时缓存失效（解释器就绪后调用）。
@@ -893,12 +919,12 @@ class SpiderRouter {
     // 名字像 JVM 绑定，实际由 Python sidecar 承载，必须先进直连分支。
     final registered = SpiderLocalBinding.matches(site.api)
         ? null
-        : directSpiders[site.key];
+        : _directSpiders[site.key];
     if (registered != null) return _classifyLocal(registered);
     if (CspJvmBinding.matches(site.api)) return _classifyCsp(site);
     if (!SpiderLocalBinding.matches(site.api)) {
       // 直连 js/py：已自动注册则按本地 spider 判定，否则如实报未就绪。
-      final direct = directSpiders[site.key];
+      final direct = _directSpiders[site.key];
       if (direct != null) return _classifyLocal(direct);
       final kindReason = _directUnavailableReason(site);
       if (kindReason != null) {
@@ -1480,7 +1506,7 @@ class SpiderRouter {
       );
     }
     // 直连 js/py：已自动注册则复用本地 spider 运行时。
-    final direct = directSpiders[site.key];
+    final direct = _directSpiders[site.key];
     if (direct != null && supervisor != null) {
       final command = _resolveCommand(
         spider: direct,
@@ -1686,7 +1712,7 @@ Future<_PreparedAvailability> _prepareAvailabilityInBackground(
     jsHostPath: jsHostPath,
     jvmHostPath: jvmHostPath,
   );
-  router.directSpiders = direct;
+  router._directSpiders.addAll(direct);
   router.provisioningSiteKeys = provisioning;
   try {
     final availability = <String, SiteAvailability>{};

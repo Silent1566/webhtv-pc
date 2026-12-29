@@ -28,6 +28,7 @@ import 'package:path/path.dart' as p;
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/home_hero_startup_cache.dart';
+import 'package:webhtv_pc/services/startup_interaction_trace.dart';
 import 'package:webhtv_pc/services/storage.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
@@ -331,6 +332,20 @@ class _LayoutTestState extends _ShellTestState {
 
   String? wallpaper;
   bool showHero = false;
+  Future<void> Function()? onStartupRefresh;
+  Site? browseSite;
+  Future<void> Function()? onLoadHome;
+
+  @override
+  Site? get selectedSite => browseSite ?? super.selectedSite;
+
+  @override
+  Future<void> loadHome(Site site) =>
+      onLoadHome?.call() ?? super.loadHome(site);
+
+  @override
+  Future<void> startupConfigRefresh() =>
+      onStartupRefresh?.call() ?? super.startupConfigRefresh();
 
   @override
   AppConfig? get config =>
@@ -430,7 +445,8 @@ Future<void> _tapDock(WidgetTester tester, Finder target) async {
     await mouse.moveTo(tester.getCenter(target));
     await tester.pump();
     await tester.pump(AppMotion.fast);
-    await tester.tap(target);
+    await mouse.down(tester.getCenter(target));
+    await mouse.up();
   } finally {
     await mouse.removePointer();
     await tester.pump();
@@ -714,7 +730,7 @@ void main() {
     );
   });
 
-  testWidgets('L1：明暗八页共享集成顶栏，背景解码和滚动不移动布局', (tester) async {
+  Future<_LayoutTestState> bootstrapLayout(WidgetTester tester) async {
     final temp = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('webhtv-layout'),
     ))!;
@@ -740,6 +756,185 @@ void main() {
     tester.view.physicalSize = _viewport;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    return state;
+  }
+
+  void prime(ImageProvider<Object> provider, Future<ImageInfo> frames) {
+    final cache = PaintingBinding.instance.imageCache;
+    cache.putIfAbsent(provider, () => OneFrameImageStreamCompleter(frames));
+    addTearDown(() => cache.evict(provider));
+  }
+
+  testWidgets('首页停留不调用站点，进入浏览页后按一次请求记录完整阶段', (tester) async {
+    final state = await bootstrapLayout(tester);
+    final events = <String>[];
+    var now = 0;
+    final trace = StartupInteractionTrace(events.add, elapsedMs: () => now);
+    final response = Completer<void>();
+    final dock = find.byType(ShellDock);
+    int selected() => tester.widget<ShellDock>(dock).selectedIndex;
+    Future<void> select(WidgetTester tester, ShellSection target) => _tapDock(
+      tester,
+      find.descendant(
+        of: dock,
+        matching: find.text(ShellDock.labels[target.index]),
+      ),
+    );
+    var calls = 0;
+    state.browseSite = Site(
+      key: 'demo',
+      name: '合成站点',
+      type: 1,
+      api: 'https://fixture.invalid',
+    );
+    state.onLoadHome = () => trace.siteHome(() async {
+      calls++;
+      await startupWait(StartupWait.httpResponse, () => response.future);
+      startupSync(StartupTask.httpParse, () => now += 7);
+    });
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: AppShell(
+            state: state,
+            startup: const StartupArguments(),
+            interactionTrace: trace,
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(calls, 0);
+      now = 300;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(events.last, contains('pending=none section=home'));
+      await select(tester, ShellSection.browse);
+      await settle(tester);
+      expect(calls, 1);
+      now += 400;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        events.last,
+        contains('pending=siteHome,httpResponse section=browse'),
+      );
+      await select(tester, ShellSection.search);
+      await settle(tester);
+      expect(selected(), ShellSection.search.index);
+      response.complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 20));
+      expect(events, contains(contains('stage=siteHome count=1')));
+      expect(events, contains(contains('task=httpParse count=1 maxMs=7')));
+    } finally {
+      trace.dispose();
+      if (!response.isCompleted) response.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('AppShell 出图后启动配置刷新未完成时，首页滚轮可往返且底栏可切到搜索', (tester) async {
+    final state = await bootstrapLayout(tester);
+    final events = <String>[];
+    var now = 0;
+    final trace = StartupInteractionTrace(events.add, elapsedMs: () => now);
+    final refresh = Completer<void>();
+    var refreshStarted = false;
+    state.onStartupRefresh = () {
+      refreshStarted = true;
+      return refresh.future;
+    };
+    const wallpaper = NetworkImage('https://fixture.test/shell-input.png');
+    state.wallpaper = wallpaper.url;
+    state.showHero = true;
+    final image = (await tester.runAsync(() => createTestImage()))!;
+    addTearDown(image.dispose);
+    prime(wallpaper, Future.value(ImageInfo(image: image.clone())));
+
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: AppShell(
+            state: state,
+            startup: const StartupArguments(),
+            interactionTrace: trace,
+          ),
+        ),
+      );
+      await settle(tester);
+      expect(refreshStarted, isTrue);
+      expect(refresh.isCompleted, isFalse);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is RawImage && (w.image?.isCloneOf(image) ?? false),
+        ),
+        findsOneWidget,
+      );
+
+      final home = find.byKey(const ValueKey('home-scroll'));
+      final scroll = tester.state<ScrollableState>(
+        find.descendant(of: home, matching: find.byType(Scrollable)).first,
+      );
+      final position = scroll.position;
+      expect(position.axis, Axis.vertical);
+      expect(position.extentAfter, greaterThan(0));
+      Future<void> wheel(double dy) async {
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.mouse,
+            position: tester.getCenter(home),
+            scrollDelta: Offset(0, dy),
+          ),
+        );
+        now += 37;
+        await tester.pump();
+      }
+
+      final start = position.pixels;
+      // 顶部向上滚没有位移，不能把这个输入当成已响应的首页滚动。
+      await wheel(-240);
+      expect(position.pixels, start);
+      final moved = events.where(
+        (s) => s.startsWith('event=startup_home_scroll '),
+      );
+      expect(moved, isEmpty);
+      await wheel(240);
+      expect(position.pixels, greaterThan(start));
+      expect(moved.single, contains('inputToFrameMs=37'));
+      expect(
+        find.byKey(const ValueKey('home-rail-sliver-resume')),
+        findsOneWidget,
+      );
+      await wheel(-240);
+      expect(position.pixels, start);
+      expect(moved, hasLength(1));
+      expect(refresh.isCompleted, isFalse);
+
+      final dock = find.byType(ShellDock);
+      int selected() => tester.widget<ShellDock>(dock).selectedIndex;
+      expect(selected(), ShellSection.home.index);
+      final search = find.descendant(of: dock, matching: find.text('搜索'));
+      await _tapDock(tester, search);
+      await settle(tester);
+      expect(selected(), ShellSection.search.index);
+      expect(find.byKey(const ValueKey('search-input')), findsOneWidget);
+      expect(home, findsNothing);
+      final switched = events.where(
+        (s) => s.startsWith('event=startup_dock_switch '),
+      );
+      expect(switched.single, contains('target=search'));
+      expect(switched.single, contains('selectToFrameMs='));
+      expect(refresh.isCompleted, isFalse);
+    } finally {
+      trace.dispose();
+      refresh.complete();
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('L1：明暗八页共享集成顶栏，背景解码和滚动不移动布局', (tester) async {
+    final state = await bootstrapLayout(tester);
 
     final boundary = GlobalKey();
     final homeScroll = find.byKey(const ValueKey('home-scroll'));
@@ -856,12 +1051,6 @@ void main() {
       await mount(brightness);
       await shot('${brightness.name}-empty');
       if (!_baselineMode) expectHomeBoundary();
-    }
-
-    void prime(ImageProvider<Object> provider, Future<ImageInfo> frames) {
-      final cache = PaintingBinding.instance.imageCache;
-      cache.putIfAbsent(provider, () => OneFrameImageStreamCompleter(frames));
-      addTearDown(() => cache.evict(provider));
     }
 
     const flatWall = 'https://fixture.test/layout-flat.png';

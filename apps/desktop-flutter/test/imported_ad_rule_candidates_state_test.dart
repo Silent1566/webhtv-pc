@@ -168,6 +168,20 @@ void main() {
     expect(app.importedAdRuleCandidates.entries, isEmpty);
   });
 
+  test('后台刷新没有规则候选时不创建空候选文件', () async {
+    final app = await start();
+    final json = configJson('')..remove('rules');
+    final file = await source('empty-ads', json);
+    seed(app.database!, name: 'Plain', file: file, adHost: 'ads.old.example');
+    final candidates = File(
+      '${paths.dataDir}/$importedAdRuleCandidatesFileName',
+    );
+    expect(candidates.existsSync(), isFalse);
+    await app.refreshConfigsInBackground();
+    expect(app.importedAdRuleCandidates.entries, isEmpty);
+    expect(candidates.existsSync(), isFalse);
+  });
+
   test('activation collects saved configuration candidates', () async {
     final app = await start();
     final file = await source(

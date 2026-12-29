@@ -97,6 +97,57 @@ class TmdbCache {
   int detailScanCount = 0;
   int detailFileReadCount = 0;
 
+  // 首页在本地预热、推荐、追番依次返回时会连续重建。按详情的两个 URI 隔离
+  // 语言与线路；只保留排序和追平过滤所需的字段，不保留剧照或演职员表。
+  final _homeDetails =
+      <(String, String), ({int untilMs, Map<String, Object?>? data})>{};
+
+  Map<String, Object?>? readHomeDetail(
+    List<String> keys,
+    Duration Function(Map<String, Object?>) ttlOf,
+  ) {
+    final [primary, fallback] = keys;
+    // 复用磁盘键，不在内存索引里保留带 API 参数的 URI。
+    final first = filePath(TmdbCacheType.detail, primary);
+    final second = filePath(TmdbCacheType.detail, fallback);
+    if (first == null || second == null) return null;
+    final pair = (first, second);
+    final now = _clock().millisecondsSinceEpoch;
+    final previous = _homeDetails[pair];
+    if (previous != null && now <= previous.untilMs) return previous.data;
+
+    final hit = readFirstFresh(
+      TmdbCacheType.detail,
+      keys,
+      ttlOf,
+      TmdbTtl.detail,
+    );
+    final payload = hit?.payload;
+    const fields = [
+      'id',
+      'media_type',
+      'genres',
+      'genre_ids',
+      'origin_country',
+      'production_countries',
+      'original_language',
+      'last_episode_to_air',
+    ];
+    final summary = payload == null
+        ? null
+        : <String, Object?>{
+            for (final field in fields)
+              if (payload.containsKey(field)) field: payload[field],
+          };
+    // 不延长原始 TTL；短暂记住未命中，其他进程更新文件也可在下一次复查时看见。
+    final reuseMs = hit == null
+        ? 5000
+        : (ttlOf(hit.payload) - hit.age).inMilliseconds.clamp(0, 60000);
+    _homeDetails[pair] = (untilMs: now + reuseMs, data: summary);
+    if (_homeDetails.length > 256) _homeDetails.remove(_homeDetails.keys.first);
+    return summary;
+  }
+
   /// 目录路径（`<cacheDir>/tmdb`）。`cacheDir` 为空时返回 `null`。
   String? get directory {
     final root = cacheDir;
@@ -244,6 +295,9 @@ class TmdbCache {
         return false;
       }
       File(path).writeAsStringSync(body, flush: false);
+      if (type == TmdbCacheType.detail) {
+        _homeDetails.removeWhere((keys, _) => keys.$1 == path || keys.$2 == path);
+      }
       return true;
     } catch (error) {
       lastError = '写缓存失败：$error';
@@ -253,6 +307,7 @@ class TmdbCache {
 
   /// 删除整个 TMDB 缓存目录（「重置缓存」，`03` §6.5）。
   bool clear() {
+    _homeDetails.clear();
     final dir = directory;
     if (dir == null) return false;
     try {

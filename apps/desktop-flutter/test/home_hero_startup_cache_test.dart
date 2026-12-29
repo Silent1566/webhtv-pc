@@ -75,6 +75,30 @@ void main() {
     index().writeAsStringSync(jsonEncode(value));
   }
 
+  test('首条只发布通过校验的快照，跳过损坏项、旧作用域与已失效的读', () async {
+    await cache.save('scope-a', [entry('one'), entry('two'), entry('three')]);
+    mutate((value) => value['entries'][0]['width'] = 1);
+    final seen = <String>[];
+    void accept(CachedHomeHero item) => seen.add(item.key);
+    expect(await cache.readAsync('wrong', onFirst: accept), isEmpty);
+    expect(seen, isEmpty);
+    final result = await cache.readAsync('scope-a', onFirst: accept);
+    expect(seen, ['two']);
+    expect(result.map((e) => e.key), ['two', 'three']);
+    Uint8List? leadBytes;
+    final snapshot = await cache.readAsync('scope-a', onValidatedLead: (item, bytes) {
+      expect(item.key, 'two');
+      leadBytes = bytes;
+    });
+    expect(leadBytes, orderedEquals(hd));
+    expect(snapshot.map((e) => e.key), ['two', 'three']);
+    seen.clear();
+    final reading = cache.readAsync('scope-a', onFirst: accept);
+    await cache.clear();
+    expect(await reading, isEmpty);
+    expect(seen, isEmpty);
+  });
+
   test(
     'restores real HD bytes and display text offline from a new instance',
     () async {

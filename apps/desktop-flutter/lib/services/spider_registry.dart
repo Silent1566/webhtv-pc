@@ -101,7 +101,10 @@ class SpiderManifestRegistry {
   Future<List<LocalSpider>> scan() async {
     _spiders.clear();
     final directory = Directory(root);
-    if (!await directory.exists()) return const [];
+    if (await FileSystemEntity.type(root, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return const [];
+    }
 
     final staleShells = <_StaleShell>[];
     // 先扫根级：同 key 时根级占用，`local/` 里的重复项被拒绝（见 [_scanDirectory]）。
@@ -150,10 +153,35 @@ class SpiderManifestRegistry {
     bool directArtifacts = false,
     List<_StaleShell>? staleShells,
   }) async {
-    if (!await directory.exists()) return;
+    final isRoot = p.equals(directory.path, root);
+    if (!isRoot &&
+        await FileSystemEntity.type(directory.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+      return;
+    }
+
+    // 每次仅让一小批文件在途；Future.wait 按输入顺序返回，不能按完成顺序抢占 key。
+    const batchSize = 8;
+    final batch = <Future<(LocalSpider?, _StaleShell?)>>[];
+    Future<void> flush() async {
+      for (final (loaded, stale) in await Future.wait(batch)) {
+        if (stale != null) staleShells?.add(stale);
+        if (loaded == null) continue;
+        if (_spiders.containsKey(loaded.key)) {
+          log.warning(
+            '忽略重复的 Spider key=${loaded.key}（已存在 ${_spiders[loaded.key]!.manifestPath}）',
+            scope: 'spider',
+          );
+          continue;
+        }
+        _spiders[loaded.key] = loaded;
+      }
+      batch.clear();
+    }
+
     await for (final entity in directory.list(followLinks: false)) {
       if (entity is File &&
-          p.equals(directory.path, root) &&
+          isRoot &&
           p.basename(entity.path).toLowerCase() == 'accounts.json') {
         continue;
       }
@@ -162,21 +190,36 @@ class SpiderManifestRegistry {
           : (entity is File && p.basename(entity.path).endsWith('.json')
                 ? entity
                 : null);
-      if (manifestFile == null || !await manifestFile.exists()) continue;
-      final loaded = await _load(
-        manifestFile,
-        directArtifact: directArtifacts && entity is Directory,
-        staleShells: staleShells,
+      if (manifestFile == null) continue;
+      batch.add(
+        _loadForScan(
+          manifestFile,
+          directArtifact: directArtifacts && entity is Directory,
+        ),
       );
-      if (loaded == null) continue;
-      if (_spiders.containsKey(loaded.key)) {
-        log.warning(
-          '忽略重复的 Spider key=${loaded.key}（已存在 ${_spiders[loaded.key]!.manifestPath}）',
-          scope: 'spider',
-        );
-        continue;
-      }
-      _spiders[loaded.key] = loaded;
+      if (batch.length == batchSize) await flush();
+    }
+    if (batch.isNotEmpty) await flush();
+  }
+
+  Future<(LocalSpider?, _StaleShell?)> _loadForScan(
+    File file, {
+    required bool directArtifact,
+  }) async {
+    try {
+      final type = await FileSystemEntity.type(file.path, followLinks: false);
+      if (type != FileSystemEntityType.file) return (null, null);
+      _StaleShell? stale;
+      final loaded = await _load(
+        file,
+        directArtifact: directArtifact,
+        onStale: (shell) => stale = shell,
+      );
+      return (loaded, stale);
+    } catch (error) {
+      // 某个条目的元数据或读取异常不应中断同批其他站源。
+      log.error('读取 manifest 失败 ${file.path}：$error', scope: 'spider');
+      return (null, null);
     }
   }
 
@@ -205,7 +248,7 @@ class SpiderManifestRegistry {
   Future<LocalSpider?> _load(
     File file, {
     bool directArtifact = false,
-    List<_StaleShell>? staleShells,
+    void Function(_StaleShell)? onStale,
   }) async {
     final String text;
     try {
@@ -255,7 +298,7 @@ class SpiderManifestRegistry {
       if (actual is! int || actual != expected) {
         // 这里不写日志：[LogService] 落盘不按级别过滤，逐目录一行等于每次启动往
         // 日志里写 178 行（本机实测）。汇总与样例统一由 [_reportStaleShells] 给。
-        staleShells?.add(_StaleShell(file.path, actual));
+        onStale?.call(_StaleShell(file.path, actual));
         return null;
       }
     }

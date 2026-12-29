@@ -46,6 +46,7 @@ import '../services/home_hero_poster_prewarmer.dart';
 import '../services/home_hero_prewarm_store.dart';
 import '../services/outbound_proxy.dart';
 import '../services/home_hero_startup_cache.dart';
+import '../services/startup_interaction_trace.dart';
 import '../services/viewing_report_metadata.dart';
 import '../services/recommendation_feedback_store.dart';
 import '../services/recommendation_watch_store.dart';
@@ -138,6 +139,23 @@ class HomeHeroSession extends ChangeNotifier {
 
   final _heroStartupClock = Stopwatch()..start();
   bool _firstHeroAvailableLogged = false;
+  bool _firstLocalFrameLogged = false;
+  String? _startupDecodeHint;
+  Uint8List? _startupDecodeBytes;
+
+  /// 仅在匹配的在追首条校验通知内有效；不作为展示或播放依据。
+  String? get startupDecodeHint => _startupDecodeHint;
+  Uint8List? get startupDecodeBytes => _startupDecodeBytes;
+
+  bool get needsLocalFrameTrace => !_firstLocalFrameLogged;
+
+  void recordFirstLocalFrame(String line) {
+    if (_disposed || !_attached || !_pageVisible || _firstLocalFrameLogged) {
+      return;
+    }
+    _firstLocalFrameLogged = true;
+    _state.log.info(line, scope: 'home-carousel');
+  }
 
   HomeHeroImageLoader? _loader;
   late final HomeHeroImageProbe _heroProbe = HomeHeroImageProbe(
@@ -172,6 +190,7 @@ class HomeHeroSession extends ChangeNotifier {
   bool _listeningSignals = false;
   Map<String, HomeRecommendationOrigin> _heroOriginsByKey = const {};
   String _profileCacheKey = '';
+  final _profileDetails = <TmdbIdentity, Map<String, Object?>?>{};
   HomeUserPreferenceProfile _cachedProfile = HomeUserPreferenceProfile.empty;
 
   /// 查询首页大推荐位某条作品的原始来源（用于点击/播放来源归因）。
@@ -936,7 +955,8 @@ class HomeHeroSession extends ChangeNotifier {
     final results = <HotRankCategory, List<SearchSuggestItem>>{};
     var failed = false;
     try {
-      for (final category in HotRankCategory.values) {
+      // 三个榜单有各自的缓存和请求；并发取完再统一投影，首轮轮播仍按三榜交替补位。
+      await Future.wait(HotRankCategory.values.map((category) async {
         if (_disposed || scope != _contextKey) return;
         try {
           final request = ++_paginationRequest;
@@ -975,7 +995,7 @@ class HomeHeroSession extends ChangeNotifier {
           if (discarded) return;
           failed = true;
         }
-      }
+      }));
       if (_disposed || scope != _contextKey) return;
       if (results.isNotEmpty) {
         _commit(() => _hot.addAll(results));
@@ -1480,20 +1500,6 @@ class HomeHeroSession extends ChangeNotifier {
     return items;
   }
 
-  /// 本地 feed 与「带推荐的 feed」合并：**只追加，不驱逐**（§3）。
-  ///
-  /// 判据是**作品**而不是 `key`：本站历史里叫「那一夜我怀了社长的孩子」、推荐里
-  /// 叫「那一夜，我怀了社长的孩子」时 `key` 不同，却是同一部剧（用户 2026-11-25）。
-  HomeFeed _merge(HomeFeed local, HomeFeed withRecommendations) {
-    if (local.hero.isEmpty) return withRecommendations;
-    final claimer = HomeWorkClaimer();
-    final hero = [
-      for (final item in [...local.hero, ...withRecommendations.hero])
-        if (claimer.claim(item)) item,
-    ].take(heroMax).toList();
-    return HomeFeed(hero: hero, rails: withRecommendations.rails);
-  }
-
   String _startupScopeFor(List<HeaderRule> rules, {String? legacyImageRoute}) {
     final config = _state.tmdbConfig;
     final autoImage = tmdbIsAutoRoute(_state.tmdbUserConfig.imageBase);
@@ -1559,9 +1565,70 @@ class HomeHeroSession extends ChangeNotifier {
               _startupScopeFor(rules, legacyImageRoute: route),
           ]
         : const <String>[];
+    // 同一轮会话图先交付首张校验结果。只抢先展示确定的首位，绝不以
+    // 磁盘返回顺序改变排名，也不把启动图和会话图的两份路径交替送去解码。
+    CachedHomeHero? firstImage;
+    PrewarmedHomeHeroEntry? firstEntry;
+    var published = false;
+    void publishLead([Uint8List? verifiedBytes]) {
+      final image = firstImage;
+      if (image == null ||
+          published ||
+          _disposed ||
+          !_attached ||
+          !_pageVisible ||
+          !_startupRestorePending ||
+          generation != _startupRestoreGeneration ||
+          _firstHeroAvailableLogged ||
+          _lastDisplayedHeroes.isNotEmpty) {
+        return;
+      }
+      final lead = _heroCandidates.firstOrNull;
+      String? decodeHint;
+      if (lead != null &&
+          (lead.kind == HomeItemKind.resume ||
+              lead.kind == HomeItemKind.following)) {
+        if (image.key != _startupBindingKey(lead) ||
+            _failedStartupKeys.contains(lead.key)) {
+          return;
+        }
+        if (!_heroQualified.containsKey(lead.key) && !_preferLocalArt) {
+          decodeHint = Uri.file(image.filePath).toString();
+        }
+      } else {
+        final entry = firstEntry;
+        if (entry == null || image.key != entry.bindingKey) return;
+        // 非续播沿用 _displayHeroItems 的屏蔽、已看和来源校验。
+        _prewarmEntries = [entry];
+      }
+      published = true;
+      _sessionByBinding = {image.key: image};
+      _state.log.info(
+        'event=cache_first_ready restoreMs=${restoreClock.elapsedMilliseconds} '
+        'sessionAgeMs=${_heroStartupClock.elapsedMilliseconds}',
+        scope: 'home',
+      );
+      _startupDecodeHint = decodeHint;
+      _startupDecodeBytes = decodeHint == null ? null : verifiedBytes;
+      try {
+        notifyListeners();
+      } finally {
+        _startupDecodeHint = null;
+        _startupDecodeBytes = null;
+      }
+    }
+
+    void firstValidated(CachedHomeHero image, Uint8List bytes) {
+      firstImage = image;
+      publishLead(bytes);
+    }
+
     Future<List<CachedHomeHero>> readCache(HomeHeroStartupCache cache) async {
       for (final candidateScope in [scope, ...legacyScopes]) {
-        final snapshots = await cache.readAsync(candidateScope);
+        final snapshots = await cache.readAsync(
+          candidateScope,
+          onValidatedLead: identical(cache, _sessionCache) ? firstValidated : null,
+        );
         if (_disposed || generation != _startupRestoreGeneration) {
           return const [];
         }
@@ -1576,7 +1643,11 @@ class HomeHeroSession extends ChangeNotifier {
         if (_disposed || generation != _startupRestoreGeneration) {
           return const [];
         }
-        if (entries.isNotEmpty) return entries;
+        if (entries.isNotEmpty) {
+          firstEntry = entries.first;
+          publishLead();
+          return entries;
+        }
       }
       return const [];
     }
@@ -1633,10 +1704,7 @@ class HomeHeroSession extends ChangeNotifier {
   List<HomeItem> _displayHeroItems(
     List<HomeItem> candidates,
     String? readingKey, {
-    required Iterable<PlaybackHistory> onDemandHistory,
-    required Iterable<Following> followings,
-    required HomeAiredEpisode? Function(TmdbIdentity) lastAiredEpisodeFor,
-    required SkipSegments Function(PlaybackHistory) skipSegmentsFor,
+    required HomeHeroHistory rankHistory,
     required Map<String, HomeRecommendationOrigin> originsByKey,
   }) {
     final byBinding = {
@@ -1668,16 +1736,7 @@ class HomeHeroSession extends ChangeNotifier {
           return true;
         }
       }
-      for (final row in onDemandHistory) {
-        final finished =
-            isLatestAiredHeroEpisode(row, followings, lastAiredEpisodeFor) ||
-            ((row.mediaType == 'movie' ||
-                    (row.mediaType.isEmpty &&
-                        heroEpisodeNumber(row.episodeName) <= 0)) &&
-                isNearHeroContentEnd(row, skipSegmentsFor));
-        if (finished && matchesHeroHistory(item, row)) return true;
-      }
-      return false;
+      return rankHistory.excludesPrewarm(item);
     }
 
     // 若当前最新未看完作品已具备可用宽图（本地预热或已通过资格），优先占住第 1 推荐位。
@@ -2450,33 +2509,35 @@ class HomeHeroSession extends ChangeNotifier {
           // Keep probe evidence, but reconsider changed signatures in candidate order.
           continue;
         }
-        final candidatesByKey = {
-          for (final item in _heroCandidates) item.key: item,
-        };
-        final claimer = HomeWorkClaimer();
-        for (final accepted in _heroAcceptedOrder) {
-          final item = candidatesByKey[accepted];
-          if (item != null) claimer.claim(_withArt(item));
-        }
-        var visibleChange = false;
-        for (final (item, url) in checked) {
-          if (_candidateSignatures[item.key] != batchSignatures[item.key]) {
-            continue;
+        _state.measureStartup(StartupTask.heroBatch, () {
+          final candidatesByKey = {
+            for (final item in _heroCandidates) item.key: item,
+          };
+          final claimer = HomeWorkClaimer();
+          for (final accepted in _heroAcceptedOrder) {
+            final item = candidatesByKey[accepted];
+            if (item != null) claimer.claim(_withArt(item));
           }
-          _heroInspected.add(item.key);
-          if (url == null || _heroAcceptedOrder.length >= heroMax) continue;
-          final latest = candidatesByKey[item.key];
-          if (latest == null || !claimer.claim(_withArt(latest))) continue;
-          _heroQualified[item.key] = url;
-          _failedStartupKeys.remove(item.key);
-          _heroAcceptedOrder.add(item.key);
-          visibleChange = true;
-        }
-        // 本轮若已通过全量预热包展示满 12 张，后台扫描静默为下次启动预热，
-        // 不在每批验收时反复重绘当前轮播。
-        if (visibleChange && _prewarmEntries.length < heroMax) {
-          notifyListeners();
-        }
+          var visibleChange = false;
+          for (final (item, url) in checked) {
+            if (_candidateSignatures[item.key] != batchSignatures[item.key]) {
+              continue;
+            }
+            _heroInspected.add(item.key);
+            if (url == null || _heroAcceptedOrder.length >= heroMax) continue;
+            final latest = candidatesByKey[item.key];
+            if (latest == null || !claimer.claim(_withArt(latest))) continue;
+            _heroQualified[item.key] = url;
+            _failedStartupKeys.remove(item.key);
+            _heroAcceptedOrder.add(item.key);
+            visibleChange = true;
+          }
+          // 本轮若已通过全量预热包展示满 12 张，后台扫描静默为下次启动预热，
+          // 不在每批验收时反复重绘当前轮播。
+          if (visibleChange && _prewarmEntries.length < heroMax) {
+            notifyListeners();
+          }
+        });
       }
       if (!current()) return;
       _state.log.info(
@@ -2559,10 +2620,8 @@ class HomeHeroSession extends ChangeNotifier {
     });
   }
 
-  HomeAiredEpisode? _lastAiredEpisode(TmdbIdentity identity) {
-    final aired = _state.tmdbService.cachedDetail(
-      identity,
-    )?['last_episode_to_air'];
+  HomeAiredEpisode? _lastAiredEpisode(Map<String, Object?>? detail) {
+    final aired = detail?['last_episode_to_air'];
     if (aired is! Map) return null;
     final season = aired['season_number'];
     final episode = aired['episode_number'];
@@ -2571,7 +2630,10 @@ class HomeHeroSession extends ChangeNotifier {
         : null;
   }
 
-  HomeProjection project({required List<HeaderRule> headerRules}) {
+  HomeProjection project({required List<HeaderRule> headerRules}) => _state
+      .measureStartup(StartupTask.homeProject, () => _project(headerRules));
+
+  HomeProjection _project(List<HeaderRule> headerRules) {
     _syncContext(headerRules);
     if (_entered) {
       _entered = false;
@@ -2579,14 +2641,15 @@ class HomeHeroSession extends ChangeNotifier {
     }
     // 首帧先展示本地内容，同一帧的多次投影只安排一次后台加载。
     _scheduleBackgroundLoads();
-    final history = _state.recentHistory(sourceKey: '');
-    final followings = _recentFollowings(_state.followings);
-    final liveSiteKeys = _liveSiteKeys();
-    final local = buildHomeFeed(
-      history: history,
-      followings: followings,
-      liveSiteKeys: liveSiteKeys,
+    final (history, allFollowings, liveSiteKeys) = _state.measureStartup(
+      StartupTask.homeLocal,
+      () => (
+        _state.recentHistory(sourceKey: ''),
+        _state.followings,
+        _liveSiteKeys(),
+      ),
     );
+    final followings = _recentFollowings(allFollowings);
     final blocked = _recommendationFeedback.blockedTitles;
     List<RecommendationEntry> recommended(RecommendationRow row) => [
       for (final entry
@@ -2604,27 +2667,19 @@ class HomeHeroSession extends ChangeNotifier {
     final trendEntries =
         _homeTmdb?.row(TmdbHomeRecommendationKind.trending).items ??
         const <RecommendationEntry>[];
-    final feed =
-        _recommendations.isEmpty &&
-            accountEntries.isEmpty &&
-            trendEntries.isEmpty &&
-            tvTrendEntries.isEmpty
-        ? local
-        : _merge(
-            local,
-            buildHomeFeed(
-              history: history,
-              followings: followings,
-              liveSiteKeys: liveSiteKeys,
-              tmdbRecommendations: accountEntries,
-              tmdbAccountMode:
-                  _homeTmdb!.recommendationKind ==
-                  TmdbHomeRecommendationKind.account,
-              tmdbTrendingTv: tvTrendEntries,
-              tmdbTrending: trendEntries,
-              doubanRecommendations: recommended(RecommendationRow.douban),
-            ),
-          );
+    // buildHomeFeed 已按追剧、续播、推荐认领，推荐只占尾部独立名额。
+    // 不再为了相同的本地前缀重复过滤、排序和构建整份 feed。
+    final feed = buildHomeFeed(
+      history: history,
+      followings: followings,
+      liveSiteKeys: liveSiteKeys,
+      tmdbRecommendations: accountEntries,
+      tmdbAccountMode:
+          _homeTmdb?.recommendationKind == TmdbHomeRecommendationKind.account,
+      tmdbTrendingTv: tvTrendEntries,
+      tmdbTrending: trendEntries,
+      doubanRecommendations: recommended(RecommendationRow.douban),
+    );
     _ensureFollowingMeta(feed);
     _ensureRecommendationMeta();
     // 续播条目没存 TMDB 身份时补一次匹配：否则 hero 只有竖版海报、没有简介。
@@ -2657,9 +2712,12 @@ class HomeHeroSession extends ChangeNotifier {
         .where((row) => !liveSiteKeys.contains(row.siteKey))
         .toList();
     final skipByWork = <(String, String), SkipSegments>{};
-    final airedByIdentity = <TmdbIdentity, HomeAiredEpisode?>{};
-    HomeAiredEpisode? lastAiredFor(TmdbIdentity identity) => airedByIdentity
-        .putIfAbsent(identity, () => _lastAiredEpisode(identity));
+    // 追平过滤、偏好画像、候选评分共用本次投影的详情摘要（含未命中）。
+    final details = <TmdbIdentity, Map<String, Object?>?>{};
+    Map<String, Object?>? detailFor(TmdbIdentity id) =>
+        details.putIfAbsent(id, () => _state.tmdbService.cachedHomeDetail(id));
+    HomeAiredEpisode? lastAiredFor(TmdbIdentity id) =>
+        _lastAiredEpisode(detailFor(id));
     SkipSegments skipFor(PlaybackHistory row) => skipByWork.putIfAbsent((
       row.siteKey,
       row.vodId,
@@ -2674,40 +2732,58 @@ class HomeHeroSession extends ChangeNotifier {
       for (final item in aiHeroItems)
         item.key: HomeRecommendationOrigin.recommendAi,
     };
-    final baseCandidates = homeHeroCandidates(
-      feed,
-      hot: [...aiHeroItems, ..._hotHeroFallback(rawHotRails)],
-      history: onDemandHistory,
-      followings: _state.followings,
+    // 首次在 homeRankCandidates 内求值；原始顺序仍用于画像缓存键与元数据。
+    late final rankHistory = HomeHeroHistory(
+      onDemandHistory,
+      followings: allFollowings,
       lastAiredEpisodeFor: lastAiredFor,
       skipSegmentsFor: skipFor,
     );
-    final profile = _preferenceProfileFor(onDemandHistory, _state.followings);
-    final candidates = rankHomeHeroCandidates(
-      candidates: baseCandidates,
-      profile: profile,
-      history: onDemandHistory,
-      followings: _state.followings,
-      lastAiredEpisodeFor: lastAiredFor,
-      skipSegmentsFor: skipFor,
-      featuresFor: (item) => _featuresForHeroItem(item, originsByKey[item.key]),
-    );
+    final candidates = _state.measureStartup(StartupTask.homeRank, () {
+      final baseCandidates = _state.measureStartup(
+        StartupTask.homeRankCandidates,
+        () => homeHeroCandidates(
+          feed,
+          hot: [...aiHeroItems, ..._hotHeroFallback(rawHotRails)],
+          preparedHistory: rankHistory,
+        ),
+      );
+      final profile = _state.measureStartup(
+        StartupTask.homeRankProfile,
+        () => _preferenceProfileFor(
+          onDemandHistory,
+          allFollowings,
+          rankHistory,
+          detailFor,
+        ),
+      );
+      return _state.measureStartup(
+        StartupTask.homeRankSelect,
+        () => rankHomeHeroCandidates(
+          candidates: baseCandidates,
+          profile: profile,
+          preparedHistory: rankHistory,
+          featuresFor: (item) =>
+              _featuresForHeroItem(item, originsByKey[item.key], detailFor),
+        ),
+      );
+    });
     _ensureHdHero(candidates, headerRules);
     final selectedKey = _heroKeys.isEmpty
         ? null
         : _heroKeys[heroIndex.value % _heroKeys.length];
-    final heroItems = [
-      for (final item in _displayHeroItems(
-        candidates,
-        selectedKey,
-        onDemandHistory: onDemandHistory,
-        followings: _state.followings,
-        lastAiredEpisodeFor: lastAiredFor,
-        skipSegmentsFor: skipFor,
-        originsByKey: originsByKey,
-      ))
-        _withResumeEpisode(item),
-    ];
+    final heroItems = _state.measureStartup(
+      StartupTask.homeDisplay,
+      () => [
+        for (final item in _displayHeroItems(
+          candidates,
+          selectedKey,
+          rankHistory: rankHistory,
+          originsByKey: originsByKey,
+        ))
+          _withResumeEpisode(item),
+      ],
+    );
     _heroOriginsByKey = Map.unmodifiable(originsByKey);
     _saveStartupImages(candidates, headerRules);
     _saveSessionImages(candidates, headerRules);
@@ -2846,9 +2922,12 @@ class HomeHeroSession extends ChangeNotifier {
   HomeUserPreferenceProfile _preferenceProfileFor(
     List<PlaybackHistory> history,
     List<Following> followings,
+    HomeHeroHistory rankHistory,
+    Map<String, Object?>? Function(TmdbIdentity) detailFor,
   ) {
     final signals = _state.cachedHomeRecommendationSignals;
     final key = jsonEncode([
+      _contextKey,
       history.length,
       history.isEmpty ? 0 : history.first.updatedAt,
       history.isEmpty ? 0 : history.first.id,
@@ -2857,33 +2936,43 @@ class HomeHeroSession extends ChangeNotifier {
       signals.length,
       signals.isEmpty ? 0 : signals.first.timestampMs,
     ]);
-    if (key == _profileCacheKey) return _cachedProfile;
-    _profileCacheKey = key;
+    // 同一份摘要可跨帧复用；换线路、写入新集或过期时，画像也必须重新计算。
+    if (key == _profileCacheKey &&
+        _profileDetails.entries.every(
+          (entry) => identical(detailFor(entry.key), entry.value),
+        )) {
+      return _cachedProfile;
+    }
+    _profileDetails.clear();
+    Map<String, Object?>? profileDetailFor(TmdbIdentity id) =>
+        _profileDetails.putIfAbsent(id, () => detailFor(id));
     final metadataByHistory = ViewingReportMetadata(
       database: _state.database,
-      tmdbService: _state.tmdbService,
-    ).forRecords(history);
+    ).forRecords(history, detailFor: profileDetailFor);
     final cachedDetails = <TmdbIdentity, Map<String, Object?>>{};
     for (final row in history) {
       final id = TmdbIdentity.from(row.mediaType, row.tmdbId);
       if (id == null || cachedDetails.containsKey(id)) continue;
-      final detail = _state.tmdbService.cachedDetail(id);
+      final detail = profileDetailFor(id);
       if (detail != null) cachedDetails[id] = detail;
     }
     _cachedProfile = HomeUserPreferenceProfile.fromSignals(
       history: history,
+      preparedHistory: rankHistory,
       metadataByHistoryId: metadataByHistory,
       followings: followings,
       interactions: signals,
       cachedDetails: cachedDetails,
       now: _clock(),
     );
+    _profileCacheKey = key;
     return _cachedProfile;
   }
 
   HomeHeroItemFeatures _featuresForHeroItem(
     HomeItem item,
     HomeRecommendationOrigin? origin,
+    Map<String, Object?>? Function(TmdbIdentity) detailFor,
   ) {
     final base = defaultFeaturesForHeroItem(item, origin: origin);
     final art =
@@ -2896,9 +2985,7 @@ class HomeHeroSession extends ChangeNotifier {
         (item.history != null
             ? TmdbIdentity.from(item.history!.mediaType, item.history!.tmdbId)
             : null);
-    final detail = identity == null
-        ? null
-        : _state.tmdbService.cachedDetail(identity);
+    final detail = identity == null ? null : detailFor(identity);
     final genres = <String>[
       ...base.genres,
       ...?art?.genres,

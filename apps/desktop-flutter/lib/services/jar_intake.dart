@@ -302,6 +302,8 @@ String _previewEntries(List<String> entries) {
   return entries.length > 3 ? '$head 等 ${entries.length} 个' : head;
 }
 
+typedef _JvmProxyMigration = ({int changed, List<String> warnings});
+
 class JarIntake {
   const JarIntake._();
 
@@ -446,13 +448,28 @@ class JarIntake {
   /// 为什么必须有：权限写在每个站点的 manifest 里，改默认值只影响新装站点；
   /// 存量站点不迁移的话，用户只能逐个删目录重导才用得上弹幕等 `/proxy` 能力。
   static int ensureJvmLocalProxy({required String root, LogService? log}) {
+    return _reportJvmProxyMigration(_migrateJvmLocalProxy(root), log);
+  }
+
+  /// 启动时在单个后台 isolate 逐站迁移，注册表扫描前须等待完成。
+  /// 日志和站点缓存属于调用方，只把变更数和失败信息带回来。
+  static Future<int> ensureJvmLocalProxyAsync({
+    required String root,
+    LogService? log,
+  }) async {
+    final result = await Isolate.run(() => _migrateJvmLocalProxy(root));
+    return _reportJvmProxyMigration(result, log);
+  }
+
+  static _JvmProxyMigration _migrateJvmLocalProxy(String root) {
     final cspDir = Directory(p.join(root, 'csp'));
-    if (!cspDir.existsSync()) return 0;
+    if (!cspDir.existsSync()) return (changed: 0, warnings: const []);
+    final warnings = <String>[];
     var changed = 0;
     for (final site in cspDir.listSync().whereType<Directory>()) {
       final manifest = File(p.join(site.path, 'manifest.json'));
-      if (!manifest.existsSync()) continue;
       try {
+        if (!manifest.existsSync()) continue;
         final decoded = jsonDecode(manifest.readAsStringSync());
         if (decoded is! Map) continue;
         final map = Map<String, Object?>.from(decoded);
@@ -460,9 +477,20 @@ class JarIntake {
         manifest.writeAsStringSync(jsonEncode(map), flush: true);
         changed++;
       } catch (error) {
-        log?.warning('迁移本机代理授权失败 ${site.path}：$error', scope: 'spider');
+        warnings.add('迁移本机代理授权失败 ${site.path}：$error');
       }
     }
+    return (changed: changed, warnings: warnings);
+  }
+
+  static int _reportJvmProxyMigration(
+    _JvmProxyMigration result,
+    LogService? log,
+  ) {
+    for (final message in result.warnings) {
+      log?.warning(message, scope: 'spider');
+    }
+    final changed = result.changed;
     if (changed > 0) {
       notifySiteFilesChanged();
       log?.info('本机代理授权已迁移：$changed 个 jvm 站源', scope: 'spider');

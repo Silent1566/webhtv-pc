@@ -27,6 +27,7 @@ import '../services/last_config_store.dart';
 import '../services/log_service.dart';
 import '../services/lan_mesh_engine.dart';
 import '../services/session_recovery_store.dart';
+import '../services/startup_interaction_trace.dart';
 import '../services/startup_trace.dart';
 import '../services/storage.dart';
 import '../state/app_state.dart';
@@ -249,6 +250,7 @@ class _WebHtvAppState extends State<WebHtvApp>
     with WindowListener, WidgetsBindingObserver {
   late final AppState _state;
   late String _observedThemeMode;
+  StartupInteractionTrace? _interactionTrace;
   bool _bootstrapped = false;
 
   @override
@@ -307,6 +309,13 @@ class _WebHtvAppState extends State<WebHtvApp>
     // 主界面在 `_bootstrapped` 置位这一刻已经可交互（§22.2 “首个可交互主界面”），
     // 因此必须先打点、再写标记文件，否则阶段汇总里看不到 `interactive`。
     StartupTrace.mark('interactive');
+    _interactionTrace = StartupInteractionTrace(
+      (line) => _state.log.info(line, scope: 'startup'),
+      heartbeats: startupHeartbeats(),
+    );
+    _state.startupInteractionTrace = _interactionTrace;
+    _state.log.measureFlush = (action) =>
+        _state.measureStartup(StartupTask.logFlush, action);
 
     final startup = widget.startup;
     if (startup.fullscreen) {
@@ -341,6 +350,9 @@ class _WebHtvAppState extends State<WebHtvApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     windowManager.removeListener(this);
+    _state.startupInteractionTrace = null;
+    _state.log.measureFlush = null;
+    _interactionTrace?.dispose();
     _state.removeListener(_onThemeModeChanged);
     // Toast callbacks can retain this root state across the next app session.
     // Finish them while AppState is still alive, before releasing its owner.
@@ -416,7 +428,11 @@ class _WebHtvAppState extends State<WebHtvApp>
       ),
       home: !_bootstrapped
           ? const _SplashPage()
-          : AppShell(state: _state, startup: widget.startup),
+          : AppShell(
+              state: _state,
+              startup: widget.startup,
+              interactionTrace: _interactionTrace,
+            ),
     );
   }
 }
@@ -483,10 +499,12 @@ class AppShell extends StatefulWidget {
     required this.state,
     required this.startup,
     this.pickLocalMediaFile,
+    this.interactionTrace,
   });
 
   final AppState state;
   final StartupArguments startup;
+  final StartupInteractionTrace? interactionTrace;
 
   /// 推送对话框里「选择本地文件…」用的文件选择器；`null` = 走原生 `file_picker`。
   ///
@@ -1678,8 +1696,9 @@ class _AppShellState extends State<AppShell> {
 
   void _selectDestination(int index) {
     if (!mounted) return;
+    final value = ShellSection.values[index];
+    if (_section != value) widget.interactionTrace?.dockSelected(value.name);
     setState(() {
-      final value = ShellSection.values[index];
       if (value == ShellSection.search) {
         _pendingSearchKeyword = null;
       }
@@ -1693,9 +1712,14 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _buildContent() {
+    final section = _section;
+    widget.interactionTrace?.dockBuilt(
+      section.name,
+      () => mounted && _isCurrentRoute && _section == section,
+    );
     switch (_section) {
       case ShellSection.home:
-        return HomePage(
+        final home = HomePage(
           state: _state,
           hasShellArtwork: true,
           onHeroBackdropChanged: (backdrop) {
@@ -1715,6 +1739,22 @@ class _AppShellState extends State<AppShell> {
               setState(() => _section = ShellSection.following),
           onImportConfig: _openConfigPage,
           onSearch: _searchFor,
+        );
+        final trace = widget.interactionTrace;
+        if (trace == null) return home;
+        return NotificationListener<ScrollUpdateNotification>(
+          onNotification: (update) {
+            if (update.depth == 0 &&
+                update.metrics.axis == Axis.vertical &&
+                (update.scrollDelta ?? 0) != 0) {
+              trace.homeScrolled(
+                () =>
+                    mounted && _isCurrentRoute && _section == ShellSection.home,
+              );
+            }
+            return false;
+          },
+          child: home,
         );
       case ShellSection.browse:
         return BrowsePage(state: _state, integratedHeader: true);

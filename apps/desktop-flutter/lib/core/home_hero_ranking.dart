@@ -74,6 +74,7 @@ class HomeUserPreferenceProfile {
 
   factory HomeUserPreferenceProfile.fromSignals({
     required List<PlaybackHistory> history,
+    HomeHeroHistory? preparedHistory,
     Map<int, ViewingMetadata> metadataByHistoryId = const {},
     List<Following> followings = const [],
     List<HomeInteractionSignal> interactions = const [],
@@ -118,11 +119,8 @@ class HomeUserPreferenceProfile {
     }
 
     // 1) 按作品聚合观看历史，避免同一部剧的多集把其他维度淹没。
-    final sortedHistory = [...history]
-      ..sort((a, b) {
-        final byTime = b.updatedAt.compareTo(a.updatedAt);
-        return byTime != 0 ? byTime : b.id.compareTo(a.id);
-      });
+    final sortedHistory =
+        preparedHistory?.newestFirst ?? newestHeroHistory(history);
     final historyWorkCount = <String, int>{};
     final representativeRows = <String, PlaybackHistory>{};
     for (final row in sortedHistory) {
@@ -250,21 +248,20 @@ PlaybackHistory? findMostRecentUnfinishedHistory({
   Iterable<Following> followings = const [],
   HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
   SkipSegments Function(PlaybackHistory)? skipSegmentsFor,
+  HomeHeroHistory? preparedHistory,
 }) {
-  final rows = history.toList()
-    ..sort((a, b) {
-      final byTime = b.updatedAt.compareTo(a.updatedAt);
-      return byTime != 0 ? byTime : b.id.compareTo(a.id);
-    });
+  final rows = preparedHistory?.newestFirst ?? newestHeroHistory(history);
+  final shows = preparedHistory?.followings ?? followings;
   final seenWorks = <String>{};
   for (final row in rows) {
     final workId = _historyWorkIdentity(row);
     if (workId.isEmpty || !seenWorks.add(workId)) continue;
-    if (isLatestAiredHeroEpisode(row, followings, lastAiredEpisodeFor)) {
+    if (preparedHistory?.isLatestEpisode(row) ??
+        isLatestAiredHeroEpisode(row, shows, lastAiredEpisodeFor)) {
       continue;
     }
     final episode = heroEpisodeNumber(row.episodeName);
-    final hasFollowing = followings.any(
+    final hasFollowing = shows.any(
       (f) => f.siteKey == row.siteKey && f.vodId == row.vodId,
     );
     final isTv =
@@ -272,7 +269,10 @@ PlaybackHistory? findMostRecentUnfinishedHistory({
     final isMovie =
         row.mediaType == 'movie' || (!isTv && row.mediaType.isEmpty);
     if (isMovie) {
-      if (isNearHeroContentEnd(row, skipSegmentsFor)) continue;
+      if (preparedHistory?.isFinishedMovie(row) ??
+          isNearHeroContentEnd(row, skipSegmentsFor)) {
+        continue;
+      }
       if (row.durationMs > 0 &&
           row.positionMs > 0 &&
           row.positionMs / row.durationMs < 0.95) {
@@ -305,6 +305,7 @@ List<HomeItem> rankHomeHeroCandidates({
   Iterable<Following> followings = const [],
   HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
   SkipSegments Function(PlaybackHistory)? skipSegmentsFor,
+  HomeHeroHistory? preparedHistory,
   HomeHeroItemFeatures Function(HomeItem item)? featuresFor,
   int maxCandidates = 120,
 }) {
@@ -312,6 +313,7 @@ List<HomeItem> rankHomeHeroCandidates({
     history: history,
     followings: followings,
     lastAiredEpisodeFor: lastAiredEpisodeFor,
+    preparedHistory: preparedHistory,
     skipSegmentsFor: skipSegmentsFor,
   );
 

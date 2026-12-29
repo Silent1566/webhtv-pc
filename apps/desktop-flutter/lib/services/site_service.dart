@@ -19,6 +19,7 @@ import '../core/playback_lines.dart';
 import '../core/protocol.dart';
 import '../core/request_cancellation.dart';
 import '../core/source_swap.dart';
+import '../core/startup_probe.dart';
 import 'android_playback_bridge.dart';
 import 'cancellable_probe_runtime.dart';
 import 'parse_service.dart';
@@ -133,7 +134,10 @@ class SiteService {
       final operation = body();
       final value = await (cancellation?.bind(operation) ?? operation);
       cancellation?.throwIfCancelled();
-      _record(siteKey, action, true, stopwatch.elapsed, null);
+      startupSync(
+        StartupTask.siteHealth,
+        () => _record(siteKey, action, true, stopwatch.elapsed, null),
+      );
       return SiteCallResult(value: value, latency: stopwatch.elapsed);
     } catch (error, stackTrace) {
       final effectiveError = cancellation?.reason ?? error;
@@ -147,7 +151,10 @@ class SiteService {
             );
       if (failure.kind != AppErrorKind.siteCancelled &&
           (recordUnsupported || failure.kind != AppErrorKind.siteUnsupported)) {
-        _record(siteKey, action, false, stopwatch.elapsed, failure.logLine);
+        startupSync(
+          StartupTask.siteHealth,
+          () => _record(siteKey, action, false, stopwatch.elapsed, failure.logLine),
+        );
       }
       throw failure;
     }

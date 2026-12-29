@@ -236,12 +236,10 @@ HomeFeed buildHomeFeed({
   // 少一处「同一部作品被判断两次」的机会。
   final claimed = _Claimed();
   final followingRail = _claim(_followingItems(followings), claimed);
-  final resumeRail = _claim(
-    _resumeItems(
-      history.where((row) => !parseSourceKey(row.sourceKey).isWebDav).toList(),
-      liveSiteKeys,
-    ),
-    claimed,
+  final resumeRail = _resumeItems(
+    history.where((row) => !parseSourceKey(row.sourceKey).isWebDav).toList(),
+    liveSiteKeys,
+    claimed.claimer,
   );
   final tmdbRail = _claim(
     _recommendationItems(tmdbRecommendations),
@@ -364,8 +362,17 @@ class HomeWorkClaimer {
   /// 第一次见到这部作品返回 true（并认领）；重复返回 false。
   bool claim(HomeItem item) {
     if (_keys.contains(item.key)) return false;
-    final work = _workKey(item);
-    final identity = _identityOf(item);
+    return _claimWork(item.key, item.title, _identityOf(item));
+  }
+
+  bool _claimResume(PlaybackHistory row) {
+    final key = homeHistoryKey(row);
+    if (_keys.contains(key)) return false;
+    return _claimWork(key, row.vodName, _historyIdentity(row));
+  }
+
+  bool _claimWork(String key, String title, String? identity) {
+    final work = _workKey(title, key);
     if (identity != null && _identities.contains(identity)) {
       // 同一身份的另一个站名：把它登记成这部作品的别名，否则「A 有身份、B 同身份、
       // C 只有同名」会留下 A 和 C（A 的标题与 C 的标题不同，单靠片名收不掉 C）。
@@ -379,7 +386,7 @@ class HomeWorkClaimer {
       if (identity != null &&
           claimed.isNotEmpty &&
           !claimed.contains(identity)) {
-        _keys.add(item.key);
+        _keys.add(key);
         _identities.add(identity);
         return true;
       }
@@ -387,7 +394,7 @@ class HomeWorkClaimer {
       return false;
     }
     _works[work] = <String>{?identity};
-    _keys.add(item.key);
+    _keys.add(key);
     if (identity != null) _identities.add(identity);
     return true;
   }
@@ -425,9 +432,9 @@ List<HomeItem> _claim(
 ///
 /// 归一后为空（标题全是标点、或干脆没有名字）时退回条目自己的 key，
 /// 否则所有「没名字」的条目会互相吞掉，只剩一条。
-String _workKey(HomeItem item) {
-  final title = homeWorkKey(item.title);
-  return title.isEmpty ? item.key : title;
+String _workKey(String title, String fallback) {
+  final work = homeWorkKey(title);
+  return work.isEmpty ? fallback : work;
 }
 
 /// 首页判断「这是同一部作品吗」的归一化片名。
@@ -449,21 +456,21 @@ String homeWorkKey(String title) {
 }
 
 /// 条目的 TMDB 身份键；没有身份时返回 null（续播看历史行，推荐看 TMDB 条目）。
-String? _identityOf(HomeItem item) {
-  final history = item.history;
-  if (history != null && history.hasTmdbIdentity) {
-    return '${history.mediaType}:${history.tmdbId}';
-  }
-  return item.entry?.item.identity?.key;
-}
+String? _identityOf(HomeItem item) =>
+    _historyIdentity(item.history) ?? item.entry?.item.identity?.key;
+
+String? _historyIdentity(PlaybackHistory? row) =>
+    row != null && row.hasTmdbIdentity
+        ? '${row.mediaType}:${row.tmdbId}'
+        : null;
 
 /// 续播候选：过滤 + 按最近播放降序（02 §2.1-2）。
 ///
-/// 「同标题留哪一条」与「轨道截到几条」都交给 [_claim] 统一处理，
-/// 不在这里写成第二份规则——hero 与轨道对同一件事只会有一个答案。
+/// 复用同一份认领规则。重复行仍可登记别名，但只有入轨的作品需要生成文案。
 List<HomeItem> _resumeItems(
   List<PlaybackHistory> history,
   Set<String> liveSiteKeys,
+  HomeWorkClaimer claimer,
 ) {
   final rows =
       history
@@ -476,7 +483,13 @@ List<HomeItem> _resumeItems(
           // 同一个顺序，否则「同一部剧有时在前有时在后」永远查不出来。
           return byTime != 0 ? byTime : b.id.compareTo(a.id);
         });
-  return [for (final row in rows) _resumeItem(row)];
+  final taken = <HomeItem>[];
+  for (final row in rows) {
+    if (!claimer._claimResume(row)) continue;
+    taken.add(_resumeItem(row));
+    if (taken.length == _railMax) break;
+  }
+  return taken;
 }
 
 /// 0 < progress < 0.95 才算看到一半（02 §1 I3）。
@@ -612,6 +625,63 @@ HomeItem? _recommendationItem(RecommendationEntry entry) {
 
 typedef HomeAiredEpisode = ({int season, int episode});
 
+/// 单次投影内共享。按行而非作品记追平状态，同一剧的不同集不能互相覆盖。
+class HomeHeroHistory {
+  HomeHeroHistory(
+    Iterable<PlaybackHistory> history, {
+    this.followings = const [],
+    HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
+    SkipSegments Function(PlaybackHistory)? skipSegmentsFor,
+  }) : _history = history is List<PlaybackHistory> ? history : history.toList() {
+    // 只复用原始集名的解析结果（含未识别）；片名季号回退和追平判断仍逐行做。
+    final labels = <String, HomeAiredEpisode>{};
+    for (final row in _history) {
+      if (row.mediaType != 'movie') {
+        final label = labels[row.episodeName] ??= _heroEpisodeLabel(row);
+        if (_isLatestEpisode(row, label, followings, lastAiredEpisodeFor)) {
+          _latestEpisodes.add(row);
+          continue;
+        }
+        if (row.mediaType.isNotEmpty || label.episode > 0) continue;
+      }
+      if (isNearHeroContentEnd(row, skipSegmentsFor)) {
+        _finishedMovies.add(row);
+      }
+    }
+  }
+
+  final List<PlaybackHistory> _history;
+  final Iterable<Following> followings;
+  final _latestEpisodes = Set<PlaybackHistory>.identity();
+  final _finishedMovies = Set<PlaybackHistory>.identity();
+  late final List<PlaybackHistory> newestFirst = newestHeroHistory(_history);
+
+  bool isLatestEpisode(PlaybackHistory row) => _latestEpisodes.contains(row);
+  bool isFinishedMovie(PlaybackHistory row) => _finishedMovies.contains(row);
+
+  // 冷启动预热条目可能还没有类型，沿用仅按作品匹配的排除规则。
+  bool excludesPrewarm(HomeItem item) =>
+      _latestEpisodes.any((row) => matchesHeroHistory(item, row)) ||
+      _finishedMovies.any((row) => matchesHeroHistory(item, row));
+
+  bool _excludesCandidate(HomeItem item) =>
+      _latestEpisodes.any((row) => matchesHeroHistory(item, row)) ||
+      _finishedMovies.any((row) {
+        final isMovie =
+            row.mediaType == 'movie' ||
+            item.entry?.item.mediaType == TmdbMediaType.movie;
+        return item.following == null &&
+            isMovie &&
+            matchesHeroHistory(item, row);
+      });
+}
+
+List<PlaybackHistory> newestHeroHistory(Iterable<PlaybackHistory> history) =>
+    history.toList()..sort((a, b) {
+      final byTime = b.updatedAt.compareTo(a.updatedAt);
+      return byTime != 0 ? byTime : b.id.compareTo(a.id);
+    });
+
 /// 轮播的待检池：保留原首批顺序，再用轨道与热门中的后续作品补位。
 /// 这里只投影候选，图片是否真实高清可用由展示层解码判定；不改轨道。
 List<HomeItem> homeHeroCandidates(
@@ -621,30 +691,15 @@ List<HomeItem> homeHeroCandidates(
   Iterable<Following> followings = const [],
   HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
   SkipSegments Function(PlaybackHistory)? skipSegmentsFor,
+  HomeHeroHistory? preparedHistory,
 }) {
-  final latestEpisodes = <PlaybackHistory>[];
-  final finishedMovies = <PlaybackHistory>[];
-  for (final row in history) {
-    if (isLatestAiredHeroEpisode(row, followings, lastAiredEpisodeFor)) {
-      latestEpisodes.add(row);
-    } else if ((row.mediaType == 'movie' ||
-            (row.mediaType.isEmpty &&
-                heroEpisodeNumber(row.episodeName) <= 0)) &&
-        isNearHeroContentEnd(row, skipSegmentsFor)) {
-      finishedMovies.add(row);
-    }
-  }
-
-  bool isExcluded(HomeItem item) =>
-      latestEpisodes.any((row) => matchesHeroHistory(item, row)) ||
-      finishedMovies.any((row) {
-        final isMovie =
-            row.mediaType == 'movie' ||
-            item.entry?.item.mediaType == TmdbMediaType.movie;
-        return item.following == null &&
-            isMovie &&
-            matchesHeroHistory(item, row);
-      });
+  final decisions = preparedHistory ??
+      HomeHeroHistory(
+        history,
+        followings: followings,
+        lastAiredEpisodeFor: lastAiredEpisodeFor,
+        skipSegmentsFor: skipSegmentsFor,
+      );
 
   final claimer = HomeWorkClaimer();
   return [
@@ -653,7 +708,7 @@ List<HomeItem> homeHeroCandidates(
       for (final rail in feed.rails) ...rail.items,
       ...hot,
     ])
-      if (!isExcluded(item) && claimer.claim(item)) item,
+      if (!decisions._excludesCandidate(item) && claimer.claim(item)) item,
   ].take(120).toList();
 }
 
@@ -678,8 +733,27 @@ bool isLatestAiredHeroEpisode(
   HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
 ) {
   if (row.mediaType == 'movie') return false;
-  final episode = heroEpisodeNumber(row.episodeName);
-  final episodeSeason = sourceSeasonNumber(row.episodeName);
+  return _isLatestEpisode(
+    row,
+    _heroEpisodeLabel(row),
+    followings,
+    lastAiredEpisodeFor,
+  );
+}
+
+HomeAiredEpisode _heroEpisodeLabel(PlaybackHistory row) {
+  final name = row.episodeName;
+  return (episode: heroEpisodeNumber(name), season: sourceSeasonNumber(name));
+}
+
+bool _isLatestEpisode(
+  PlaybackHistory row,
+  HomeAiredEpisode label,
+  Iterable<Following> followings,
+  HomeAiredEpisode? Function(TmdbIdentity)? lastAiredEpisodeFor,
+) {
+  final episode = label.episode;
+  final episodeSeason = label.season;
   final season = episodeSeason > 0
       ? episodeSeason
       : sourceSeasonNumber(row.vodName);

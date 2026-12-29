@@ -501,16 +501,44 @@ void main() {
       );
       session.attach();
 
+      final sizes = <int>[];
+      final leads = <String>[];
+      final hints = <String>[];
+      void observe() {
+        final hint = session.startupDecodeHint;
+        if (hint != null) {
+          expect(session.startupDecodeBytes, isNotEmpty);
+        } else {
+          expect(session.startupDecodeBytes, isNull);
+        }
+        if (hint != null) hints.add(hint);
+        final items = session.project(headerRules: const []).heroItems;
+        if (items.isEmpty || sizes.lastOrNull == items.length) return;
+        sizes.add(items.length);
+        leads.add(items.first.key);
+      }
+
+      session.addListener(observe);
       await tester.runAsync(() async {
         session.project(headerRules: const []);
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await sessionCache.readAsync('barrier');
+        await prewarmStore.readAsync('barrier');
+        await HomeHeroStartupCache(directory: dir).readAsync('barrier');
       });
+      session.removeListener(observe);
+      expect(sizes, [1, 6], reason: '首个已校验的在追条目不等整批完成');
+      expect(leads, [resumeKey, resumeKey]);
       final restored = session.project(headerRules: const []);
       // 1 条续播 + 5 条未被屏蔽/未看的 AI 推荐 = 6 条直接本地秒开（突破旧版 3 条上限）！
       expect(restored.heroItems, hasLength(6));
       expect(restored.heroItems.first.title, '在追剧集');
       expect(restored.heroItems.first.history?.positionMs, 360000);
       expect(restored.heroItems.first.backdrop, startsWith('file://'));
+      expect(hints, [
+        restored.heroItems.first.backdrop,
+      ], reason: '只在首条校验通知内允许提前解码匹配的在追图');
+      expect(session.startupDecodeHint, isNull);
+      expect(session.startupDecodeBytes, isNull);
       expect(restored.heroItems[1].title, '冷启动推荐1');
       expect(restored.heroItems[1].overview, '冷启动简介1');
       expect(restored.heroItems[1].tags, ['剧情', '悬疑']);
@@ -792,10 +820,22 @@ void main() {
         (_, _) async => const HomeHeroArtEvidence(width: 1280, height: 720),
       );
       session.attach();
+      final coldSizes = <int>[];
+      void recordColdSize() {
+        expect(session.startupDecodeHint, isNull, reason: '未通过显示过滤的推荐不抢先解码');
+        final items = session.project(headerRules: const []).heroItems;
+        if (items.isNotEmpty && coldSizes.lastOrNull != items.length) {
+          coldSizes.add(items.length);
+        }
+      }
+
+      session.addListener(recordColdSize);
       await tester.runAsync(() async {
         session.project(headerRules: const []);
         await events.restored.future.timeout(const Duration(seconds: 5));
       });
+      session.removeListener(recordColdSize);
+      expect(coldSizes, [1, 12], reason: '没有续播时也要先给首张，再交付完整轮播');
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);

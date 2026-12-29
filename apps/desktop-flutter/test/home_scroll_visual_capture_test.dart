@@ -90,7 +90,13 @@ Directory _evidenceDir() {
   var root = Directory.current;
   for (var hop = 0; hop < 6; hop++) {
     if (Directory('${root.path}/apps/desktop-flutter').existsSync()) {
-      return Directory('${root.path}/.local/home-pagination');
+      final base = Directory('${root.path}/.local/home-pagination');
+      final run = Platform.environment['HOME_SCROLL_CAPTURE_RUN'];
+      if (run == null) return base;
+      if (!RegExp(r'^capture-[a-z0-9-]{1,48}$').hasMatch(run)) {
+        throw StateError('Invalid capture name');
+      }
+      return Directory('${base.path}/$run');
     }
     root = root.parent;
   }

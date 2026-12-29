@@ -17,6 +17,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -555,7 +556,7 @@ class ConfigImportService {
           retryable: true,
         );
       }
-      final document = parseConfigDocument(resolved.configJson);
+      final document = await _parseImportedText(resolved.configJson);
       return ImportedConfig(
         origin: source.value,
         document: document,
@@ -576,7 +577,7 @@ class ConfigImportService {
         lastModified: fetched.lastModified,
       );
     }
-    final document = parseConfigDocument(fetched.text);
+    final document = await _parseImportedText(fetched.text);
     return ImportedConfig(
       origin: fetched.origin,
       document: document,
@@ -586,6 +587,13 @@ class ConfigImportService {
       etag: fetched.etag,
       lastModified: fetched.lastModified,
     );
+  }
+
+  // 下载完成后仍要解包、校验和构造全部站点。只将大文本送到后台，
+  // 不捕获 loader、HTTP 客户端或猫源运行时；小配置不付出启动 isolate 的开销。
+  static Future<ConfigDocument> _parseImportedText(String text) async {
+    if (text.length < 16 * 1024) return parseConfigDocument(text);
+    return Isolate.run(() => parseConfigDocument(text), debugName: 'config-parse');
   }
 
   /// 展开配置仓库的指定条目。

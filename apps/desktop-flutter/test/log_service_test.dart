@@ -38,6 +38,28 @@ void main() {
 
   String readLog() => File('${temp.path}/webhtv-pc.log').readAsStringSync();
 
+  test('批量落盘只计有内容的同步刷盘，空刷及解绑不触发统计', () async {
+    final log = await openService();
+    addTearDown(log.dispose);
+    log.flush();
+    var calls = 0;
+    log.measureFlush = (action) {
+      calls++;
+      action();
+    };
+    log.flush();
+    expect(calls, 0);
+    log.info('one');
+    log.info('two');
+    log.flush();
+    expect(calls, 1);
+    log.measureFlush = null;
+    log.info('three');
+    log.flush();
+    expect(calls, 1);
+    expect(readLog(), contains('three'));
+  });
+
   group('落盘性能（170 条站点明细是真实触发场景）', () {
     test('170 条日志入队远快于逐条同步写（旧实现 1452ms）', () async {
       final log = await openService();

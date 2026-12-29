@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -109,7 +110,9 @@ class HomeHeroStartupCache {
   /// Reads at most the namespace index bound and [_maxEntries] images of at
   /// most 6 MiB each.
   /// Image decoding belongs exclusively to save, never the startup read path.
-  List<CachedHomeHero> read(String scope) {
+  List<CachedHomeHero> read(String scope) => _read(scope, null);
+
+  List<CachedHomeHero> _read(String scope, (SendPort, bool)? first) {
     try {
       if (!_validScope(scope) || !_safeDirectory(create: false)) return [];
       final bytes = _readBounded(
@@ -128,8 +131,14 @@ class HomeHeroStartupCache {
       final result = <CachedHomeHero>[];
       for (final value in (raw['entries'] as List).take(_maxEntries)) {
         try {
-          final item = _readEntry(value, scopeHash);
-          if (item != null) result.add(item);
+          final entry = _readEntry(value, scopeHash);
+          if (entry == null) continue;
+          final (item, bytes) = entry;
+          if (result.isEmpty && first != null) {
+            final payload = first.$2 ? TransferableTypedData.fromList([bytes]) : null;
+            first.$1.send((item, payload));
+          }
+          result.add(item);
         } on Object {
           // A bad entry must not hide its valid siblings.
         }
@@ -142,20 +151,49 @@ class HomeHeroStartupCache {
 
   /// Post-save validation may hash up to 72 MiB; keep it off the UI isolate.
   /// Queue it with writes so prune/clear cannot race an in-flight validation.
-  Future<List<CachedHomeHero>> readAsync(String scope) {
+  /// [onFirst] 只交付首个完整校验过的条目。其余图片在同一后台读取中继续验证。
+  /// [onValidatedLead] 复用首条已验原图（最多 6 MiB）；不将字节存入快照列表。
+  Future<List<CachedHomeHero>> readAsync(
+    String scope, {
+    void Function(CachedHomeHero)? onFirst,
+    void Function(CachedHomeHero, Uint8List)? onValidatedLead,
+  }) {
     final generation = _writer.generation;
     final path = _directory.path;
     final maxEntries = _maxEntries;
     final maxIndexBytes = _maxIndexBytes;
     final reading = _writer.tail.then((_) async {
       if (generation != _writer.generation) return <CachedHomeHero>[];
-      final result = await _readCacheInBackground(
-        path,
-        maxEntries,
-        maxIndexBytes,
-        scope,
-      );
-      return generation == _writer.generation ? result : <CachedHomeHero>[];
+      final first = onFirst == null && onValidatedLead == null ? null : ReceivePort();
+      final delivered = Completer<void>();
+      first?.listen((value) {
+        final (image, data) = value as (CachedHomeHero, TransferableTypedData?);
+        try {
+          if (generation != _writer.generation) return;
+          if (onFirst != null) Zone.current.runUnaryGuarded(onFirst, image);
+          if (onValidatedLead != null && data != null && generation == _writer.generation) {
+            Zone.current.runBinaryGuarded(
+              onValidatedLead, image, data.materialize().asUint8List(),
+            );
+          }
+        } finally {
+          delivered.complete();
+        }
+      });
+      try {
+        final result = await _readCacheInBackground(
+          path,
+          maxEntries,
+          maxIndexBytes,
+          scope,
+          first == null ? null : (first.sendPort, onValidatedLead != null),
+        );
+        // 非空结果必先发送首条；不同端口接收顺序不保证，不能抢先关掉字节通道。
+        if (first != null && result.isNotEmpty) await delivered.future;
+        return generation == _writer.generation ? result : <CachedHomeHero>[];
+      } finally {
+        first?.close();
+      }
     });
     _writer.tail = reading.then<void>((_) {}, onError: (Object _) {});
     return reading.catchError((Object _) => <CachedHomeHero>[]);
@@ -318,7 +356,7 @@ class HomeHeroStartupCache {
     return _writer.tail;
   }
 
-  CachedHomeHero? _readEntry(Object? value, String scopeHash) {
+  (CachedHomeHero, Uint8List)? _readEntry(Object? value, String scopeHash) {
     if (value is! Map) return null;
     final key = value['key'];
     final url = value['sourceUrl'];
@@ -376,7 +414,7 @@ class HomeHeroStartupCache {
         !actual.isEligible) {
       return null;
     }
-    return CachedHomeHero(
+    final item = CachedHomeHero(
       key: key,
       sourceUrl: url,
       filePath: path,
@@ -387,6 +425,7 @@ class HomeHeroStartupCache {
       width: width,
       height: height,
     );
+    return (item, bytes);
   }
 
   bool _safeDirectory({required bool create}) {
@@ -696,13 +735,14 @@ Future<List<CachedHomeHero>> _readCacheInBackground(
   int maxEntries,
   int maxIndexBytes,
   String scope,
+  (SendPort, bool)? first,
 ) => Isolate.run(
   () => HomeHeroStartupCache._(
     directory: Directory(p.dirname(path)),
     namespace: p.basename(path),
     maxEntries: maxEntries,
     maxIndexBytes: maxIndexBytes,
-  ).read(scope),
+  )._read(scope, first),
 );
 
 class _Writer {
