@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:webhtv_pc/core/protocol.dart';
@@ -28,6 +30,7 @@ class _TailState extends AppState {
     api: 'https://fixture.invalid/api',
   );
   bool paged = false;
+  Completer<void>? hotReady;
   bool empty = false;
   int loadMoreCalls = 0;
 
@@ -62,8 +65,15 @@ class _TailState extends AppState {
   @override
   Future<void> loadHome(Site site) async {}
   @override
-  Future<List<SearchSuggestItem>> homeHotRank(HotRankCategory category) async =>
-      const [];
+  Future<List<SearchSuggestItem>> homeHotRank(HotRankCategory category) async {
+    final gate = hotReady;
+    if (gate == null) return const [];
+    await gate.future;
+    return List.generate(
+      30,
+      (i) => SearchSuggestItem(title: '${category.name}热门$i'),
+    );
+  }
 }
 
 void main() {
@@ -189,6 +199,81 @@ void main() {
       reason: 'Real cards continue through the Dock band at ordinary scroll',
     );
   }
+
+  testWidgets('首页三榜同时到达时不创建远离首屏的海报，滚动后仍可用', (tester) async {
+    final gate = state.hotReady = Completer<void>();
+    await mount(
+      tester,
+      HomePage(
+        state: state,
+        onOpenBrowse: () {},
+        onOpenHistory: () {},
+        onOpenFollowing: () {},
+        onImportConfig: () {},
+        onSearch: (_) {},
+        heroImageLoader: (_, _) async => null,
+      ),
+    );
+    final all = find.byType(HomeRailView, skipOffstage: false);
+    expect(all, findsOneWidget);
+    final firstRailCards = find.descendant(
+      of: all.first,
+      matching: find.byType(HomePosterCard, skipOffstage: false),
+      skipOffstage: false,
+    );
+    final before = tester.widgetList<HomePosterCard>(firstRailCards).toList();
+    expect(before, isNotEmpty);
+    gate.complete();
+    await tester.idle();
+    await tester.pump();
+    expect(all, findsNWidgets(4));
+    final after = tester.widgetList<HomePosterCard>(firstRailCards).toList();
+    expect(after.map((c) => c.item.key), before.map((c) => c.item.key));
+    final rebuilt = after.where((card) => !before.contains(card)).length;
+    expect(rebuilt, 0, reason: '三榜返回时不重建已有的 ${before.length} 张未变海报');
+    final area = find.byKey(const ValueKey('home-scroll'));
+    final position = scrollOf(tester, area).position;
+    final rails = tester.widgetList<HomeRailView>(all);
+    expect(rails.skip(1).map((view) => view.rail.items.length), [30, 30, 30]);
+    final last = find.byKey(
+      const ValueKey('home-rail-sliver-hotVariety'),
+      skipOffstage: false,
+    );
+    final posters = find.descendant(
+      of: last,
+      skipOffstage: false,
+      matching: find.byType(HomePosterCard, skipOffstage: false),
+    );
+    final bottom = tester.getBottomLeft(area).dy;
+    final distance = tester.getTopLeft(all.last).dy - bottom;
+    expect(distance, greaterThan(250));
+    expect(posters, findsNothing);
+    final extent = position.maxScrollExtent;
+    // 真正派发滚轮：最后一行进入预取区但还没露头时，海报就应挂载。
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        kind: PointerDeviceKind.mouse,
+        position: tester.getCenter(area),
+        scrollDelta: Offset(0, distance - 100),
+      ),
+    );
+    await tester.pump();
+    expect(position.pixels, greaterThan(0));
+    expect(tester.getTopLeft(all.last).dy, greaterThan(bottom));
+    expect(posters, findsWidgets);
+    position.jumpTo(extent);
+    await settle(tester);
+    expect(posters, findsWidgets);
+    expect(position.maxScrollExtent, extent);
+    final row = scrollOf(tester, last).position;
+    row.jumpTo(240);
+    await tester.pump();
+    position.jumpTo(0);
+    await settle(tester);
+    position.jumpTo(extent);
+    await settle(tester);
+    expect(scrollOf(tester, last).position.pixels, 240);
+  });
 
   for (final scoped in [false, true]) {
     testWidgets('Home final sliver adds only scoped tail: $scoped', (

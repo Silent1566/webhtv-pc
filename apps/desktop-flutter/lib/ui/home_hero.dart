@@ -123,9 +123,13 @@ class _HomeHeroState extends State<HomeHero> {
 
   bool _reduced = false;
 
-  /// 已经发过预载的图片地址。按 URL 去重：同一张图不会重复预载，
-  /// 条目换掉时也不会把整套再拉一遍。
-  final Set<String> _preloaded = <String>{};
+  /// 同址横图用原图，竖版海报按显示宽度解码，两者不能共用预载记录。
+  final _preloaded = <({String url, int? cacheWidth})>{};
+
+  double get _posterHeight => (widget.height * 0.62).clamp(240.0, 560.0);
+  double get _posterWidth => _posterHeight * 2 / 3;
+  int get _posterCacheWidth =>
+      (_posterWidth * MediaQuery.devicePixelRatioOf(context)).round();
 
   @override
   void initState() {
@@ -144,9 +148,9 @@ class _HomeHeroState extends State<HomeHero> {
     _preloadAround(_index);
   }
 
-  /// 预载「当前这张 + 下一张」（用户 2026-11-19 反馈：切到那张才开始加载）。
+  /// 预载当前、前后各一张，以及本地文件的下下张。
   ///
-  /// 只预载相邻两张而不是全部：hero 现在最多 12 张，一次性把 12 张图拉下来
+  /// 只预载相邻几张而不是全部：hero 现在最多 12 张，一次性把 12 张图拉下来
   /// 会把首屏带宽吃光，反而让第一张更慢。相邻预载在用户看完一张（默认 8 秒）
   /// 的时间里足够下完下一张。
   ///
@@ -161,14 +165,24 @@ class _HomeHeroState extends State<HomeHero> {
       for (final item in items)
         ?(_nonEmpty(item.backdrop) ?? _nonEmpty(item.poster)),
     };
-    _preloaded.removeWhere((url) => !activeUrls.contains(url));
+    late final posterWidth = _posterCacheWidth;
+    _preloaded.removeWhere(
+      (key) =>
+          !activeUrls.contains(key.url) ||
+          (key.cacheWidth != null && key.cacheWidth != posterWidth),
+    );
     final len = items.length;
+    // 首页有独立背景层。首帧还在等解码时，只加载当前图；换项后只认新图的回调。
+    final waitingForBackdrop =
+        widget.presentedItemKey != null &&
+        _nonEmpty(items[index % len].backdrop) != null &&
+        !_presentationReady;
     final targets = <int>{
       index % len,
-      (index + 1) % len,
-      (index - 1 + len) % len,
+      if (!waitingForBackdrop) (index + 1) % len,
+      if (!waitingForBackdrop) (index - 1 + len) % len,
     };
-    if (len > 2) {
+    if (!waitingForBackdrop && len > 2) {
       final ahead = items[(index + 2) % len];
       final aheadUrl = _nonEmpty(ahead.backdrop) ?? _nonEmpty(ahead.poster);
       if (aheadUrl != null && Uri.tryParse(aheadUrl)?.scheme == 'file') {
@@ -177,11 +191,25 @@ class _HomeHeroState extends State<HomeHero> {
     }
     for (final at in targets) {
       final item = items[at];
-      final url = _nonEmpty(item.backdrop) ?? _nonEmpty(item.poster);
-      if (url == null || !_preloaded.add(url)) continue;
+      final backdrop = _nonEmpty(item.backdrop);
+      final url = backdrop ?? _nonEmpty(item.poster);
+      if (url == null) continue;
+      final cacheWidth = backdrop == null ? posterWidth : null;
+      if (!_preloaded.add((url: url, cacheWidth: cacheWidth))) continue;
+      final provider = posterImageProvider(
+        url,
+        headers: imageHeadersOrNull(context, url),
+        cacheWidth: cacheWidth,
+      );
+      // 外层背景先取了当前横图时，不再为同一帧挂预热监听。未命中仍立即预热。
+      // 横图不缩放，FileImage / NetworkImage 自身就是缓存键。
+      if (!widget.paintImage && at == index && backdrop != null) {
+        final status = imageCache.statusForKey(provider);
+        if (status.live && (status.pending || status.keepAlive)) continue;
+      }
       unawaited(
         precacheImage(
-          posterImageProvider(url, headers: imageHeadersOrNull(context, url)),
+          provider,
           context,
           // 预载失败**必须**就地吞掉：图本身有 `PosterImage` 的兜底，预载只是
           // 提前暖缓存；不吞的话一次网络抖动会在控制台（以及 widget 测试里）
@@ -254,7 +282,9 @@ class _HomeHeroState extends State<HomeHero> {
   }
 
   void _onPresentedItemChanged() {
-    if (mounted) _syncTimer();
+    if (!mounted) return;
+    _syncTimer();
+    if (_presentationReady) _preloadAround(_index);
   }
 
   void _onLocalFirstFrame(HomeItem item) {
@@ -265,7 +295,9 @@ class _HomeHeroState extends State<HomeHero> {
     }
     final current = widget.items[_index % widget.items.length];
     final url = _nonEmpty(item.backdrop) ?? _nonEmpty(item.poster);
-    if (url != (_nonEmpty(current.backdrop) ?? _nonEmpty(current.poster))) return;
+    if (url != (_nonEmpty(current.backdrop) ?? _nonEmpty(current.poster))) {
+      return;
+    }
     _localPresentedKey = item.key;
     _localPresentedUrl = url;
     _syncTimer();
@@ -426,8 +458,8 @@ class _HomeHeroState extends State<HomeHero> {
     // 62% 高、海报再取 52%，小窗口下只剩一张 160 高的缩略图。上限 560 仍是「别把
     // 站点海报放大成糊图」——常见 300×450 的海报按 560 高渲染约 1.9 倍，再多就看得出
     // 像素了。
-    final double tileHeight = (widget.height * 0.62).clamp(240.0, 560.0);
-    final double tileWidth = tileHeight * 2 / 3;
+    final tileHeight = _posterHeight;
+    final tileWidth = _posterWidth;
     return GestureDetector(
       // 横向拖/甩切张。必须 opaque：没有背景图时 hero 的 Stack 只有内容块可命中，
       // 「在画面上横扫一把」会落空。纵向滚动不会被抢——纵向 drag 一启动就赢下
@@ -528,12 +560,7 @@ class _HomeHeroState extends State<HomeHero> {
                                   onFirstFrame: () => _onLocalFirstFrame(item),
                                   onImageError: () => _onLocalFirstFrame(item),
                                   // 按显示尺寸解码：既不欠采样，也不留原图尺寸的位图。
-                                  cacheWidth:
-                                      (tileWidth *
-                                              MediaQuery.devicePixelRatioOf(
-                                                context,
-                                              ))
-                                          .round(),
+                                  cacheWidth: _posterCacheWidth,
                                 ),
                               ),
                             ),

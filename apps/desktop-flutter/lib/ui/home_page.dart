@@ -37,6 +37,7 @@ import 'home_backdrop.dart';
 import 'history_cross_source.dart';
 import 'history_entry_detail.dart';
 import 'home_hero.dart';
+import 'home_hero_frame_trace.dart';
 import 'home_hero_image_probe.dart';
 import 'image_header_scope.dart';
 import 'poster_image.dart' show posterImageProvider;
@@ -103,6 +104,8 @@ class _HomePageState extends State<HomePage> {
   final ValueNotifier<String?> _presentedHeroKey = ValueNotifier(null);
   HomeItem? _wantedHeroFrame;
   Stopwatch? _heroFrameClock;
+  HomeHeroFrameTrace? _localFrameTrace;
+  PrimedHeroFrame? _primed;
 
   void _onHeroFirstFrame(HomeItem item) {
     if (!mounted ||
@@ -115,6 +118,11 @@ class _HomePageState extends State<HomePage> {
       'event=frame_presented index=${_session.heroIndex.value} loadMs=${_heroFrameClock?.elapsedMilliseconds ?? 0}',
       scope: 'home-carousel',
     );
+    final trace = _localFrameTrace;
+    if (trace != null) {
+      _localFrameTrace = null;
+      _session.recordFirstLocalFrame(trace.report());
+    }
     _presentedHeroKey.value = item.key;
   }
 
@@ -125,14 +133,24 @@ class _HomePageState extends State<HomePage> {
     ValueChanged<HomeItem> onImageError,
   ) {
     final url = item?.backdrop?.trim() ?? '';
-    final stream = url.isEmpty
+    final provider = url.isEmpty
         ? null
-        : posterImageProvider(
-            url,
-            headers: imageHeadersOrNull(context, url),
-          ).resolve(createLocalImageConfiguration(context));
+        : posterImageProvider(url, headers: imageHeadersOrNull(context, url));
+    final primed = _primed;
+    _primed = null;
+    final matched = primed != null && provider == primed.file;
+    final trace = provider is FileImage && _session.needsLocalFrameTrace
+        ? _localFrameTrace ??= matched ? primed.trace : HomeHeroFrameTrace()
+        : null;
+    final observed = trace != null && provider is FileImage
+        ? trace.provider(provider)
+        : provider;
+    final stream = matched
+        ? primed.stream
+        : observed?.resolve(createLocalImageConfiguration(context));
     if (stream?.key == _heroBackdropStream?.key &&
         item?.key == _heroBackdropItemKey) {
+      primed?.dispose();
       return;
     }
     _stopWatchingHeroBackdrop();
@@ -140,15 +158,16 @@ class _HomePageState extends State<HomePage> {
     void report(Widget? layer) {
       if (_shellHeroBackdrop == layer) return;
       _shellHeroBackdrop = layer;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      handOffHeroBackdrop(() {
         if (mounted && _shellHeroBackdrop == layer) {
+          if (layer != null) trace?.handedOff();
           widget.onHeroBackdropChanged?.call(layer);
         }
       });
-      WidgetsBinding.instance.ensureVisualUpdate();
     }
 
     if (stream == null) {
+      primed?.dispose();
       report(null);
       return;
     }
@@ -156,7 +175,10 @@ class _HomePageState extends State<HomePage> {
     final listener = ImageStreamListener(
       (image, _) {
         image.dispose();
-        if (!hasFrame) report(backdrop);
+        if (!hasFrame) {
+          trace?.decoded();
+          report(backdrop);
+        }
         hasFrame = true;
       },
       onError: (_, _) {
@@ -168,6 +190,7 @@ class _HomePageState extends State<HomePage> {
     _heroBackdropItemKey = item?.key;
     _heroBackdropListener = listener;
     stream.addListener(listener);
+    primed?.dispose();
     // 已有解码背景时保留上一张直到下一张就绪，避免切张瞬间黑屏闪断与双次重建。
     if (!hasFrame && _shellHeroBackdrop == null) report(null);
   }
@@ -202,7 +225,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onSessionChanged() {
-    if (mounted && _isCurrentRoute) setState(() {});
+    if (!mounted || !_isCurrentRoute) return;
+    final hint = _session.startupDecodeHint;
+    if (hint != null &&
+        widget.onHeroBackdropChanged != null &&
+        _primed == null &&
+        _session.needsLocalFrameTrace) {
+      final provider = posterImageProvider(hint);
+      if (provider is FileImage) {
+        _primed = PrimedHeroFrame(
+          provider,
+          HomeHeroFrameTrace(),
+          verifiedBytes: _session.startupDecodeBytes,
+        );
+      }
+    }
+    setState(() {});
   }
 
   /// 图片请求头来自当前配置；会话按它算快照 scope 与图片地址。
@@ -213,6 +251,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    _primed?.dispose();
     _stopWatchingHeroBackdrop();
     _presentedHeroKey.dispose();
     // 会话归 AppState 所有：退出页面只解除订阅，**不取消在途任务**——否则切到
@@ -220,6 +259,21 @@ class _HomePageState extends State<HomePage> {
     _session.removeListener(_onSessionChanged);
     _session.detach();
     super.dispose();
+  }
+
+  // 每轮内容更新只创建一次两种布局。纵向滚动时仍返回同一个 widget，
+  // 不让每一像素的约束变化都触发横向列表重建。
+  Widget _railSliver({
+    required Key key,
+    required HomeRailView Function(bool) builder,
+  }) {
+    late final ready = SliverToBoxAdapter(child: builder(true));
+    late final deferred = SliverToBoxAdapter(child: builder(false));
+    return SliverLayoutBuilder(
+      key: key,
+      builder: (_, constraints) =>
+          constraints.remainingCacheExtent > 0 ? ready : deferred,
+    );
   }
 
   @override
@@ -275,6 +329,7 @@ class _HomePageState extends State<HomePage> {
                     if (_wantedHeroFrame?.key != item?.key ||
                         _wantedHeroFrame?.backdrop != item?.backdrop) {
                       _wantedHeroFrame = item;
+                      _localFrameTrace = null;
                       _heroFrameClock = Stopwatch()..start();
                       _presentedHeroKey.value = null;
                     }
@@ -359,9 +414,10 @@ class _HomePageState extends State<HomePage> {
                       key: const ValueKey('home-ai-sliver'),
                       child: _homeAiRecommendations(),
                     ),
-                  SliverToBoxAdapter(
+                  _railSliver(
                     key: ValueKey('home-rail-sliver-${rail.kind.name}'),
-                    child: HomeRailView(
+                    builder: (inRange) => HomeRailView(
+                      inRange: inRange,
                       key: ValueKey(
                         'home-rail-${rail.kind.name}-${switch (rail.kind) {
                           HomeRailKind.recommendTmdb => _session.tmdbHome.pagingKey(_session.tmdbHome.recommendationKind),

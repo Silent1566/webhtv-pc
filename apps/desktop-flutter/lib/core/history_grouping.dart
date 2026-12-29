@@ -209,14 +209,27 @@ List<HistoryGroup> groupHistory(
     }
   }
 
-  result.sort(
-    (a, b) => b.representative.updatedAt.compareTo(a.representative.updatedAt),
-  );
-  return result;
+  return _recentFirst(result, (group) => group.representative.updatedAt);
 }
 
 List<HistoryGroupInput> _sorted(List<HistoryGroupInput> members) =>
-    members.toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    _recentFirst(members, (member) => member.updatedAt);
+
+// 只处理本次分组新建的桶和结果列表，不修改调用方的 records。
+// 严格降序无需重排；遇到同时间戳也走原 sort，保留原有的并列顺序。
+List<T> _recentFirst<T>(List<T> items, int Function(T) updatedAt) {
+  if (items.length < 2) return items;
+  var previous = updatedAt(items.first);
+  for (var i = 1; i < items.length; i++) {
+    final current = updatedAt(items[i]);
+    if (previous <= current) {
+      items.sort((a, b) => updatedAt(b).compareTo(updatedAt(a)));
+      break;
+    }
+    previous = current;
+  }
+  return items;
+}
 
 /// 片名桶内按年份消歧（见文件头「为什么年份是组内消歧」）。
 List<({String key, List<HistoryGroupInput> members})> _splitByYear(

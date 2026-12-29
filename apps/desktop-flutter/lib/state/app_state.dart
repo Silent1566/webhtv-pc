@@ -30,6 +30,7 @@ import 'home_hero_session.dart';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:isolate';
 
 import '../services/detail_load_trace.dart';
 import '../services/external_player.dart';
@@ -197,6 +198,7 @@ import '../services/detail_rating_service.dart';
 import '../services/mdblist_service.dart';
 import '../services/douban_recommendation_service.dart';
 import '../services/external_meta_service.dart';
+import '../services/startup_interaction_trace.dart';
 import '../services/storage.dart';
 import '../services/viewing_report_metadata.dart';
 import '../services/viewing_report_loader.dart';
@@ -2645,6 +2647,13 @@ class AppState extends ChangeNotifier
     );
   }
 
+  StartupInteractionTrace? startupInteractionTrace;
+
+  T measureStartup<T>(StartupTask task, T Function() action) {
+    final trace = startupInteractionTrace;
+    return trace == null ? action() : trace.measure(task, action);
+  }
+
   HomeHeroSession? _homeHeroSession;
   HomeHeroSession get homeHeroSession =>
       _homeHeroSession ??= HomeHeroSession(this, clock: heroSessionClock);
@@ -3250,7 +3259,7 @@ class AppState extends ChangeNotifier
   /// 而在 await **之前**发通知是安全的，所以同步路径保持原样、不改变通知时序。
   void _notifyIfAlive() {
     if (_disposed) return;
-    notifyListeners();
+    measureStartup(StartupTask.notify, notifyListeners);
   }
 
   /// 同一配置实例共享注册，换配置则允许新一轮并清掉旧路由映射。
@@ -3314,12 +3323,8 @@ class AppState extends ChangeNotifier
 
   /// 等直连站源注册落定（仅当该站点确实依赖注册结果时调用）。
   void _publishDirectSite(AppConfig config, LocalSpider local) {
-    if (_disposed ||
-        !identical(effectiveConfig, config) ||
-        identical(_router.directSpiders[local.key], local)) {
-      return;
-    }
-    _router.setDirectSpiders({..._router.directSpiders, local.key: local});
+    if (_disposed || !identical(effectiveConfig, config)) return;
+    if (!_router.mergeDirectSpiders({local.key: local})) return;
     _siteItemsCache = null;
     _refreshImportAvailability(config);
     _notifyIfAlive();
@@ -3335,7 +3340,7 @@ class AppState extends ChangeNotifier
     final work = _directSiteFlights[config] ??= {};
     final pending = work[site.key];
     if (pending != null) return pending;
-    if (_router.directSpiders.containsKey(site.key)) return null;
+    if (_router.directSpiderFor(site.key) != null) return null;
     final source = debugDirectProbeOverride == null
         ? _directRegistrarInstance.materializeSite(config, site).then((local) {
             if (local != null) _publishDirectSite(config, local);
@@ -3385,8 +3390,18 @@ class AppState extends ChangeNotifier
   ];
 
   final PythonEnvironment? _injectedPythonEnvironment;
-  late final PythonEnvironment _pythonEnvironment =
-      _injectedPythonEnvironment ?? PythonEnvironment(paths: paths);
+  late final PythonEnvironment _pythonEnvironment = _bindPythonEnvironment();
+
+  PythonEnvironment _bindPythonEnvironment() {
+    final env = _injectedPythonEnvironment ?? PythonEnvironment(paths: paths);
+    env.onStartupTiming ??= _recordPythonTiming;
+    return env;
+  }
+
+  void _recordPythonTiming(StartupWorkerTiming timing) {
+    if (!_disposed) startupInteractionTrace?.pythonReady(timing);
+  }
+
   PythonEnvironmentStatus? get pythonEnvironmentStatus =>
       _pythonEnvironment.status;
   bool get pythonEnvironmentBusy => _pythonEnvironment.busy;
@@ -3407,8 +3422,8 @@ class AppState extends ChangeNotifier
   }
 
   Future<void> refreshPythonEnvironment() async {
-    final pending = _pythonEnvironment.refresh();
-    if (!_disposed) notifyListeners();
+    final pending = measureStartup(StartupTask.pythonStart, _pythonEnvironment.refresh);
+    _notifyIfAlive();
     await pending;
     if (!_disposed) {
       _applyPythonEnvironment();
@@ -3418,7 +3433,7 @@ class AppState extends ChangeNotifier
 
   Future<bool> _changePythonEnvironment(Future<bool> Function() action) async {
     final pending = action();
-    if (!_disposed) notifyListeners();
+    _notifyIfAlive();
     final ok = await pending;
     if (!_disposed) {
       if (ok) _applyPythonEnvironment();
@@ -3440,7 +3455,10 @@ class AppState extends ChangeNotifier
       _injectedPythonEnvironment == null &&
       Platform.environment['WEBHTV_DISABLE_PYTHON_PROVISION'] == '1';
 
-  void _applyPythonEnvironment() {
+  void _applyPythonEnvironment() =>
+      measureStartup(StartupTask.pythonPublish, _publishPythonEnvironment);
+
+  void _publishPythonEnvironment() {
     if (_disposed) return;
     final status = pythonEnvironmentStatus;
     LocalSpiderCommand.preferPythonExecutable(
@@ -3507,14 +3525,14 @@ class AppState extends ChangeNotifier
       final kind = directSpiderKind(site);
       if (!activeRouter &&
           kind != null &&
-          router.directSpiders[site.key] == null) {
+          router.directSpiderFor(site.key) == null) {
         final local = await _directRegistrarInstance.materializeSite(
           service!.appConfig,
           site,
         );
         if (_disposed) return;
         if (local != null) {
-          router.setDirectSpiders({...router.directSpiders, site.key: local});
+          router.mergeDirectSpiders({site.key: local});
         }
       }
       final registry = router.registry;
@@ -3551,7 +3569,7 @@ class AppState extends ChangeNotifier
     try {
       final result = await _materializeDirectSpiders(config);
       if (_disposed || !identical(effectiveConfig, config)) return result;
-      _router.setDirectSpiders({..._router.directSpiders, ...result});
+      _router.mergeDirectSpiders(result);
       _refreshImportAvailability(config);
       _notifyIfAlive();
       final retrySite = _directHomeRetrySite;
@@ -3852,12 +3870,18 @@ class AppState extends ChangeNotifier
     String sourceUrl,
   ) {
     try {
-      final candidates = analyzeInterfaceAdRules(
-        config: config.toJson(),
-        sourceName: sourceName,
-        sourceUrl: sourceUrl,
-      );
-      _importedAdRuleCandidates.merge(candidates, library: _adRuleLibraryStore);
+      measureStartup(StartupTask.configRules, () {
+        final candidates = analyzeInterfaceAdRules(
+          config: {'ads': config.ads, 'rules': config.rules},
+          sourceName: sourceName,
+          sourceUrl: sourceUrl,
+        );
+        if (candidates.isEmpty) return;
+        _importedAdRuleCandidates.merge(
+          candidates,
+          library: _adRuleLibraryStore,
+        );
+      });
     } catch (_) {
       log.warning('收集订阅广告规则候选失败（不影响配置加载）', scope: 'config');
     }
@@ -4736,7 +4760,10 @@ class AppState extends ChangeNotifier
 
   /// 当前配置的轻量站点投影；此 getter 不扫描磁盘或启动预检。
   /// Spider 站点的可用性由显式后台准备流程更新，尚未准备时显示 preparing。
-  List<SiteListItem> get siteItems {
+  List<SiteListItem> get siteItems =>
+      measureStartup(StartupTask.siteItems, _readSiteItems);
+
+  List<SiteListItem> _readSiteItems() {
     final config = effectiveConfig;
     if (config == null) return const [];
     final order = siteListOverrides.order;
@@ -4933,10 +4960,20 @@ class AppState extends ChangeNotifier
   Future<void> bootstrap() async {
     _clearRestoredConfigSourceWarning();
     final stopwatch = Stopwatch()..start();
+    // 同一单调时钟的相邻读数作差，避免逐段取整后总和对不上 startup。
+    var previousMs = 0;
+    int lapMs([int? endMs]) {
+      final nowMs = endMs ?? stopwatch.elapsedMilliseconds;
+      final delta = nowMs - previousMs;
+      previousMs = nowMs;
+      return delta;
+    }
+
     final directoryFailures = await paths.ensureDirectories();
     if (directoryFailures.isNotEmpty) {
       log.warning('部分目录创建失败：${directoryFailures.join("; ")}');
     }
+    final directoriesMs = lapMs();
 
     // 目录「存在」不代表「可写」：Windows 强制完整性控制下，低完整性进程
     // 对中等完整性目录只读，而 DACL 看起来完全正常。先实测一次，否则后面
@@ -4952,10 +4989,12 @@ class AppState extends ChangeNotifier
       // 否则这条唯一的线索只留在内存缓冲里，随进程退出一起消失。
       stderr.writeln('[storage] 数据目录不可写：${writeFailures.join("; ")}');
     }
+    final writeProbeMs = lapMs();
 
     // 不再改写全局日志目录：本实例的目录由 log.open(paths.logDir) 记录，
     // 侧车保留日志时按实例目录取（见 SidecarProcess.preserveStderrLog）。
     await log.open(paths.logDir);
+    final logOpenMs = lapMs();
 
     // 解析器 type=0/4 的浏览器组件接线：显式环境变量 → 已安装组件 → 系统浏览器。
     // 只是登记引擎，不启动浏览器（每次嗅探起一个、结束即回收），启动耗时可忽略。
@@ -4971,6 +5010,7 @@ class AppState extends ChangeNotifier
     for (final failure in writeFailures) {
       log.error('数据目录不可写，本次运行不会保存历史/设置：$failure', scope: 'storage');
     }
+    final runtimeSetupMs = lapMs();
 
     // 崩溃恢复（Phase 9 P2-8）：读上一次会话标记，再写本次标记。
     // 标记存在且 pid 不是自己 → 上次进程没有走正常退出路径。
@@ -4988,6 +5028,7 @@ class AppState extends ChangeNotifier
       );
     }
     recovery.beginSession(appVersion: appVersion);
+    final sessionRecoveryMs = lapMs();
 
     // 本地导入源（`spiders/local/<key>/`，见 [SpiderManifestRegistry.scan]）必须在
     // 恢复配置**之前**进注册表：`_attachSiteService` 用 effectiveConfig 建站点服务，
@@ -4995,14 +5036,16 @@ class AppState extends ChangeNotifier
     // （用户看到的是「导入的源重启就不见了」）。
     // jvm 站源默认获得本机代理授权（ADR-0003）。**必须早于 scan**：注册表在 scan
     // 时就把 manifest 读进内存，晚迁移会让本次运行继续用旧权限。
-    JarIntake.ensureJvmLocalProxy(
+    await JarIntake.ensureJvmLocalProxyAsync(
       root: p.join(paths.configDir, 'spiders'),
       log: log,
     );
+    final jvmMigrationMs = lapMs();
     await _spiderRegistry.scan();
     _localSitesCache = null;
     _webHomeSourcesCache = null;
     _effectiveConfigCache = null;
+    final spiderScanMs = lapMs();
 
     // 「最后一次使用的配置」记忆（Phase 10）：必须早于设备历史读取之后的
     // 任何决定，但**读取本身不探测**——探测等 UI 首帧之后再做（不能拖慢启动）。
@@ -5051,6 +5094,7 @@ class AppState extends ChangeNotifier
     await updatePreferencesStore.load();
     _updatePreferencesStore = updatePreferencesStore;
     _updatePreferences = updatePreferencesStore.preferences;
+    final settingsMs = lapMs();
 
     final openResult = AppDatabase.open(paths.databasePath);
     _database = openResult.database;
@@ -5064,6 +5108,7 @@ class AppState extends ChangeNotifier
         log.warning('读取注入站点失败：$error', scope: 'config');
       }
     }
+    final databaseMs = lapMs();
 
     var platform = Platform.operatingSystem;
     var architecture = _abiArchitecture();
@@ -5076,6 +5121,7 @@ class AppState extends ChangeNotifier
         final abi => abi.toString().split('_').last,
       };
     }
+    final platformMs = lapMs();
 
     if (_database != null) {
       try {
@@ -5131,7 +5177,9 @@ class AppState extends ChangeNotifier
       _attachSiteService();
     }
 
-    stopwatch.stop();
+    // 在原停止位置冻结 startupLatency；继续用同一只表测就绪准备和局域网。
+    final startupLatency = stopwatch.elapsed;
+    final configRestoreMs = lapMs(startupLatency.inMilliseconds);
     _startupInfo = StartupInfo(
       version: appVersion,
       flavor: appBuildFlavor,
@@ -5145,7 +5193,7 @@ class AppState extends ChangeNotifier
       databasePath: paths.databasePath,
       databaseError: openResult.error,
       storageWarnings: _storageWarnings,
-      startupLatency: stopwatch.elapsed,
+      startupLatency: startupLatency,
     );
     log.info(_startupInfo!.oneLine, scope: 'startup');
     log.info(
@@ -5160,8 +5208,22 @@ class AppState extends ChangeNotifier
     }
     // 追番调度：应用运行期间生效；关闭时不会创建定时器（测试也不会残留 Timer）。
     _restartFollowingTimer();
+    final readySetupMs = lapMs();
     await _startLanMesh();
+    stopwatch.stop();
+    final lanMeshMs = lapMs();
     _notifyIfAlive();
+    log.info(
+      'event=startup_bootstrap directoriesMs=$directoriesMs '
+      'writeProbeMs=$writeProbeMs logOpenMs=$logOpenMs '
+      'runtimeSetupMs=$runtimeSetupMs sessionRecoveryMs=$sessionRecoveryMs '
+      'jvmMigrationMs=$jvmMigrationMs spiderScanMs=$spiderScanMs '
+      'settingsMs=$settingsMs databaseMs=$databaseMs platformMs=$platformMs '
+      'configRestoreMs=$configRestoreMs readySetupMs=$readySetupMs '
+      'lanMeshMs=$lanMeshMs startupMs=${startupLatency.inMilliseconds} '
+      'totalMs=${stopwatch.elapsedMilliseconds}',
+      scope: 'startup',
+    );
   }
 
   // ---------------------------------------------------------------- 备份/恢复
@@ -7702,6 +7764,15 @@ class AppState extends ChangeNotifier
     return token.isEmpty ? 'update' : token;
   }
 
+  // 只传配置模型，不把 AppState、数据库连接和网络客户端带进 isolate。
+  // 摘要需要重新归一化所有站点，写库时复用同一份 JSON 和摘要。
+  static Future<({Map<String, Object?> json, String hash})> _prepareRefresh(
+    AppConfig config,
+  ) => Isolate.run(() {
+    final json = config.toJson();
+    return (json: json, hash: configRecordContentHash(json));
+  }, debugName: 'config-refresh');
+
   /// 跑一轮后台增量刷新（不带 one-shot 闸门）。
   ///
   /// 启动路径经 [startupConfigRefresh] 调一次；单测可以直接跑多轮来锁住
@@ -7715,8 +7786,12 @@ class AppState extends ChangeNotifier
           !_disposed &&
           identical(database, _database) &&
           epoch == _configMutationEpoch;
+      final records = measureStartup(
+        StartupTask.configRead,
+        database.listConfigs,
+      );
       final targets = [
-        for (final record in database.listConfigs())
+        for (final record in records)
           if (_isStartupRefreshTarget(record)) record,
       ];
       if (targets.isEmpty) return;
@@ -7740,8 +7815,11 @@ class AppState extends ChangeNotifier
       }
       // 检查时间/失败原因都落在库里，界面要能看见：统一刷新一次列表再通知。
       if (!isCurrent()) return;
-      _configs = database.listConfigs();
-      _activeRecord = database.activeConfig();
+      measureStartup(StartupTask.configPublish, () {
+        _configs = database.listConfigs();
+        // listConfigs 和 activeConfig 均按 updated_at 倒序，无需重复解码。
+        _activeRecord = _configs.where((record) => record.isActive).firstOrNull;
+      });
       _notifyIfAlive();
       log.info(
         '启动配置刷新：$changed 条有更新，$unchanged 条未变，$failed 条失败，'
@@ -7836,7 +7914,8 @@ class AppState extends ChangeNotifier
           detail: redactUrl(fetched.attemptedAddress),
         );
       }
-      final hash = configRecordContentHash(config.toJson());
+      final (:json, :hash) = await _prepareRefresh(config);
+      if (!isCurrent()) return _ConfigRefreshOutcome.skipped;
       final nextBackups = configBackupsAfterAddressSwitch(
         currentPrimary: record.origin,
         backups: record.backupUrls,
@@ -7870,23 +7949,22 @@ class AppState extends ChangeNotifier
         );
         return _ConfigRefreshOutcome.unchanged;
       }
-      if (epoch != _configMutationEpoch) {
-        // 用户在这几秒里导入/切换/编辑过配置：这一轮作废，别把刚写的东西盖回去。
-        return _ConfigRefreshOutcome.skipped;
-      }
-      database.refreshConfigContent(
-        record.id,
-        json: config.toJson(),
-        siteCount: config.sites.length,
-        liveCount: config.lives.length,
-        contentType: imported.contentType,
-        origin: imported.origin,
-        sourceKey: nextSourceKey,
-        backupUrls: nextBackups,
-        etag: etag,
-        lastModified: lastModified,
-      );
-      database.saveConfigSites(record.id, config.sites);
+      measureStartup(StartupTask.configWrite, () {
+        database.refreshConfigContent(
+          record.id,
+          json: json,
+          contentHash: hash,
+          sites: config.sites,
+          siteCount: config.sites.length,
+          liveCount: config.lives.length,
+          contentType: imported.contentType,
+          origin: imported.origin,
+          sourceKey: nextSourceKey,
+          backupUrls: nextBackups,
+          etag: etag,
+          lastModified: lastModified,
+        );
+      });
       _collectImportedAdRuleCandidates(config, record.name, imported.origin);
       if (_activeRecord?.id == record.id) {
         if (_userStillOnStartupHome) {
@@ -8372,7 +8450,7 @@ class AppState extends ChangeNotifier
       // 假「运行时未支持」（真实原因只是注册还没写完）。真 Android jar 不在
       // 这一集合里，仍然立即如实报「不支持」。
       if (directSpiderKind(site) != null &&
-          _router.directSpiders[site.key] == null) {
+          _router.directSpiderFor(site.key) == null) {
         final settled = await _waitForDirectRegistration(site);
         if (!current()) return;
         if (!settled) {
@@ -8407,7 +8485,7 @@ class AppState extends ChangeNotifier
           return;
         }
         // 等待期间已就绪：本次请求自己会加载成功，撤掉补载避免重复请求。
-        if (_router.directSpiders[site.key] != null) {
+        if (_router.directSpiderFor(site.key) != null) {
           _directHomeRetryConfig = null;
           _directHomeRetrySite = null;
         }
@@ -8417,7 +8495,10 @@ class AppState extends ChangeNotifier
       _contentPhase = LoadPhase.loading;
       _lastError = null;
       if (current()) _notifyIfAlive();
-      final outcome = await service.home(site);
+      final trace = startupInteractionTrace;
+      final outcome = await (trace == null
+          ? service.home(site)
+          : trace.siteHome(() => service.home(site)));
       if (!current()) return;
       _homeResult = outcome.value;
       _contentPhase = LoadPhase.ready;
@@ -14867,6 +14948,9 @@ class AppState extends ChangeNotifier
     progressRevision.dispose();
     historyMetadataRevision.dispose();
     revokeProxySession();
+    if (_pythonEnvironment.onStartupTiming == _recordPythonTiming) {
+      _pythonEnvironment.onStartupTiming = null;
+    }
     unawaited(_pythonEnvironment.close());
     _detailRunId++;
     _followingTimer?.cancel();

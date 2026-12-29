@@ -146,6 +146,37 @@ Future<void> _captureRail(
 }
 
 void main() {
+  testWidgets('海报复用时点击走最新回调和条目，文案和进度变化仍刷新', (tester) async {
+    final original = _item(
+      kind: HomeItemKind.resume,
+      title: '原片',
+      progress: .25,
+    );
+    final taps = <HomeItem>[];
+    Future<void> show(HomeItem item, ValueChanged<HomeItem> tap) => _pumpRail(
+      tester,
+      HomeRail(kind: HomeRailKind.resume, title: '续播', items: [item]),
+      onTap: tap,
+    );
+    await show(original, (_) => fail('过期回调'));
+    final card = find.byType(HomePosterCard);
+    final before = tester.widget<HomePosterCard>(card);
+    final current = original.copyWith(overview: '新详情');
+    await show(current, taps.add);
+    expect(tester.widget<HomePosterCard>(card), same(before));
+    await tester.tap(card);
+    expect(taps.single, same(current));
+    await show(current.copyWith(title: '更新标题'), taps.add);
+    expect(find.text('更新标题'), findsOneWidget);
+    final progress = find.byKey(HomePosterCard.progressKey);
+    final width = tester.getSize(progress).width;
+    await show(
+      _item(kind: HomeItemKind.resume, title: '更新标题', progress: .5),
+      taps.add,
+    );
+    expect(tester.getSize(progress).width, closeTo(width * 2, .01));
+  });
+
   const capturePath = String.fromEnvironment('HOME_CAPTION_CAPTURE');
   const inkCapturePrefix = String.fromEnvironment('CARD_INK_CAPTURE_PREFIX');
   const captureFont = 'Noto Sans CJK SC';

@@ -23,6 +23,7 @@ import 'danmaku.dart';
 import 'image_headers.dart';
 import 'protocol.dart';
 import 'request_cancellation.dart';
+import 'startup_probe.dart';
 
 /// 站点类型常量。
 abstract final class SiteType {
@@ -912,13 +913,14 @@ class HttpApiClient {
             : streamed.request?.url ?? call.uri;
         return http.Response.fromStream(streamed);
       });
-      response = await (cancellation?.bind(operation) ?? operation).timeout(
+      final pending = (cancellation?.bind(operation) ?? operation).timeout(
         timeout,
         onTimeout: () {
           if (!abort.isCompleted) abort.complete();
           throw TimeoutException('Request timed out', timeout);
         },
       );
+      response = await startupWait(StartupWait.httpResponse, () => pending);
     } on TimeoutException catch (error, stackTrace) {
       cancellation?.throwIfCancelled();
       if (debugLog?.enabled ?? false) {
@@ -992,17 +994,23 @@ class HttpApiClient {
       );
     }
 
-    final body = _decodeResponseText(response);
+    final body = startupSync(
+      StartupTask.httpDecode,
+      () => _decodeResponseText(response),
+    );
     try {
-      return HttpApiResponseParser.parse(
-        body,
-        siteKey: siteKey,
-        identity: identity,
-        responseUri:
-            call.siteType == SiteType.xmlApi ||
-                call.siteType == SiteType.jsonApi
-            ? responseUri ?? call.uri
-            : null,
+      return startupSync<SiteResult>(
+        StartupTask.httpParse,
+        () => HttpApiResponseParser.parse(
+          body,
+          siteKey: siteKey,
+          identity: identity,
+          responseUri:
+              call.siteType == SiteType.xmlApi ||
+                  call.siteType == SiteType.jsonApi
+              ? responseUri ?? call.uri
+              : null,
+        ),
       );
     } on AppError catch (error, stackTrace) {
       // 解析层只认 siteKey；不补上下文的话，「站源请求失败」无法区分是

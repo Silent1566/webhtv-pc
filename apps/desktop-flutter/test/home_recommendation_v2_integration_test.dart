@@ -227,22 +227,20 @@ void main() {
     },
   );
   testWidgets(
-    'AI slot follows Douban and TV/movie trends immediately precede existing hot TV',
+    'AI precedes Douban, and hot and trending rails retain their display order',
     (tester) async {
       await pump(tester);
-      final scroll = tester.widget<CustomScrollView>(
-        find.byKey(const ValueKey('home-scroll')),
+      // 检查实际挂载的栏目顺序，包括尚未进入视口的行，不依赖 sliver 包装。
+      final sections = find.byWidgetPredicate(
+        (widget) =>
+            widget is HomeRailView ||
+            widget.key == const ValueKey('home-ai-recommendations'),
+        skipOffstage: false,
       );
-      final names = <String>[];
-      for (final sliver in scroll.slivers) {
-        if (sliver is SliverToBoxAdapter) {
-          final child = sliver.child;
-          if (child is HomeRailView) names.add(child.rail.kind.name);
-          if (child?.key == const ValueKey('home-ai-recommendations')) {
-            names.add('ai');
-          }
-        }
-      }
+      final names = [
+        for (final section in tester.widgetList<Widget>(sections))
+          section is HomeRailView ? section.rail.kind.name : 'ai',
+      ];
       expect(names, [
         'ai',
         'recommendDouban',

@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 
 import '../core/app_error.dart';
@@ -12,6 +13,7 @@ import '../core/history_grouping.dart';
 import '../core/history_scope.dart';
 import '../core/history_view.dart';
 import '../core/source_key.dart';
+import '../core/startup_probe.dart';
 import '../services/history_poster_repair.dart';
 import '../services/storage.dart';
 import '../services/tmdb_history.dart';
@@ -51,6 +53,12 @@ const double _historyCardSpacing = 14;
 /// Caption reserve at ordinary text sizes, excluding the poster gap.
 const double _historyCaptionHeight = 44;
 
+// 仅在主壳内将屏外预建距离缩短到 64 像素，独立页沿用 Flutter 默认值。
+ScrollCacheExtent? _libraryCacheExtent(BuildContext context) =>
+    shellDockBottomInsetOf(context) > 0
+        ? const ScrollCacheExtent.pixels(64)
+        : null;
+
 /// 海报格度量：最近观看与收藏共用（`DESIGN.md` 的「内容网格」一套尺度）。
 ///
 /// 为什么不用 `SliverGridDelegateWithMaxCrossAxisExtent`：它的
@@ -64,6 +72,7 @@ SliverGridDelegate _posterGridDelegate(
   BuildContext context,
   double maxWidth,
   Iterable<({String title, String? subtitle})> captions, {
+  PosterCaptionCache? cache,
   double progressExtent = 0,
 }) {
   final usable = maxWidth - AppSpace.lg * 2;
@@ -76,6 +85,7 @@ SliverGridDelegate _posterGridDelegate(
     width: cellWidth,
     minimum: _historyCaptionHeight - progressExtent,
     captions: captions,
+    cache: cache,
   );
   return SliverGridDelegateWithFixedCrossAxisCount(
     crossAxisCount: columns,
@@ -255,18 +265,30 @@ class _HistoryPageState extends State<HistoryPage> {
 
   AppState get _state => widget.state;
 
+  bool _posterRepairScheduled = false;
+  final _captionCache = PosterCaptionCache();
+
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_repairMissingPosters());
-    });
+    PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
   }
 
- /// 当前展示的历史记录（拍平，供既有按条逻辑使用）。
- List<PlaybackHistory> get _items => _keyword.isEmpty
-     ? _state.historyLibrary()
-     : _state.searchHistoryLibrary(_keyword);
+  void _fontsChanged() => setState(_captionCache.clear);
+
+  @override
+  void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
+    super.dispose();
+  }
+
+  /// 当前展示的历史记录（拍平，供既有按条逻辑使用）。
+  List<PlaybackHistory> get _items => _state.measureStartup(
+    StartupTask.historyRead,
+    () => _keyword.isEmpty
+        ? _state.historyLibrary()
+        : _state.searchHistoryLibrary(_keyword),
+  );
 
   /// 空态。
   ///
@@ -317,26 +339,36 @@ class _HistoryPageState extends State<HistoryPage> {
     return null;
   }
 
+  ({String title, String? poster, String episodeLabel}) _cardMetadata(
+    PlaybackHistory record,
+  ) => _state.measureStartup(
+    StartupTask.historyMetadata,
+    () => _state.historyCardMetadata(record),
+  );
+
   /// 旧版本历史没有保存海报：打开历史页时后台补齐，避免用户看到一屏破图占位。
-  /// 只处理前 12 条且按作品去重，不阻塞历史页首帧。
+  /// 按作品去重，最多补 12 个候选；已有图、只读及重复行不占用名额。
   ///
   /// 取图交给 [HistoryPosterRepair] 的三级回退：这里只负责挑候选、写结果、
   /// 重画。**为什么不能只查生效配置**：历史里混着别的播放源，它们的站点在
   /// 自己那份配置里，按生效配置找不到站点时补图就整条被跳过（原缺陷）。
-  Future<void> _repairMissingPosters() async {
+  Future<void> _repairMissingPosters(List<PlaybackHistory> items) async {
     final service = _state.siteService;
     if (service == null) return;
-    final candidates = <PlaybackHistory>[];
-    final seen = <String>{};
-    for (final item in _items) {
-      if (_state.isHistoryReadOnly(item)) continue;
-      final hasPic = item.vodPic != null && item.vodPic!.trim().isNotEmpty;
-      // 推送行即使有图也要补：推送源给的是网盘 logo，刮削海报才对（安卓同逻辑）。
-      if (hasPic && item.siteKey != pushSiteKey) continue;
-      final key = '${item.sourceKey}@@@${item.siteKey}@@@${item.vodId}';
-      if (seen.add(key)) candidates.add(item);
-      if (candidates.length >= 12) break;
-    }
+    final candidates = _state.measureStartup(StartupTask.historyPosterScan, () {
+      final candidates = <PlaybackHistory>[];
+      final seen = <String>{};
+      for (final item in items) {
+        if (_state.isHistoryReadOnly(item)) continue;
+        final hasPic = item.vodPic != null && item.vodPic!.trim().isNotEmpty;
+        // 推送行即使有图也要补：推送源给的是网盘 logo，刮削海报才对（安卓同逻辑）。
+        if (hasPic && item.siteKey != pushSiteKey) continue;
+        final key = '${item.sourceKey}@@@${item.siteKey}@@@${item.vodId}';
+        if (seen.add(key)) candidates.add(item);
+        if (candidates.length >= 12) break;
+      }
+      return candidates;
+    });
     if (candidates.isEmpty) return;
     final repair = HistoryPosterRepair(
       siteService: service,
@@ -349,7 +381,7 @@ class _HistoryPageState extends State<HistoryPage> {
     var changed = false;
     for (final item in candidates) {
       if (item.siteKey != pushSiteKey &&
-          (_state.historyCardMetadata(item).poster?.trim().isNotEmpty ?? false)) {
+          (_cardMetadata(item).poster?.trim().isNotEmpty ?? false)) {
         continue;
       }
       // 推送行：先用 TMDB 匹配记录的海报（按标题域回退，旧记录换了 vod id 也能命中）。
@@ -381,9 +413,34 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Widget _buildHistory(BuildContext context) {
     final items = _items;
-    final itemsById = {for (final item in items) item.id: item};
-    final hasDeletable = items.any((item) => !_state.isHistoryReadOnly(item));
-    final groups = _state.historyGroups(keyword: _keyword, records: items);
+    // 首帧补图沿用这一帧的完整记录，不二次读库；后续构建仍按当前条件重读。
+    if (!_posterRepairScheduled) {
+      _posterRepairScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_repairMissingPosters(items));
+      });
+    }
+    final (itemsById, hasDeletable) = _state.measureStartup(
+      StartupTask.historyIndex,
+      () {
+        final byId = <int, PlaybackHistory>{};
+        var deletable = false;
+        for (final item in items) {
+          byId[item.id] = item;
+          deletable = deletable || !_state.isHistoryReadOnly(item);
+        }
+        return (byId, deletable);
+      },
+    );
+    final groups = _state.measureStartup(
+      StartupTask.historyGroup,
+      () => _state.historyGroups(keyword: _keyword, records: items),
+    );
+    if (groups.isEmpty) _captionCache.clear();
+    final seasonCards = _state.measureStartup(
+      StartupTask.historySeasonCards,
+      _state.seasonHistoryCards,
+    );
     // Esc 退出删除态（`design/01` §3.1 的「退出方式」列）。
     //
     // 用 `CallbackShortcuts` + `Focus(autofocus: true)`，与播放页同一套写法
@@ -553,12 +610,12 @@ class _HistoryPageState extends State<HistoryPage> {
               // 季度历史卡片（`02` §7.1）：同一节目的每季一张卡片。
               // 删除语义按 §7.4 分级：删季度卡片不删同节目其他季度；
               // 「删除整部节目」是独立二级操作，需二次确认。
-              if (_state.seasonHistoryCards().isNotEmpty) ...[
+              if (seasonCards.isNotEmpty) ...[
                 const Padding(
                   padding: EdgeInsets.fromLTRB(12, 12, 12, 4),
                   child: Text('季度进度'),
                 ),
-                for (final card in _state.seasonHistoryCards())
+                for (final card in seasonCards)
                   ListTile(
                     key: ValueKey('season-card-${card.displayKey}'),
                     dense: true,
@@ -617,24 +674,29 @@ class _HistoryPageState extends State<HistoryPage> {
                           builder: (context, constraints, leading) =>
                               GridView.builder(
                                 key: const ValueKey('history-grid'),
+                                scrollCacheExtent: _libraryCacheExtent(context),
                                 padding: EdgeInsets.fromLTRB(
                                   AppSpace.lg,
                                   AppSpace.lg + leading,
                                   AppSpace.lg,
                                   AppSpace.lg + shellDockBottomInsetOf(context),
                                 ),
-                                gridDelegate: _posterGridDelegate(
-                                  context,
-                                  constraints.maxWidth,
-                                  groups.map(
-                                    (group) => (
-                                      title: group.representative.vodName,
-                                      subtitle: _historySubtitle(
-                                        group.representative,
+                                gridDelegate: _state.measureStartup(
+                                  StartupTask.historyCaptionMeasure,
+                                  () => _posterGridDelegate(
+                                    context,
+                                    constraints.maxWidth,
+                                    groups.map(
+                                      (group) => (
+                                        title: group.representative.vodName,
+                                        subtitle: _historySubtitle(
+                                          group.representative,
+                                        ),
                                       ),
                                     ),
+                                    cache: _captionCache,
+                                    progressExtent: 4,
                                   ),
-                                  progressExtent: 4,
                                 ),
                                 itemCount: groups.length,
                                 itemBuilder: (context, index) =>
@@ -676,7 +738,7 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     final theme = Theme.of(context);
     final item = group.representative;
-    final metadata = record == null ? null : _state.historyCardMetadata(record);
+    final metadata = record == null ? null : _cardMetadata(record);
     final readOnly = parseSourceKey(item.sourceKey).isWebDav;
     // 来源标注（用户 2026-10-27：「标注当前线路和非当前线路」）。
     // 组内成员可能来自多个源：只要**有一个非当前源**就标注，并给出总数。
@@ -1079,6 +1141,10 @@ class FavoritesPage extends StatefulWidget {
 }
 
 class _FavoritesPageState extends State<FavoritesPage> {
+  final _captionCache = PosterCaptionCache();
+
+  void _fontsChanged() => setState(_captionCache.clear);
+
   /// 删除态（对齐安卓 `KeepAdapter#setDelete`）：卡片盖删除遮罩，点击即删除。
   bool _deleteMode = false;
 
@@ -1089,10 +1155,12 @@ class _FavoritesPageState extends State<FavoritesPage> {
     super.initState();
     // 收藏可能在别处变化（详情页取消收藏），页面必须跟着重建。
     _state.addListener(_onStateChanged);
+    PaintingBinding.instance.systemFonts.addListener(_fontsChanged);
   }
 
   @override
   void dispose() {
+    PaintingBinding.instance.systemFonts.removeListener(_fontsChanged);
     _state.removeListener(_onStateChanged);
     super.dispose();
   }
@@ -1209,6 +1277,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                       builder: (context, constraints, leading) =>
                           GridView.builder(
                             key: const ValueKey('favorites-grid'),
+                            scrollCacheExtent: _libraryCacheExtent(context),
                             padding: EdgeInsets.all(AppSpace.lg).copyWith(
                               top: AppSpace.lg + leading,
                               bottom:
@@ -1223,6 +1292,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
                                   subtitle: _favoriteSubtitle(item),
                                 ),
                               ),
+                              cache: _captionCache,
                             ),
                             itemCount: items.length,
                             itemBuilder: (context, index) =>

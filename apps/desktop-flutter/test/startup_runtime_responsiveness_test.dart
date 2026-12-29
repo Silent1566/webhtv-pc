@@ -90,6 +90,41 @@ class _ObservedCspBinding extends CspJvmBinding {
 }
 
 void main() {
+  test('逐站发布立即可见，旧快照稳定，收尾合并不误删或重复失效', () {
+    final port = ReceivePort();
+    addTearDown(port.close);
+    final router = SpiderRouter(
+      client: HttpApiClient(),
+      globalHeaders: const [],
+    );
+    addTearDown(router.dispose);
+    final first = _ObservedLocal('fixture', 'one', port.sendPort);
+    final second = _ObservedLocal('fixture', 'two', port.sendPort);
+    expect(router.mergeDirectSpiders({'one': first}), isTrue);
+    expect(router.directSpiderFor('one'), same(first));
+    final firstSnapshot = router.directSpiders;
+    expect(router.mergeDirectSpiders({'two': second}), isTrue);
+    expect(router.directSpiderFor('two'), same(second));
+    expect(firstSnapshot, {'one': first});
+    expect(firstSnapshot.clear, throwsUnsupportedError);
+    final both = router.directSpiders;
+    final revision = router.siteRevision;
+    expect(router.mergeDirectSpiders({'two': second}), isFalse);
+    expect(router.mergeDirectSpiders(both), isFalse);
+    expect(router.siteRevision, revision);
+    expect(router.directSpiders, same(both));
+    final newer = _ObservedLocal('fixture', 'one', port.sendPort);
+    expect(router.mergeDirectSpiders({'one': newer}), isTrue);
+    expect(router.siteRevision, revision + 1);
+    expect(both, {'one': first, 'two': second});
+    expect(router.directSpiders, {'one': newer, 'two': second});
+    router.setDirectSpiders({'two': second});
+    expect(router.directSpiderFor('one'), isNull);
+    expect(router.directSpiderFor('two'), same(second));
+    router.setDirectSpiders(const {});
+    expect(router.directSpiders, isEmpty);
+  });
+
   test(
     'prepared CSP creation never repeats entry or manifest reads on caller',
     () async {

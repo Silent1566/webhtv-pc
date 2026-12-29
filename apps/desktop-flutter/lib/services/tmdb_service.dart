@@ -454,6 +454,13 @@ class TmdbService {
       )
       ?.payload;
 
+  /// 仅供首页重建：返回排序和追平过滤所需的只读摘要，不请求网络。
+  Map<String, Object?>? cachedHomeDetail(TmdbIdentity identity) =>
+      _cache?.readHomeDetail(
+        _detailCacheKeys(_config(), identity, includeRelated: true),
+        _detailTtl,
+      );
+
   /// Cached details only: no credentials check, HTTP, refresh or auth circuit.
   Map<TmdbIdentity, List<Map<String, Object?>>> cachedDetails(Set<TmdbIdentity> identities) =>
       _cache?.detailsFor(identities) ?? const {};

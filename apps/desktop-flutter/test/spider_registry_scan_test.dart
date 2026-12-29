@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,22 @@ import 'package:path/path.dart' as p;
 import 'package:webhtv_pc/core/ipc_protocol.dart';
 import 'package:webhtv_pc/services/log_service.dart';
 import 'package:webhtv_pc/services/spider_registry.dart';
+
+final class _GatedManifest extends Fake implements File {
+  _GatedManifest(this.file, this.read);
+
+  final File file;
+  final Future<String> Function() read;
+
+  @override
+  String get path => file.path;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) => read();
+}
 
 void main() {
   late Directory temp;
@@ -54,6 +71,86 @@ void main() {
     expect((await registry.scan()).map((spider) => spider.key), [
       'direct-source',
     ]);
+  });
+
+  test('direct reads overlap but first discovery wins out of order', () async {
+    const count = 17;
+    for (var i = 0; i < count; i++) {
+      manifest(p.join('direct', 'site-$i'), 'duplicate');
+    }
+
+    final discovered = <String>[];
+    final finished = <int>[];
+    final firstBatch = Completer<void>();
+    final secondFinished = Completer<void>();
+    var active = 0;
+    var peak = 0;
+    final zone = Zone.current;
+    await IOOverrides.runZoned(
+      registry.scan,
+      createFile: (path) {
+        final file = zone.run(() => File(path));
+        if (p.basename(path) != 'manifest.json' ||
+            p.basename(p.dirname(p.dirname(path))) != 'direct') {
+          return file;
+        }
+        // 以本次扫描实际枚举顺序为准，不能假定文件系统按名称排序。
+        final index = discovered.length;
+        discovered.add(path);
+        return _GatedManifest(file, () async {
+          active++;
+          if (active > peak) peak = active;
+          if (active == 8 && !firstBatch.isCompleted) firstBatch.complete();
+          try {
+            // 超时只负责解除串行实现的阻塞，不用耗时判断并发。
+            if (index < 8) {
+              await firstBatch.future.timeout(
+                const Duration(seconds: 2),
+                onTimeout: () => firstBatch.complete(),
+              );
+            }
+            if (index == 2) throw FileSystemException('read denied', path);
+            final text = await file.readAsString();
+            if (index == 0 && peak > 1) await secondFinished.future;
+            if (index == 1) secondFinished.complete();
+            finished.add(index);
+            return text;
+          } finally {
+            active--;
+          }
+        });
+      },
+    );
+
+    expect(peak, 8);
+    expect(discovered, hasLength(count));
+    expect(finished, hasLength(count - 1));
+    expect(finished.indexOf(1), lessThan(finished.indexOf(0)));
+    expect(registry.byKey('duplicate')?.manifestPath, discovered.first);
+    expect(
+      log.entries.where((entry) => entry.level == LogLevel.error).single.message,
+      contains('读取 manifest 失败'),
+    );
+  });
+
+  test('scan skips linked containers and manifest files', () async {
+    final linkedManifest = manifest('linked', 'via-file');
+    manifest(p.join('direct', 'nested'), 'via-direct');
+    manifest('regular', 'regular');
+    final zone = Zone.current;
+    final spiders = await IOOverrides.runZoned(
+      registry.scan,
+      fseGetType: (path, followLinks) async {
+        if (!followLinks &&
+            (path == linkedManifest || path == p.join(temp.path, 'direct'))) {
+          return FileSystemEntityType.link;
+        }
+        return zone.run(
+          () => FileSystemEntity.type(path, followLinks: followLinks),
+        );
+      },
+    );
+    expect(spiders.map((spider) => spider.key), ['regular']);
   });
 
   test('accounts storage is not interpreted as a Spider manifest', () async {

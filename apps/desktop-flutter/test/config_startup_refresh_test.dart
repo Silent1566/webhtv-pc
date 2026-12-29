@@ -15,10 +15,12 @@
 /// 6. 用户已经走进详情页时，当前配置的后台更新不打断页面。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart' show sqlite3;
 import 'package:webhtv_pc/core/config_loader.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/services/app_paths.dart';
@@ -114,6 +116,28 @@ void main() {
     });
   });
 
+  test('大配置解析完成前，事件循环能处理已排队的输入', () async {
+    final service = ConfigImportService();
+    addTearDown(service.close);
+    final source = ConfigSource.parse(jsonEncode({
+      'sites': [
+        for (var i = 0; i < 237; i++)
+          {
+            'key': 'site-$i',
+            'name': '测试站点 $i',
+            'type': 1,
+            'api': 'https://example.test/api/$i',
+          },
+      ],
+    }));
+    var inputTurn = false;
+    Timer.run(() => inputTurn = true);
+    final result = await service.import(source);
+    expect(inputTurn, isTrue, reason: '读取内联内容没有网络等待，解析不应连占当前事件轮次');
+    expect(result.siteCount, 237);
+    expect(result.config!.sites.last.key, 'site-236');
+  });
+
   group('状态层：启动后台刷新', () {
     late Directory tempDir;
     late TestFixtureServer server;
@@ -200,6 +224,71 @@ void main() {
       expect(after.lastCheckError, isNull);
       expect(after.updatedAt.isAfter(before.updatedAt), isTrue);
       expect(state.lastError, isNull, reason: '后台刷新不占用全局错误位');
+    });
+
+    test('启动刷新大站源时测量事件循环间隔', () async {
+      const size = 237;
+      final file = File('${tempDir.path}/sites.json');
+      await file.writeAsString(jsonEncode({
+        'sites': [
+          for (var i = 0; i < size; i++)
+            {
+              'key': 'site-$i',
+              'name': '测试站点 $i',
+              'type': 1,
+              'api': '${server.baseUrl}/api/type1/',
+            },
+        ],
+      }));
+      final id = seedRecord(name: '多站点', origin: file.path);
+      final timer = Stopwatch()..start();
+      var last = 0;
+      var worst = 0;
+      void sample() {
+        final now = timer.elapsedMicroseconds;
+        if (now - last > worst) worst = now - last;
+        last = now;
+      }
+
+      final heartbeat = Timer.periodic(const Duration(milliseconds: 5), (_) => sample());
+      try {
+        await state.startupConfigRefresh();
+      } finally {
+        heartbeat.cancel();
+        sample();
+      }
+      // ignore: avoid_print
+      print('STARTUP_SITES size=$size totalUs=$last maxGapUs=$worst');
+      expect(state.database!.configSites(id), hasLength(size));
+    });
+
+    test('启动刷新写站点失败时回滚配置正文，下一轮仍能重试', () async {
+      final id = seedRecord(name: '故障注入', origin: configUrl());
+      final db = state.database!;
+      final before = db.listConfigs().single;
+      final raw = sqlite3.open(state.paths.databasePath);
+      try {
+        raw.execute(
+          'CREATE TRIGGER reject_site BEFORE INSERT ON config_sites '
+          "BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+        );
+        await state.refreshConfigsInBackground();
+        final failed = db.listConfigs().single;
+        expect(failed.lastCheckError, isNotEmpty);
+        expect(failed.contentHash, before.contentHash);
+        expect(failed.updatedAt, before.updatedAt);
+        expect(failed.json, before.json);
+        expect(state.lastError, isNull);
+        raw.execute('DROP TRIGGER reject_site');
+      } finally {
+        raw.close();
+      }
+
+      await state.refreshConfigsInBackground();
+      final after = db.listConfigs().single;
+      expect(after.lastCheckError, isNull);
+      expect(after.contentHash, isNot(before.contentHash));
+      expect(db.configSites(id), hasLength(after.siteCount));
     });
 
     test('混淆 URL 可后台更新，前缀变化不重写，解码失败保留已有配置', () async {
@@ -463,6 +552,11 @@ void main() {
       await state.refreshConfigsInBackground();
 
       expect(state.config!.sites.length, greaterThan(staleSites));
+      expect(
+        state.activeRecord,
+        same(state.configs.firstWhere((r) => r.id == id)),
+        reason: '启动收尾使用同一批已解码的记录，不重复读取活动配置',
+      );
       expect(state.homeResult, isNotNull, reason: '已在使用的站点仍应随配置更新重新加载');
     });
 

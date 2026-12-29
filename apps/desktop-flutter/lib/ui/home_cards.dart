@@ -173,6 +173,54 @@ class HomePosterCard extends StatelessWidget {
   }
 }
 
+// 只在列表实际挂载的槽位复用卡片；详情、点击和长按始终取本轮数据。
+class _RailPoster extends StatefulWidget {
+  const _RailPoster({
+    required this.item,
+    required this.width,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final HomeItem item;
+  final double width;
+  final ValueChanged<HomeItem> onTap;
+  final ValueChanged<HomeItem>? onLongPress;
+
+  @override
+  State<_RailPoster> createState() => _RailPosterState();
+}
+
+class _RailPosterState extends State<_RailPoster> {
+  HomePosterCard? _card;
+
+  @override
+  Widget build(BuildContext context) {
+    final card = _card;
+    final item = widget.item;
+    if (card != null &&
+        card.width == widget.width &&
+        (card.onLongPress == null) == (widget.onLongPress == null) &&
+        card.item.key == item.key &&
+        card.item.kind == item.kind &&
+        card.item.title == item.title &&
+        card.item.poster == item.poster &&
+        card.item.reason == item.reason &&
+        card.item.subtitle == item.subtitle &&
+        card.item.progress == item.progress) {
+      return card;
+    }
+    return _card = HomePosterCard(
+      item: item,
+      width: widget.width,
+      onTap: () => widget.onTap(widget.item),
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () => widget.onLongPress?.call(widget.item),
+    );
+  }
+}
+
 /// 一条横向轨道：区块标题 + 可鼠标拖拽的横向卡片条。
 ///
 /// 空轨道**不占位**（§4「空则隐藏该轨道」）：返回 `SizedBox.shrink()`，
@@ -182,6 +230,7 @@ class HomeRailView extends StatefulWidget {
     super.key,
     required this.rail,
     required this.onTap,
+    this.inRange = true,
     this.onSeeAll,
     this.onLongPress,
     this.loadMore,
@@ -192,6 +241,9 @@ class HomeRailView extends StatefulWidget {
   });
 
   final HomeRail rail;
+
+  /// 进入纵向视口的缓存区后才构建海报。单独使用的轨道默认立即显示。
+  final bool inRange;
 
   /// 卡片点击：把整条 [HomeItem] 交回页面，卡片自己不去猜"该打开什么"。
   final ValueChanged<HomeItem> onTap;
@@ -212,6 +264,7 @@ class HomeRailView extends StatefulWidget {
 
 class _HomeRailViewState extends State<HomeRailView> {
   final _controller = ScrollController();
+  bool _postersMounted = false;
   bool _queued = false;
   bool _deliberatePending = false;
   bool _retryAllowed = false;
@@ -343,8 +396,10 @@ class _HomeRailViewState extends State<HomeRailView> {
     final onTap = widget.onTap;
     final onLongPress = widget.onLongPress;
     final onSeeAll = widget.onSeeAll;
-    _queueLoad();
     if (rail.items.isEmpty) return const SizedBox.shrink();
+    // 只延迟首次挂载，离开视口后保留横向位置和分页手势状态。
+    _postersMounted |= widget.inRange;
+    if (_postersMounted) _queueLoad();
 
     // 所有轨道同宽（用户 2026-11-19：「各推荐栏目的卡片大小不一需要统一」）。
     // 曾经推荐卡比海报卡窄一档（0.86），理由是「与详情页推荐行同口径」——但那是
@@ -381,73 +436,75 @@ class _HomeRailViewState extends State<HomeRailView> {
               // 横向条**不接管滚轮**（用户 2026-11-19 反馈：滚页面时这些卡片也在
               // 往右翻）。指针信号会同时到达外层纵向滚动与这里的横向滚动，两条都动
               // 就成了双击滚动的观感；浏览器/Netflix 的横向条也只认拖拽与触控板横扫。
-              child: NotificationListener<ScrollMetricsNotification>(
-                onNotification: (notification) {
-                  if (notification.depth == 0 &&
-                      notification.metrics.axis == Axis.horizontal) {
-                    final resized =
-                        _lastViewport != null &&
-                        _lastViewport != notification.metrics.viewportDimension;
-                    _lastViewport = notification.metrics.viewportDimension;
-                    _queueLoad(trigger: resized ? 'resize' : 'autofill');
-                  }
-                  return false;
-                },
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScroll,
-                  child: Listener(
-                    onPointerSignal: (event) {
-                      if (event is PointerScrollEvent &&
-                          event.scrollDelta.dx > 0 &&
-                          event.scrollDelta.dx.abs() >=
-                              event.scrollDelta.dy.abs()) {
-                        final now = event.timeStamp;
-                        if (_lastWheel == null ||
-                            now - _lastWheel! >
-                                const Duration(milliseconds: 250)) {
-                          _gesture++;
-                          _retryAllowed = true;
+              child: !_postersMounted
+                  ? null
+                  : NotificationListener<ScrollMetricsNotification>(
+                      onNotification: (notification) {
+                        if (notification.depth == 0 &&
+                            notification.metrics.axis == Axis.horizontal) {
+                          final resized =
+                              _lastViewport != null &&
+                              _lastViewport !=
+                                  notification.metrics.viewportDimension;
+                          _lastViewport =
+                              notification.metrics.viewportDimension;
+                          _queueLoad(trigger: resized ? 'resize' : 'autofill');
                         }
-                        _lastWheel = now;
-                        _queueLoad(
-                          deliberate: true,
-                          trigger: 'horizontal_wheel',
-                        );
-                      }
-                    },
-                    child: HorizontalMouseDrag(
-                      child: ListView.separated(
-                        controller: _controller,
-                        physics: widget.loadMore == null
-                            ? null
-                            : const AlwaysScrollableScrollPhysics(),
-                        scrollDirection: Axis.horizontal,
-                        // 不做右内边距：最后一张卡要能被滚到贴住右缘，而不是永远差一截。
-                        padding: EdgeInsets.zero,
-                        itemCount: rail.items.length,
-                        separatorBuilder: (_, _) =>
-                            SizedBox(width: LayoutScale.gutter(context)),
-                        itemBuilder: (context, index) {
-                          final item = rail.items[index];
-                          // `Align` 把卡片放到行首：横向列表给的是紧高度，卡片比列高矮时
-                          // 不拉伸，点击热区才不会多出一块看不见的空白。
-                          return Align(
-                            alignment: Alignment.topLeft,
-                            child: HomePosterCard(
-                              item: item,
-                              onTap: () => onTap(item),
-                              onLongPress: onLongPress == null
+                        return false;
+                      },
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _onScroll,
+                        child: Listener(
+                          onPointerSignal: (event) {
+                            if (event is PointerScrollEvent &&
+                                event.scrollDelta.dx > 0 &&
+                                event.scrollDelta.dx.abs() >=
+                                    event.scrollDelta.dy.abs()) {
+                              final now = event.timeStamp;
+                              if (_lastWheel == null ||
+                                  now - _lastWheel! >
+                                      const Duration(milliseconds: 250)) {
+                                _gesture++;
+                                _retryAllowed = true;
+                              }
+                              _lastWheel = now;
+                              _queueLoad(
+                                deliberate: true,
+                                trigger: 'horizontal_wheel',
+                              );
+                            }
+                          },
+                          child: HorizontalMouseDrag(
+                            child: ListView.separated(
+                              controller: _controller,
+                              physics: widget.loadMore == null
                                   ? null
-                                  : () => onLongPress(item),
-                              width: cardWidth,
+                                  : const AlwaysScrollableScrollPhysics(),
+                              scrollDirection: Axis.horizontal,
+                              // 不做右内边距：最后一张卡要能被滚到贴住右缘，而不是永远差一截。
+                              padding: EdgeInsets.zero,
+                              itemCount: rail.items.length,
+                              separatorBuilder: (_, _) =>
+                                  SizedBox(width: LayoutScale.gutter(context)),
+                              itemBuilder: (context, index) {
+                                final item = rail.items[index];
+                                // `Align` 把卡片放到行首：横向列表给的是紧高度，卡片比列高矮时
+                                // 不拉伸，点击热区才不会多出一块看不见的空白。
+                                return Align(
+                                  alignment: Alignment.topLeft,
+                                  child: _RailPoster(
+                                    item: item,
+                                    onTap: onTap,
+                                    onLongPress: onLongPress,
+                                    width: cardWidth,
+                                  ),
+                                );
+                              },
                             ),
-                          );
-                        },
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ),
             ),
           ],
         ),

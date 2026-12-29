@@ -18,6 +18,7 @@ import '../core/http_api.dart';
 import '../core/ipc_protocol.dart';
 import '../core/protocol.dart';
 import '../core/request_cancellation.dart';
+import '../core/startup_probe.dart';
 import 'cancellable_probe_runtime.dart';
 import 'csp_jar_probe.dart';
 import 'log_service.dart';
@@ -349,11 +350,15 @@ class SidecarRuntime
           );
         }
       });
-      final result = await (cancellation == null
-          ? operation
-          : cancellation.bind(operation));
+      final result = await startupWait(
+        StartupWait.sidecarResponse,
+        () => cancellation?.bind(operation) ?? operation,
+      );
       cancellation?.throwIfCancelled();
-      return _toSiteResult(result, method: method, identity: identity);
+      return startupSync<SiteResult>(
+        StartupTask.sidecarParse,
+        () => _toSiteResult(result, method: method, identity: identity),
+      );
     } on SpiderError catch (error) {
       log?.warning(
         'sidecar 调用失败 site=${site.key} method=$method ${error.logLine}',

@@ -76,7 +76,11 @@ class ViewingReportMetadata {
     }
   }
 
-  Map<int, ViewingMetadata> forRecords(List<PlaybackHistory> records) {
+  /// 报告可跨线路查历史缓存；首页只复用本次投影按作品读取的详情。
+  Map<int, ViewingMetadata> forRecords(
+    List<PlaybackHistory> records, {
+    Map<String, Object?>? Function(TmdbIdentity)? detailFor,
+  }) {
     final db = database;
     if (db == null || !db.isHealthy) return const {};
     final sources = <(String, String, String, String), ViewingMetadata>{};
@@ -125,8 +129,13 @@ class ViewingReportMetadata {
     }
     Map<TmdbIdentity, List<Map<String, Object?>>> cached;
     try {
-      cached =
-          tmdbService?.cachedDetails(identityById.values.toSet()) ?? const {};
+      final identities = identityById.values.toSet();
+      cached = detailFor == null
+          ? tmdbService?.cachedDetails(identities) ?? const {}
+          : {
+              for (final id in identities)
+                if (detailFor(id) case final detail?) id: [detail],
+            };
     } catch (_) {
       cached = const {};
     }

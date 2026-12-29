@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -13,6 +14,7 @@ import 'package:webhtv_pc/core/home_hero_art.dart';
 import 'package:webhtv_pc/core/following.dart';
 import 'package:webhtv_pc/core/detail_recommendation.dart';
 import 'package:webhtv_pc/services/search_suggest_service.dart';
+import 'package:webhtv_pc/core/startup_probe.dart';
 import 'package:webhtv_pc/core/protocol.dart';
 import 'package:webhtv_pc/core/tmdb_config.dart';
 import 'package:webhtv_pc/core/tmdb_route.dart';
@@ -22,6 +24,7 @@ import 'package:webhtv_pc/services/app_paths.dart';
 import 'package:webhtv_pc/services/home_hero_startup_cache.dart';
 import 'package:webhtv_pc/services/recommendation_feedback_store.dart';
 import 'package:webhtv_pc/services/storage.dart';
+import 'package:webhtv_pc/services/tmdb_cache.dart';
 import 'package:webhtv_pc/services/tmdb_service.dart';
 import 'package:webhtv_pc/state/app_state.dart';
 import 'package:webhtv_pc/state/detail_recommendation_state.dart';
@@ -35,6 +38,23 @@ class _SessionLog extends MemoryOnlyLogService {
   void info(String message, {String? scope}) {
     super.info(message, scope: scope);
     onInfo?.call(message);
+  }
+}
+
+class _CountingCache extends TmdbCache {
+  _CountingCache(String path, DateTime Function() now)
+    : super(cacheDir: path, clock: now);
+  int lookups = 0;
+
+  @override
+  TmdbCacheHit? readFirstFresh(
+    String type,
+    List<String> keys,
+    Duration Function(Map<String, Object?> payload)? ttlOf,
+    Duration fallbackTtl,
+  ) {
+    if (type == TmdbCacheType.detail) lookups++;
+    return super.readFirstFresh(type, keys, ttlOf, fallbackTtl);
   }
 }
 
@@ -52,6 +72,24 @@ class _State extends AppState {
         log: _SessionLog(),
       );
   final TmdbService metadata;
+  void Function(StartupTask, bool)? onMeasure;
+  @override
+  T measureStartup<T>(StartupTask task, T Function() action) {
+    onMeasure?.call(task, true);
+    try {
+      return super.measureStartup(task, action);
+    } finally {
+      onMeasure?.call(task, false);
+    }
+  }
+
+  AppDatabase? db;
+  @override
+  AppDatabase? get database => db;
+  Future<List<SearchSuggestItem>> Function(HotRankCategory)? loadHot;
+  @override
+  Future<List<SearchSuggestItem>> homeHotRank(HotRankCategory category) =>
+      loadHot?.call(category) ?? super.homeHotRank(category);
   bool maximal = false;
   bool richRecommendations = false;
   TmdbConfig? effectiveImageConfig;
@@ -195,6 +233,15 @@ class _ReadFile implements File {
   @override
   String get path => file.path;
   @override
+  bool existsSync() => file.existsSync();
+  @override
+  String readAsStringSync({Encoding encoding = utf8}) {
+    final body = file.readAsStringSync(encoding: encoding);
+    opened();
+    return body;
+  }
+
+  @override
   RandomAccessFile openSync({FileMode mode = FileMode.read}) {
     opened();
     return file.openSync(mode: mode);
@@ -202,6 +249,53 @@ class _ReadFile implements File {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _RankRow extends PlaybackHistory {
+  _RankRow(int n, this.onRead)
+    : super(
+        id: n,
+        sourceKey: 'a',
+        siteKey: 'site',
+        vodId: 'v$n',
+        vodName: 'work$n',
+        flag: 'line',
+        episodeName: 'S01E01',
+        episodeId: 'one',
+        positionMs: 60000,
+        durationMs: 600000,
+        updatedAt: 1000,
+        mediaType: 'tv',
+        tmdbId: n,
+      );
+
+  final VoidCallback onRead;
+
+  @override
+  int get updatedAt {
+    onRead();
+    return super.updatedAt;
+  }
+}
+
+class _CountHistoryFilters extends ListBase<PlaybackHistory> {
+  _CountHistoryFilters(this.source);
+  final List<PlaybackHistory> source;
+  int passes = 0;
+  @override
+  int get length => source.length;
+  @override
+  set length(int value) => throw UnsupportedError('fixed');
+  @override
+  PlaybackHistory operator [](int index) => source[index];
+  @override
+  void operator []=(int index, PlaybackHistory value) =>
+      throw UnsupportedError('fixed');
+  @override
+  Iterable<PlaybackHistory> where(bool Function(PlaybackHistory) test) {
+    passes++;
+    return source.where(test);
+  }
 }
 
 void main() {
@@ -274,6 +368,367 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  test('homeRank measures all three phases on rebuild and cache hit', () {
+    final events = <String>[];
+    state.onMeasure = (task, entering) {
+      if (task.name.startsWith('homeRank')) {
+        events.add(entering ? task.name : '/${task.name}');
+      }
+    };
+    const phases = [
+      'homeRank',
+      'homeRankCandidates',
+      '/homeRankCandidates',
+      'homeRankProfile',
+      '/homeRankProfile',
+      'homeRankSelect',
+      '/homeRankSelect',
+      '/homeRank',
+    ];
+    final first = session.project(headerRules: const []);
+    final profile = session.currentPreferenceProfile;
+    final hit = session.project(headerRules: const []);
+    expect(session.currentPreferenceProfile, same(profile));
+    final next = HomeHeroSession(state);
+    addTearDown(next.dispose);
+    final rebuilt = next.project(headerRules: const []);
+    expect(next.currentPreferenceProfile, isNot(same(profile)));
+    for (final result in [first, hit, rebuilt]) {
+      expect(result.candidates.map((item) => item.key), [
+        'a|site|v0',
+        'a|site|v1',
+      ]);
+      expect(result.heroItems, isEmpty);
+    }
+    expect(events, [...phases, ...phases, ...phases]);
+  });
+
+  test('homeRank shares one history sort per projection, never across hits', () {
+    var reads = 0;
+    state.rows = [for (var n = 1; n <= 16; n++) _RankRow(n, () => reads++)];
+    final rankReads = <int>[];
+    final micros = <int>[];
+    final clock = Stopwatch();
+    state.onMeasure = (task, entering) {
+      if (task != StartupTask.homeRank) return;
+      if (entering) {
+        reads = 0;
+        clock
+          ..reset()
+          ..start();
+      } else {
+        micros.add(clock.elapsedMicroseconds);
+        rankReads.add(reads);
+      }
+    };
+    final next = HomeHeroSession(state);
+    addTearDown(next.dispose);
+    for (final home in [session, session, next]) {
+      final result = home.project(headerRules: const []);
+      expect(result.candidates.first.history?.id, 16);
+    }
+    debugPrint('HOME_RANK cold/hit/rebuild us=$micros timeReads=$rankReads');
+    // 命中仍要排序；重建只多读每个作品的时间权重，不能重新排序。
+    final hit = rankReads[1];
+    expect(hit, greaterThan(state.rows.length));
+    expect(rankReads, [hit + 16, hit, hit + 16]);
+  });
+
+  if (const bool.fromEnvironment('WEBHTV_OFFLINE_BENCH')) {
+    test('offline homeRank cold and paired rebuilds', () async {
+      const repeats = 5;
+      const shows = 20;
+      final now = DateTime.utc(2026, 12, 28);
+      final db = AppDatabase.inMemory();
+      addTearDown(db.dispose);
+      final page = await _HomeRecommendations(20, true).load(
+        kind: TmdbHomeRecommendationKind.personal,
+      );
+      final works = [
+        for (var id = 1; id <= shows; id++)
+          TmdbItem(tmdbId: id, mediaType: TmdbMediaType.tv, title: 'TV$id'),
+        for (final entry in page.items) entry.item,
+      ];
+
+      PlaybackHistory episode(int i, [int revision = 0]) {
+        final id = i ~/ 50 + 1;
+        final number = 50 - i % 50;
+        return PlaybackHistory(
+          id: i + 1,
+          sourceKey: 'a',
+          siteKey: 'site',
+          vodId: 'v$id',
+          vodName: 'TV$id',
+          flag: 'line',
+          episodeId: '$number',
+          episodeName: 'S01E$number',
+          positionMs: 60000,
+          durationMs: 600000,
+          updatedAt: now.millisecondsSinceEpoch - (i + 1) * 60000 + revision,
+          mediaType: 'tv',
+          tmdbId: id,
+        );
+      }
+
+      // 冷指新会话、新内存缓存；同一批临时详情文件只在计时前写一次。
+      for (var run = 1; run <= repeats; run++) {
+        final cache = _CountingCache(dir.path, () => now);
+        final service = TmdbService(
+          config: () => const TmdbConfig(apiKey: 'fixture'),
+          cache: cache,
+          client: MockClient((request) async {
+            final id = int.parse(request.url.pathSegments.last);
+            final preferred = id <= shows || id.isEven;
+            return http.Response(
+              jsonEncode({
+                'id': id,
+                'origin_country': [preferred ? 'JP' : 'US'],
+                'genre_ids': [preferred ? 16 : 28],
+                if (id <= shows)
+                  'last_episode_to_air': {
+                    'season_number': 1,
+                    'episode_number': id == 1 ? 50 : 51,
+                  },
+                'overview': 'x' * 37800,
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.close);
+        if (run == 1) {
+          for (final item in works) {
+            await service.detail(item);
+          }
+          expect(service.requestCount, works.length);
+        }
+        final local = _State(dir, service)
+          ..db = db
+          ..rows = [for (var i = 0; i < 1000; i++) episode(i)];
+        addTearDown(local.dispose);
+        // 暂停后台加载与图片探测，保留真实 project、画像和发现池重排。
+        final home = HomeHeroSession(local, clock: () => now)
+          ..setPageVisible(false);
+        addTearDown(home.dispose);
+        home.tmdbHome.row(TmdbHomeRecommendationKind.personal).items =
+            page.items;
+
+        void measure(String mode, int sample) {
+          final before = home.currentPreferenceProfile;
+          final requests = service.requestCount;
+          final queries = cache.lookups;
+          final phases = <String>[];
+          final watches = {
+            for (final task in const [
+              StartupTask.homeProject,
+              StartupTask.homeRank,
+              StartupTask.homeRankCandidates,
+              StartupTask.homeRankProfile,
+              StartupTask.homeRankSelect,
+            ])
+              task: Stopwatch(),
+          };
+          local.onMeasure = (task, entering) {
+            final watch = watches[task];
+            if (watch == null) return;
+            if (entering) {
+              phases.add(task.name);
+              watch.start();
+            } else {
+              watch.stop();
+              phases.add('/${task.name}');
+            }
+          };
+          // detailFileReadCount 只计目录扫描；另计按键成功读出的文件。
+          final parent = Zone.current;
+          final prefix =
+              '${cache.directory}${Platform.pathSeparator}detail_';
+          var files = 0;
+          final result = IOOverrides.runZoned(
+            () => home.project(headerRules: const []),
+            createFile: (path) {
+              final file = parent.run(() => File(path));
+              return path.startsWith(prefix)
+                  ? _ReadFile(file, () => files++)
+                  : file;
+            },
+          );
+          local.onMeasure = null;
+          expect(phases, [
+            'homeProject',
+            'homeRank',
+            'homeRankCandidates',
+            '/homeRankCandidates',
+            'homeRankProfile',
+            '/homeRankProfile',
+            'homeRankSelect',
+            '/homeRankSelect',
+            '/homeRank',
+            '/homeProject',
+          ]);
+          final profile = home.currentPreferenceProfile;
+          expect(identical(before, profile), mode == 'hit');
+          expect(profile.countryWeights['JP'], 1);
+          expect(profile.genreWeights['animation'], 1);
+          expect(profile.tvAffinity, 1);
+          // TV1 已追平；续看领位，匹配偏好的奇数 work 优先于偶数。
+          expect(result.candidates.map((item) => item.title), [
+            for (var i = 2; i <= 6; i++) 'TV$i',
+            for (var i = 21; i <= 33; i += 2) 'work$i',
+            for (var i = 7; i <= shows; i++) 'TV$i',
+            for (var i = 35; i <= 39; i += 2) 'work$i',
+            for (var i = 20; i <= 38; i += 2) 'work$i',
+          ]);
+          final lookups = cache.lookups - queries;
+          final expected = mode == 'cold' ? works.length : 0;
+          expect(lookups, expected);
+          expect(files, expected);
+          expect(cache.detailScanCount, 0);
+          expect(service.requestCount, requests);
+          final times = watches.entries.map(
+            (e) => '${e.key.name}Us=${e.value.elapsedMicroseconds}',
+          );
+          debugPrint(
+            'OFFLINE_HOME_RANK mode=$mode session=$run sample=$sample '
+            'clock=wall businessClock=fixed rows=${local.rows.length} '
+            'works=${works.length} candidates=${result.candidates.length} '
+            'files=$files lookups=$lookups scans=${cache.detailScanCount} '
+            '${times.join(' ')}',
+          );
+        }
+
+        measure('cold', run);
+        if (run != repeats) continue;
+        // 仅改变最新进度的时间戳，使画像失效，再用完全相同的输入命中。
+        for (var pair = 1; pair <= repeats; pair++) {
+          local.rows.first = episode(0, pair);
+          measure('rebuild', pair);
+          measure('hit', pair);
+        }
+      }
+    });
+  }
+
+  test('首页按作品读详情，画像与追平过滤不扫描无关文件', () async {
+    final db = AppDatabase.inMemory();
+    addTearDown(db.dispose);
+    var time = DateTime(2026, 12, 28);
+    var latest = 3;
+    var config = const TmdbConfig(apiKey: 'fixture');
+    final cache = _CountingCache(dir.path, () => time);
+    final service = TmdbService(
+      config: () => config,
+      cache: cache,
+      client: MockClient((request) async {
+        final id = int.parse(request.url.pathSegments.last);
+        return http.Response(
+          jsonEncode({
+            'id': id,
+            'name': 'TV$id',
+            'origin_country': ['JP'],
+            'last_episode_to_air': {
+              'season_number': 1,
+              'episode_number': latest,
+            },
+            'next_episode_to_air': {
+              'season_number': 1,
+              'episode_number': latest + 1,
+            },
+            'overview': 'x' * 37800,
+          }),
+          200,
+        );
+      }),
+    );
+    addTearDown(service.close);
+    const size = int.fromEnvironment('HOME_PERF_FILES', defaultValue: 4);
+    final works = size > 29 ? 29 : 2;
+    for (var id = 1; id <= size; id++) {
+      await service.detail(
+        TmdbItem(tmdbId: id, mediaType: TmdbMediaType.tv, title: 'TV$id'),
+      );
+    }
+    final local = _State(dir, service)
+      ..db = db
+      ..rows = [
+        for (var i = 0; i < (size > 29 ? 100 : 4); i++)
+          PlaybackHistory(
+            id: i + 1,
+            sourceKey: 'a',
+            siteKey: 'site',
+            vodId: 'v${i % works}',
+            vodName: 'TV${i % works + 1}',
+            flag: 'line',
+            episodeId: '$i',
+            episodeName: i % works == 0 ? 'S01E03' : 'S01E02',
+            positionMs: 60000,
+            durationMs: 600000,
+            updatedAt: 1000 - i,
+            mediaType: 'tv',
+            tmdbId: i % works + 1,
+          ),
+      ];
+    addTearDown(local.dispose);
+    final home = HomeHeroSession(local);
+    addTearDown(home.dispose);
+    cache.lookups = 0;
+    final watch = Stopwatch()..start();
+    final result = home.project(headerRules: const []);
+    final first = watch.elapsedMicroseconds;
+    final firstLookups = cache.lookups;
+    home.project(headerRules: const []);
+    debugPrint(
+      'HOME_PROFILE firstUs=$first nextUs=${watch.elapsedMicroseconds - first} '
+      'scans=${cache.detailScanCount} files=${cache.detailFileReadCount} lookups=$firstLookups',
+    );
+    expect(cache.detailScanCount, 0);
+    expect(cache.detailFileReadCount, 0);
+    expect(firstLookups, works);
+    expect(home.currentPreferenceProfile.countryWeights['JP'], 1);
+    expect(result.candidates.map((i) => i.title), isNot(contains('TV1')));
+    expect(result.candidates.first.title, 'TV2');
+    expect(service.requestCount, size);
+    expect(cache.lookups, firstLookups, reason: '连续重建不重读同一批详情');
+    config = config.copyWith(language: 'en-US');
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV1');
+    expect(home.currentPreferenceProfile.countryWeights, isEmpty);
+    config = const TmdbConfig(apiKey: 'fixture');
+    time = time.add(const Duration(days: 1));
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV2');
+    expect(home.currentPreferenceProfile.countryWeights['JP'], 1);
+    time = time.add(const Duration(milliseconds: 1));
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV1');
+    expect(home.currentPreferenceProfile.countryWeights, isEmpty);
+    final afterExpiry = cache.lookups;
+    home.project(headerRules: const []);
+    expect(cache.lookups, afterExpiry, reason: '过期和未命中也不应逐帧重复探测');
+    const show = TmdbItem(tmdbId: 1, mediaType: TmdbMediaType.tv, title: 'TV1');
+    await service.detail(show, includeRelated: false, refresh: true);
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV2');
+    latest++;
+    await service.detail(show, refresh: true);
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV1');
+    latest--;
+    await service.detail(show, refresh: true);
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV2');
+    expect(cache.clear(), isTrue);
+    expect(home.project(headerRules: const []).candidates.first.title, 'TV1');
+    expect(home.currentPreferenceProfile.countryWeights, isEmpty);
+  });
+
+  testWidgets('热门三榜并行请求，慢榜不阻塞其他榜发起', (tester) async {
+    final gate = Completer<List<SearchSuggestItem>>();
+    final started = <HotRankCategory>[];
+    state.loadHot = (category) {
+      started.add(category);
+      return gate.future;
+    };
+    await mount(tester);
+    expect(started, unorderedEquals(HotRankCategory.values));
+    gate.complete(const []);
+    await tester.pumpAndSettle();
+  });
 
   Future<void> readBarrier(WidgetTester tester) async {
     await tester.runAsync(() async {
@@ -354,12 +809,22 @@ void main() {
     await tester.runAsync(() async { await prime(0); await prime(1); });
     final saves = (await tester.runAsync(() async =>
         <Completer<void>>[Completer<void>(), Completer<void>()]))!;
+    // 会话图发布后仍会写预热包，启动图也单独保存；两路都完成才能删临时目录。
+    final writes = (await tester.runAsync(
+      () async => (startup: Completer<void>(), bundle: Completer<void>()),
+    ))!;
     var saveCount = 0;
     final log = state.log as _SessionLog;
     log.onInfo = (message) {
       if (message.startsWith('event=session_cache_save ')) {
         if (saveCount < saves.length) saves[saveCount].complete();
         saveCount++;
+      } else if (message.startsWith('event=cache_save ') &&
+          !writes.startup.isCompleted) {
+        writes.startup.complete();
+      } else if (message.startsWith('event=prewarm_bundle_save ') &&
+          !writes.bundle.isCompleted) {
+        writes.bundle.complete();
       }
     };
     Future<bool> saved(int index) async {
@@ -409,6 +874,12 @@ void main() {
     stored = await tester.runAsync(() =>
         HomeHeroStartupCache.session(directory: dir).readAsync(scope()));
     expect(stored!.map((item) => item.title).toSet(), {'work0', 'work1'});
+    await tester.runAsync(() async {
+      await Future.wait([
+        writes.startup.future,
+        writes.bundle.future,
+      ]).timeout(const Duration(seconds: 5));
+    });
     expect(saveCount, 2);
     session.detach();
     await tester.pumpWidget(const SizedBox.shrink());
@@ -806,7 +1277,11 @@ void main() {
         lessThanOrEqualTo(2),
         reason: 'failed pairs only update internal progress',
       );
-      expect(session.project(headerRules: const []).heroItems, isEmpty);
+      final counted = _CountHistoryFilters(state.rows);
+      state.rows = counted;
+      final projection = session.project(headerRules: const []);
+      expect(projection.heroItems, isEmpty);
+      expect(counted.passes, 2, reason: '推荐到达后只过滤一次 feed 和一次点播历史');
       session.detach();
       await tester.pumpWidget(const SizedBox.shrink());
     },
